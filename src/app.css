@@ -1,0 +1,117 @@
+:root {
+  --titlebar-height: 32px; /* safe fallback for SSR/pre-mount */
+  --bg-canvas: #010408;
+  --bg-surface: rgba(2, 8, 14, 0.42);
+  --bg-elevated: rgba(4, 15, 22, 0.48);
+  --border-subtle: rgba(0, 243, 255, 0.2);
+  --border-medium: rgba(0, 243, 255, 0.4);
+  --accent-primary: #00f3ff;
+  --accent-glow: rgba(0, 243, 255, 0.6);
+  --text-dim: rgba(0, 243, 255, 0.5);
+  --text-bright: #ffffff;
+  --text-muted: #a0c0d0;
+  --font-mono: 'SF Mono', 'Consolas', 'Courier New', Courier, monospace;
+  --transition-bounce: cubic-bezier(0.16, 1, 0.3, 1);
+
+  /* SubMenu အတွက် alias များ */
+  --color-bg-surface: var(--bg-surface);
+  --color-text-body: var(--text-muted);
+  --color-primary: var(--accent-primary);
+}
+
+html[data-pointer-source='mouse'] {
+  cursor:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='24' viewBox='0 0 20 24'%3E%3Cpath d='M2 1L2 18L7 13.5L10 20.5L13 19.5L10 12.5H17L2 1Z' fill='rgba(0%2C8%2C16%2C0.55)' stroke='%2300f3ff' stroke-width='1.6' stroke-linejoin='round' stroke-linecap='round'/%3E%3C/svg%3E")
+      2 1,
+    auto !important;
+}
+
+/* Prevent any child element from switching back to the browser default hand/text cursor
+   while the OS pointer is active. All interactive elements keep the custom arrow. */
+html[data-pointer-source='mouse'] *,
+html[data-pointer-source='mouse'] button,
+html[data-pointer-source='mouse'] a,
+html[data-pointer-source='mouse'] [role='button'],
+html[data-pointer-source='mouse'] input,
+html[data-pointer-source='mouse'] select,
+html[data-pointer-source='mouse'] textarea,
+html[data-pointer-source='mouse'] label,
+html[data-pointer-source='mouse'] [tabindex] {
+  cursor:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='24' viewBox='0 0 20 24'%3E%3Cpath d='M2 1L2 18L7 13.5L10 20.5L13 19.5L10 12.5H17L2 1Z' fill='rgba(0%2C8%2C16%2C0.55)' stroke='%2300f3ff' stroke-width='1.6' stroke-linejoin='round' stroke-linecap='round'/%3E%3C/svg%3E")
+      2 1,
+    auto !important;
+}
+
+body {
+  margin: 0;
+  padding: 0;
+  padding-top: var(--titlebar-height, 32px);
+  background-color: var(--bg-canvas);
+  background-image:
+    radial-gradient(circle at 50% 50%, rgba(0, 243, 255, 0.04) 0%, transparent 60%),
+    linear-gradient(rgba(0, 243, 255, 0.015) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(0, 243, 255, 0.015) 1px, transparent 1px);
+  background-size:
+    100% 100%,
+    30px 30px,
+    30px 30px;
+  overflow: hidden;
+  font-family: var(--font-mono);
+  /* Prevent accidental text selection across the whole app chrome.
+     Chat message text re-enables it via user-select: text on .markdown-content / .user-text. */
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+input[type='text'],
+input[type='password'],
+input[type='email'],
+input[type='number'],
+input[type='search'],
+input[type='url'],
+textarea,
+[contenteditable='true'] {
+  cursor: text !important;
+  caret-color: #00f3ff;
+}
+
+html[data-pointer-source='gesture'],
+html[data-pointer-source='gesture'] * {
+  cursor: none !important;
+}
+
+/* Custom Scrollbar */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: rgba(0, 243, 255, 0.05);
+  border-left: 1px solid rgba(0, 243, 255, 0.1);
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(0, 243, 255, 0.3);
+  border-radius: 4px;
+}
+
+html:not([data-pointer-source='gesture']) ::-webkit-scrollbar-thumb:hover {
+  background: rgba(0, 243, 255, 0.6);
+}
+
+/* inline style warning ရှင်းရန် */
+body > div:first-child {
+  display: contents;
+}
+
+/* ── Magnet cursor: highlight locked target ───────────────────────────── */
+[data-magnet-active] {
+  outline: 2px solid rgba(0, 243, 255, 0.85) !important;
+  outline-offset: 2px;
+  box-shadow: 0 0 8px rgba(0, 243, 255, 0.4) !important;
+  transition:
+    outline 0.08s ease,
+    box-shadow 0.08s ease;
+}

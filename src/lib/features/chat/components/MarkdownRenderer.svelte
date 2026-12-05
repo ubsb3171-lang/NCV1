@@ -1,0 +1,159 @@
+<!-- src/lib/features/chat/components/MarkdownRenderer.svelte -->
+<script lang="ts">
+  import { renderMarkdown } from './markdown';
+
+  let { content, isStreaming = false } = $props<{
+    content: string;
+    isStreaming?: boolean;
+  }>();
+
+  let rendered = $derived.by(() => {
+    return renderMarkdown(content);
+  });
+</script>
+
+<div class="markdown-body {isStreaming ? 'streaming' : ''}">
+  <!-- eslint-disable-next-line svelte/no-at-html-tags -->
+  {@html rendered}
+  {#if isStreaming}
+    <span class="cursor-blink" aria-hidden="true">▋</span>
+  {/if}
+</div>
+
+<style>
+  .markdown-body {
+    line-height: 1.6;
+    word-break: break-word;
+    font-size: 0.8rem;
+    letter-spacing: 0.3px;
+  }
+
+  /* Paragraphs */
+  .markdown-body :global(p) {
+    margin: 0 0 8px 0;
+  }
+  .markdown-body :global(p:last-child) {
+    margin-bottom: 0;
+  }
+
+  /* Headings */
+  .markdown-body :global(h1),
+  .markdown-body :global(h2),
+  .markdown-body :global(h3),
+  .markdown-body :global(h4) {
+    color: #ffffff;
+    margin: 10px 0 6px 0;
+    font-weight: 600;
+    text-shadow: 0 0 8px rgba(0, 243, 255, 0.5);
+  }
+  .markdown-body :global(h1) {
+    font-size: 1rem;
+  }
+  .markdown-body :global(h2) {
+    font-size: 0.95rem;
+  }
+  .markdown-body :global(h3) {
+    font-size: 0.9rem;
+  }
+
+  /* Inline code */
+  .markdown-body :global(code:not(pre code)) {
+    background: rgba(0, 243, 255, 0.08);
+    border: 1px solid rgba(0, 243, 255, 0.2);
+    border-radius: 3px;
+    padding: 1px 5px;
+    font-family: 'SF Mono', 'Consolas', 'Courier New', monospace;
+    font-size: 0.78rem;
+    color: #7df9ff;
+  }
+
+  /* Code blocks */
+  .markdown-body :global(pre) {
+    background: rgba(0, 0, 0, 0.5);
+    border: 1px solid rgba(0, 243, 255, 0.15);
+    border-left: 3px solid rgba(0, 243, 255, 0.5);
+    border-radius: 4px;
+    padding: 10px 14px;
+    overflow-x: auto;
+    margin: 8px 0;
+  }
+  .markdown-body :global(pre code) {
+    background: none;
+    border: none;
+    padding: 0;
+    color: #a8e6cf;
+    font-size: 0.76rem;
+    line-height: 1.5;
+  }
+
+  /* Lists */
+  .markdown-body :global(ul),
+  .markdown-body :global(ol) {
+    margin: 6px 0;
+    padding-left: 18px;
+  }
+  .markdown-body :global(li) {
+    margin-bottom: 3px;
+  }
+  .markdown-body :global(ul li::marker) {
+    color: rgba(0, 243, 255, 0.6);
+  }
+
+  /* Blockquotes */
+  .markdown-body :global(blockquote) {
+    border-left: 3px solid rgba(0, 243, 255, 0.4);
+    margin: 8px 0;
+    padding: 4px 12px;
+    background: rgba(0, 243, 255, 0.04);
+    color: rgba(0, 243, 255, 0.7);
+    font-style: italic;
+  }
+
+  /* Horizontal rule */
+  .markdown-body :global(hr) {
+    border: none;
+    border-top: 1px solid rgba(0, 243, 255, 0.2);
+    margin: 10px 0;
+  }
+
+  /* Links */
+  .markdown-body :global(a) {
+    color: #00f3ff;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+  :global(html:not([data-pointer-source='gesture'])) .markdown-body :global(a:hover),
+  .markdown-body :global(a[data-gesture-hover]) {
+    text-shadow: 0 0 8px rgba(0, 243, 255, 0.6);
+  }
+
+  /* Bold / Italic */
+  .markdown-body :global(strong) {
+    color: #ffffff;
+    font-weight: 700;
+  }
+  .markdown-body :global(em) {
+    color: rgba(0, 243, 255, 0.85);
+    font-style: italic;
+  }
+
+  /* Streaming cursor */
+  .cursor-blink {
+    display: inline-block;
+    color: #00f3ff;
+    animation: blink 0.8s step-end infinite;
+    margin-left: 1px;
+    font-size: 0.9em;
+    vertical-align: middle;
+  }
+
+  @keyframes blink {
+    0%,
+    100% {
+      opacity: 1;
+    }
+    50% {
+      opacity: 0;
+    }
+  }
+</style>

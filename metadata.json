@@ -1,0 +1,6 @@
+{
+  "name": "Nova",
+  "description": "Nova desktop hub interface with a dock band, custom interactive utilities, and integrated chat feed.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

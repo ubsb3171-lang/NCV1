@@ -1,0 +1,290 @@
+// src/lib/actions/__tests__/draggable.test.ts
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { draggable } from '../draggable';
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+function getTranslate(el: HTMLElement): { x: number; y: number } | null {
+  const match = el.style.transform.match(/translate3d\(([-\d.]+)px,\s*([-\d.]+)px/);
+  if (!match) return null;
+  return { x: parseFloat(match[1]), y: parseFloat(match[2]) };
+}
+
+function pointerdown(el: HTMLElement, x: number, y: number, pointerId = 1) {
+  el.dispatchEvent(
+    new PointerEvent('pointerdown', {
+      bubbles: true,
+      button: 0,
+      clientX: x,
+      clientY: y,
+      pointerId,
+    }),
+  );
+}
+
+function pointermove(x: number, y: number, pointerId = 1) {
+  window.dispatchEvent(new PointerEvent('pointermove', { clientX: x, clientY: y, pointerId }));
+}
+
+function pointerup(x: number, y: number, pointerId = 1) {
+  window.dispatchEvent(new PointerEvent('pointerup', { clientX: x, clientY: y, pointerId }));
+}
+
+// ---------------------------------------------------------------------------
+// Suite
+// ---------------------------------------------------------------------------
+
+describe('draggable – titlebar clamp', () => {
+  beforeEach(() => {
+    document.documentElement.style.setProperty('--titlebar-height', '32px');
+    // Make requestAnimationFrame synchronous so the rAF callback inside
+    // onPointerMove runs immediately in test.
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      cb(0);
+      return 0;
+    });
+    vi.stubGlobal('cancelAnimationFrame', vi.fn());
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    document.documentElement.style.removeProperty('--titlebar-height');
+  });
+
+  // -------------------------------------------------------------------------
+  // Test 1 – clamp on pointermove (with bounds)
+  // -------------------------------------------------------------------------
+  it('clamps translateY to titlebar height when dragging above it (with bounds)', () => {
+    const el = document.createElement('div');
+    el.style.transform = 'translate3d(0px, 100px, 0)';
+    document.body.appendChild(el);
+
+    const action = draggable(el, {
+      bounds: { minX: -500, maxX: 500, minY: 0, maxY: 500 },
+    });
+
+    // Start drag at y=100 (element translateY is also 100 so visual top≈100)
+    pointerdown(el, 50, 100);
+    // Move pointer to y=10 — well above the 32px titlebar
+    pointermove(50, 10);
+
+    const pos = getTranslate(el);
+    expect(pos).not.toBeNull();
+    // dy = 10 - 100 = -90; newY = 100 + (-90) = 10 — but clamped to max(minY=0, getTopBoundary()=32) => 32
+    expect(pos!.y).toBeGreaterThanOrEqual(32);
+
+    action.destroy();
+    el.remove();
+  });
+
+  // -------------------------------------------------------------------------
+  // Test 2 – clamp on pointerup (clampCurrentPosition, no bounds required)
+  // -------------------------------------------------------------------------
+  it('clamps translateY on pointerup via clampCurrentPosition', () => {
+    const el = document.createElement('div');
+    // Start the element at translateY=100
+    el.style.transform = 'translate3d(0px, 100px, 0)';
+    document.body.appendChild(el);
+
+    // No bounds — clamp only fires through clampCurrentPosition on pointerup
+    const action = draggable(el, {
+      bounds: { minX: -500, maxX: 500, minY: 0, maxY: 500 },
+    });
+
+    pointerdown(el, 50, 100);
+    // Move to above titlebar
+    pointermove(50, 5);
+    // Release
+    pointerup(50, 5);
+
+    const pos = getTranslate(el);
+    expect(pos).not.toBeNull();
+    // After pointerup, clampCurrentPosition re-applies the titlebar clamp
+    expect(pos!.y).toBeGreaterThanOrEqual(32);
+
+    action.destroy();
+    el.remove();
+  });
+
+  // -------------------------------------------------------------------------
+  // Test 3 – No position jump when dragging resumes after being clamped
+  // -------------------------------------------------------------------------
+  it('does not jump when resuming drag after clamp pushes the element back', () => {
+    const el = document.createElement('div');
+    el.style.transform = 'translate3d(0px, 60px, 0)';
+    document.body.appendChild(el);
+
+    const action = draggable(el, {
+      bounds: { minX: -500, maxX: 500, minY: 0, maxY: 500 },
+    });
+
+    // Phase 1: drag up and clamp
+    pointerdown(el, 50, 60);
+    pointermove(50, 10); // moves to y=10, clamped to 32
+
+    const afterClamp = getTranslate(el);
+    expect(afterClamp).not.toBeNull();
+    expect(afterClamp!.y).toBe(32);
+
+    pointerup(50, 10);
+
+    // Phase 2: start a new drag from the clamped position (element is now at y=32)
+    pointerdown(el, 50, 32);
+    // Move down by 20px — should NOT jump; newY should be ~52 (32 offset + 20 delta)
+    pointermove(50, 52);
+
+    const afterResume = getTranslate(el);
+    expect(afterResume).not.toBeNull();
+    // Should be around 52, definitely not a huge jump (< 200 from expected)
+    expect(afterResume!.y).toBeGreaterThan(40);
+    expect(afterResume!.y).toBeLessThan(120);
+
+    action.destroy();
+    el.remove();
+  });
+
+  // -------------------------------------------------------------------------
+  // Test 4 – getTopBoundary respects the CSS variable value
+  // -------------------------------------------------------------------------
+  it('uses the actual --titlebar-height CSS variable for the boundary', () => {
+    // Override to 48px
+    document.documentElement.style.setProperty('--titlebar-height', '48px');
+
+    const el = document.createElement('div');
+    el.style.transform = 'translate3d(0px, 100px, 0)';
+    document.body.appendChild(el);
+
+    const action = draggable(el, {
+      bounds: { minX: -500, maxX: 500, minY: 0, maxY: 500 },
+    });
+
+    pointerdown(el, 50, 100);
+    pointermove(50, 10); // move to y=10, should be clamped to 48
+
+    const pos = getTranslate(el);
+    expect(pos).not.toBeNull();
+    expect(pos!.y).toBeGreaterThanOrEqual(48);
+
+    action.destroy();
+    el.remove();
+  });
+
+  // -------------------------------------------------------------------------
+  // Test 5 – Element dragged below titlebar is not clamped
+  // -------------------------------------------------------------------------
+  it('does not clamp translateY when element is below titlebar', () => {
+    const el = document.createElement('div');
+    el.style.transform = 'translate3d(0px, 50px, 0)';
+    document.body.appendChild(el);
+
+    const action = draggable(el, {
+      bounds: { minX: -500, maxX: 500, minY: 0, maxY: 500 },
+    });
+
+    pointerdown(el, 50, 50);
+    // Move down — stays at or below 90, well clear of titlebar
+    pointermove(50, 90);
+
+    const pos = getTranslate(el);
+    expect(pos).not.toBeNull();
+    // delta = 40, newY = 50+40=90 — no clamp needed
+    expect(pos!.y).toBe(90);
+
+    action.destroy();
+    el.remove();
+  });
+
+  // -------------------------------------------------------------------------
+  // Test 6 – onEnd callback receives clamped coordinates
+  // -------------------------------------------------------------------------
+  it('calls onEnd with final (clamped) coordinates', () => {
+    const onEnd = vi.fn();
+    const el = document.createElement('div');
+    el.style.transform = 'translate3d(0px, 100px, 0)';
+    document.body.appendChild(el);
+
+    const action = draggable(el, {
+      bounds: { minX: -500, maxX: 500, minY: 0, maxY: 500 },
+      onEnd,
+    });
+
+    pointerdown(el, 50, 100);
+    // Move above titlebar
+    pointermove(50, 5);
+    pointerup(50, 5);
+
+    expect(onEnd).toHaveBeenCalledOnce();
+    const [x, y] = onEnd.mock.calls[0];
+    // y must be clamped to >= 32
+    expect(y).toBeGreaterThanOrEqual(32);
+
+    action.destroy();
+    el.remove();
+  });
+
+  // -------------------------------------------------------------------------
+  // Test 7 – No drag starts on button click
+  // -------------------------------------------------------------------------
+  it('does not start dragging when clicking a button inside the element', () => {
+    const el = document.createElement('div');
+    el.style.transform = 'translate3d(0px, 100px, 0)';
+    document.body.appendChild(el);
+
+    const btn = document.createElement('button');
+    el.appendChild(btn);
+
+    const action = draggable(el, {
+      bounds: { minX: -500, maxX: 500, minY: 0, maxY: 500 },
+    });
+
+    // Fire pointerdown on the button
+    btn.dispatchEvent(
+      new PointerEvent('pointerdown', {
+        bubbles: true,
+        button: 0,
+        clientX: 50,
+        clientY: 100,
+        pointerId: 1,
+      }),
+    );
+    pointermove(50, 10);
+
+    // Transform should be unchanged — no drag started
+    const pos = getTranslate(el);
+    // y stays at 100 (initial)
+    expect(pos?.y).toBe(100);
+
+    action.destroy();
+    btn.remove();
+    el.remove();
+  });
+
+  // -------------------------------------------------------------------------
+  // Test 8 – update() can change bounds and new bounds are respected
+  // -------------------------------------------------------------------------
+  it('respects updated bounds after action.update() is called', () => {
+    const el = document.createElement('div');
+    el.style.transform = 'translate3d(0px, 200px, 0)';
+    document.body.appendChild(el);
+
+    const action = draggable(el, {
+      bounds: { minX: -500, maxX: 500, minY: 100, maxY: 400 },
+    });
+
+    // Tighten the lower bound to 150 via update
+    action.update!({ bounds: { minX: -500, maxX: 500, minY: 150, maxY: 400 } });
+
+    pointerdown(el, 50, 200);
+    pointermove(50, 120); // dy=-80, newY=120 — below new minY=150, so clamp to max(150, 32)=150
+
+    const pos = getTranslate(el);
+    expect(pos).not.toBeNull();
+    expect(pos!.y).toBeGreaterThanOrEqual(150);
+
+    action.destroy();
+    el.remove();
+  });
+});

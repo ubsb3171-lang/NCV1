@@ -1,0 +1,159 @@
+import { expect, test, type Page } from '@playwright/test';
+import { mockTauriBridge } from './helpers/mockTauri';
+
+const viewports = [
+  { width: 1536, height: 816 },
+  { width: 1280, height: 720 },
+];
+
+async function settleSubmenu(page: Page): Promise<void> {
+  await page.waitForTimeout(550);
+  await expect(page.locator('.sub-menu')).toHaveClass(/visible/);
+}
+
+async function openSubmenu(page: Page): Promise<void> {
+  const hub = page.getByRole('button', { name: 'AETHER Control Hub' });
+  const box = await hub.boundingBox();
+  expect(box).not.toBeNull();
+  await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
+  await expect(page.locator('.sub-menu')).toHaveClass(/visible/);
+  await settleSubmenu(page);
+}
+
+test('submenu stays interactive above the dock buttons at common viewport sizes', async ({
+  page,
+}) => {
+  await mockTauriBridge(page);
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: { getUserMedia: async () => new MediaStream() },
+    });
+    HTMLMediaElement.prototype.play = () => Promise.resolve();
+  });
+
+  for (let index = 0; index < viewports.length; index += 1) {
+    const viewport = viewports[index]!;
+    await page.setViewportSize(viewport);
+    if (index === 0) {
+      await page.goto('/');
+    }
+    await page.waitForLoadState('networkidle');
+    await openSubmenu(page);
+
+    const targets = await page.evaluate(() => {
+      const describe = (element: Element | null, selector: string) => {
+        const owner = element?.closest(selector);
+        return owner?.getAttribute('aria-label') ?? null;
+      };
+      const centerOf = (element: Element) => {
+        const rect = element.getBoundingClientRect();
+        return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+      };
+      const buttons = [...document.querySelectorAll<HTMLButtonElement>('.dock-section .node-btn')];
+      const items = [...document.querySelectorAll<HTMLButtonElement>('.sub-menu .circle-btn')];
+      const icons = buttons.map((button) => {
+        const point = centerOf(button);
+        const hit = document.elementFromPoint(point.x, point.y);
+        const gestureHit = document.elementFromPoint(point.x, point.y);
+        gestureHit?.addEventListener('click', (event) => event.stopImmediatePropagation(), {
+          capture: true,
+          once: true,
+        });
+        gestureHit?.dispatchEvent(
+          new MouseEvent('click', {
+            bubbles: true,
+            cancelable: true,
+            clientX: point.x,
+            clientY: point.y,
+          }),
+        );
+        return {
+          label: button.getAttribute('aria-label'),
+          hitButton: describe(hit, '.node-btn'),
+          gestureDispatchButton: describe(gestureHit, '.node-btn'),
+        };
+      });
+      const submenuItems = items.map((item) => {
+        const point = centerOf(item);
+        return {
+          label: item.getAttribute('aria-label'),
+          hitItem: describe(document.elementFromPoint(point.x, point.y), '.circle-btn'),
+        };
+      });
+      const hub = document.querySelector('.outer-ring');
+      const hubButton = hub?.querySelector<HTMLButtonElement>('.inner-star') ?? null;
+      const hubPoint = hub ? centerOf(hub) : { x: 0, y: 0 };
+      return {
+        icons,
+        submenuItems,
+        hubHit: describe(document.elementFromPoint(hubPoint.x, hubPoint.y), '.inner-star'),
+        hubLabel: hubButton?.getAttribute('aria-label') ?? null,
+      };
+    });
+
+    expect(targets.icons).toEqual([
+      { label: 'Chat', hitButton: 'Chat', gestureDispatchButton: 'Chat' },
+      { label: 'Phone', hitButton: 'Phone', gestureDispatchButton: 'Phone' },
+      { label: 'Hand', hitButton: 'Hand', gestureDispatchButton: 'Hand' },
+      { label: 'Settings', hitButton: 'Settings', gestureDispatchButton: 'Settings' },
+    ]);
+    expect(targets.submenuItems).toEqual([
+      { label: 'Action 1', hitItem: 'Action 1' },
+      { label: 'Action 2', hitItem: 'Action 2' },
+      { label: 'Action 3', hitItem: 'Action 3' },
+      { label: 'Action 4', hitItem: 'Action 4' },
+    ]);
+    expect(targets.hubHit).toBe(targets.hubLabel);
+
+    if (index === 0) {
+      const firstItem = page.getByRole('button', { name: 'Action 1' });
+      const firstItemBox = await firstItem.boundingBox();
+      expect(firstItemBox).not.toBeNull();
+      await page.mouse.move(
+        firstItemBox!.x + firstItemBox!.width / 2,
+        firstItemBox!.y + firstItemBox!.height / 2,
+      );
+      await page.waitForTimeout(2100);
+      await expect(page.locator('.sub-menu')).toHaveClass(/visible/);
+
+      const handBox = await page.getByRole('button', { name: 'Hand' }).boundingBox();
+      expect(handBox).not.toBeNull();
+      const regionLeave = page.evaluate(
+        () =>
+          new Promise<void>((resolve) => {
+            document
+              .querySelector('.submenu-hover-region')!
+              .addEventListener('mouseleave', () => resolve(), { once: true });
+          }),
+      );
+      await page.mouse.move(handBox!.x + handBox!.width / 2, handBox!.y + handBox!.height / 2);
+      await regionLeave;
+      await page.waitForTimeout(1500);
+      await expect(page.locator('.sub-menu')).toHaveClass(/visible/);
+      await page.waitForTimeout(1000);
+      await expect(page.locator('.sub-menu')).not.toHaveClass(/visible/);
+    }
+
+    await openSubmenu(page);
+    const handButton = page.getByRole('button', { name: 'Hand' });
+    const handBox = await handButton.boundingBox();
+    expect(handBox).not.toBeNull();
+    await page.mouse.click(handBox!.x + handBox!.width / 2, handBox!.y + handBox!.height / 2);
+    await expect(handButton).toHaveClass(/active/);
+    await page.mouse.click(handBox!.x + handBox!.width / 2, handBox!.y + handBox!.height / 2);
+    await expect(handButton).not.toHaveClass(/active/);
+
+    await openSubmenu(page);
+    const settingsButton = page.getByRole('button', { name: 'Settings' });
+    const settingsBox = await settingsButton.boundingBox();
+    expect(settingsBox).not.toBeNull();
+    await page.mouse.click(
+      settingsBox!.x + settingsBox!.width / 2,
+      settingsBox!.y + settingsBox!.height / 2,
+    );
+    await expect(page.locator('.window-title', { hasText: 'SETTINGS' })).toBeVisible();
+    await settingsButton.click();
+    await expect(page.locator('.window-title', { hasText: 'SETTINGS' })).toHaveCount(0);
+  }
+});

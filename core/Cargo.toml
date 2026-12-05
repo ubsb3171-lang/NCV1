@@ -1,0 +1,12 @@
+[package]
+name = "aether-core"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# နောက်ပိုင်း Fabryk, LanceDB, Tantivy စတာတွေ ထည့်မယ်

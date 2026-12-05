@@ -1,0 +1,472 @@
+﻿<!-- src/lib/features/chat/components/ChatFeed.svelte -->
+<script lang="ts">
+  import type { ChatMessage } from '$lib/types';
+  import MarkdownRenderer from './MarkdownRenderer.svelte';
+  import { chatState } from '$lib/features/chat/stores/chatStore.svelte';
+
+  let { messages, isLoading }: { messages: ChatMessage[]; isLoading: boolean } = $props();
+
+  let feedEl = $state<HTMLDivElement | null>(null);
+  let userScrolledUp = $state(false);
+  // index of message whose copy button was just pressed (for ✓ flash)
+  let copiedIdx = $state<number | null>(null);
+
+  function handleScroll() {
+    if (!feedEl) return;
+    const atBottom = feedEl.scrollHeight - feedEl.scrollTop - feedEl.clientHeight < 40;
+    userScrolledUp = !atBottom;
+  }
+
+  // Explicit wheel handler: captures wheel/trackpad events before any parent
+  // can absorb them (Tauri WebView2 on Windows sometimes swallows wheel events
+  // at the window-drag layer). stopPropagation() ensures the event stays here;
+  // we then apply the delta manually so the feed scrolls even if the browser's
+  // default scroll path is blocked.
+  function handleWheel(e: WheelEvent) {
+    if (!feedEl) return;
+    e.stopPropagation();
+    // Let the browser default handle actual scrolling — only stop propagation.
+    // If that still doesn't work (deltaMode check for pixel/line/page units):
+    const delta =
+      e.deltaMode === 1
+        ? e.deltaY * 20 // LINE
+        : e.deltaMode === 2
+          ? e.deltaY * feedEl.clientHeight // PAGE
+          : e.deltaY; // PIXEL (default)
+    feedEl.scrollTop += delta;
+    handleScroll();
+  }
+
+  function scrollToBottom() {
+    if (!feedEl) return;
+    feedEl.scrollTo({ top: feedEl.scrollHeight, behavior: 'smooth' });
+    userScrolledUp = false;
+  }
+
+  $effect(() => {
+    void messages;
+    if (feedEl && !userScrolledUp) {
+      requestAnimationFrame(() => {
+        if (feedEl && !userScrolledUp) feedEl.scrollTop = feedEl.scrollHeight;
+      });
+    }
+  });
+
+  function isLastStreamingMessage(index: number, msg: ChatMessage): boolean {
+    return chatState.isStreaming && msg.type === 'assistant' && index === messages.length - 1;
+  }
+
+  async function copyText(text: string, idx: number) {
+    try {
+      await navigator.clipboard.writeText(text);
+      copiedIdx = idx;
+      setTimeout(() => {
+        copiedIdx = null;
+      }, 1500);
+    } catch {
+      /* clipboard may not be available */
+    }
+  }
+</script>
+
+<!-- Wrapper needed for scroll-to-bottom button positioning -->
+<div class="feed-wrap">
+  <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+  <div
+    class="terminal-feed"
+    bind:this={feedEl}
+    onscroll={handleScroll}
+    onwheel={handleWheel}
+    role="log"
+    aria-live="polite"
+  >
+    {#each messages as msg, i}
+      {#if msg.type === 'system'}
+        <p class="system-msg">{msg.text}</p>
+      {:else if msg.type === 'assistant'}
+        <div class="msg-block">
+          <div class="assistant-msg">
+            <span class="label">AI:</span>
+            <MarkdownRenderer content={msg.text} isStreaming={isLastStreamingMessage(i, msg)} />
+          </div>
+          <div class="msg-actions">
+            <button
+              class="action-btn gesture-hoverable"
+              class:copied={copiedIdx === i}
+              onclick={() => copyText(msg.text, i)}
+              title="Copy response"
+              aria-label="Copy response"
+            >
+              {#if copiedIdx === i}
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"
+                  ><polyline points="20 6 9 17 4 12" /></svg
+                >
+                Copied
+              {:else}
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                  ><rect x="9" y="9" width="13" height="13" rx="2" /><path
+                    d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"
+                  /></svg
+                >
+                Copy
+              {/if}
+            </button>
+            <button
+              class="action-btn ghost gesture-hoverable"
+              disabled
+              title="Retry (coming soon)"
+              aria-label="Retry"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                ><path d="M1 4v6h6M23 20v-6h-6" /><path
+                  d="M20.49 9A9 9 0 005.64 5.64L1 10M23 14l-4.64 4.36A9 9 0 013.51 15"
+                /></svg
+              >
+              Retry
+            </button>
+          </div>
+        </div>
+      {:else}
+        <div class="msg-block user-block">
+          <div class="user-msg">
+            <span class="label">You:</span>
+            <span class="user-text">{msg.text}</span>
+          </div>
+          <div class="msg-actions user-actions">
+            <button
+              class="action-btn gesture-hoverable"
+              class:copied={copiedIdx === i}
+              onclick={() => copyText(msg.text, i)}
+              title="Copy message"
+              aria-label="Copy message"
+            >
+              {#if copiedIdx === i}
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"
+                  ><polyline points="20 6 9 17 4 12" /></svg
+                >
+                Copied
+              {:else}
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                  ><rect x="9" y="9" width="13" height="13" rx="2" /><path
+                    d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"
+                  /></svg
+                >
+                Copy
+              {/if}
+            </button>
+            <button
+              class="action-btn ghost gesture-hoverable"
+              disabled
+              title="Edit (coming soon)"
+              aria-label="Edit"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                ><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7" /><path
+                  d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"
+                /></svg
+              >
+              Edit
+            </button>
+          </div>
+        </div>
+      {/if}
+    {/each}
+
+    {#if isLoading && !chatState.isStreaming}
+      <p class="system-msg typing-indicator">
+        <span></span><span></span><span></span>
+      </p>
+    {/if}
+  </div>
+
+  <!-- Scroll-to-bottom button — only visible when user has scrolled up -->
+  {#if userScrolledUp}
+    <button
+      class="scroll-to-bottom gesture-hoverable"
+      onclick={scrollToBottom}
+      title="Scroll to latest"
+      aria-label="Scroll to bottom"
+      type="button"
+    >
+      <svg
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2.2"
+        aria-hidden="true"
+      >
+        <polyline points="6 9 12 15 18 9" />
+      </svg>
+    </button>
+  {/if}
+</div>
+
+<style>
+  /* ── Feed wrapper (positions the scroll-to-bottom button) ──── */
+  .feed-wrap {
+    flex: 1;
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    min-height: 0; /* crucial: lets flex child shrink below content size */
+    /* do NOT set overflow:hidden here — it clips scroll events on some WebViews */
+  }
+
+  /* ── Scrollable feed ──────────────────────────────────────── */
+  .terminal-feed {
+    flex: 1;
+    overflow-y: auto;
+    overflow-x: hidden;
+    background: transparent;
+    padding: 15px;
+    font-size: 0.8rem;
+    letter-spacing: 0.5px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    /* scroll-behavior omitted: programmatic auto-scroll should be instant;
+       smooth scroll is applied per-call in scrollToBottom() only */
+    user-select: text;
+    -webkit-user-select: text;
+    /* pan-y = browser owns vertical scroll; drag action must NOT intercept */
+    touch-action: pan-y;
+    overscroll-behavior-y: contain;
+    /* ensure wheel events reach this element, not an ancestor */
+    pointer-events: auto;
+    /* GPU layer — prevents compositor from rerouting scroll to parent */
+    will-change: scroll-position;
+  }
+
+  /* Thin neon scrollbar */
+  .terminal-feed::-webkit-scrollbar {
+    width: 4px;
+  }
+  .terminal-feed::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  .terminal-feed::-webkit-scrollbar-thumb {
+    background: rgba(0, 243, 255, 0.2);
+    border-radius: 2px;
+  }
+  :global(html:not([data-pointer-source='gesture'])) .terminal-feed::-webkit-scrollbar-thumb:hover {
+    background: rgba(0, 243, 255, 0.4);
+  }
+
+  /* ── Scroll-to-bottom button ───────────────────────────────── */
+  .scroll-to-bottom {
+    position: absolute;
+    bottom: 10px;
+    right: 14px;
+    z-index: 10;
+
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+
+    background: rgba(0, 10, 18, 0.82);
+    border: 1px solid rgba(0, 243, 255, 0.45);
+    border-radius: 50%;
+    color: #00f3ff;
+    cursor: pointer;
+    padding: 0;
+
+    box-shadow:
+      0 0 8px rgba(0, 243, 255, 0.25),
+      inset 0 0 6px rgba(0, 243, 255, 0.07);
+
+    /* slide-in from below */
+    animation: stb-appear 0.18s ease both;
+    transition:
+      background 0.15s,
+      box-shadow 0.15s,
+      border-color 0.15s,
+      transform 0.12s;
+  }
+  .scroll-to-bottom svg {
+    width: 15px;
+    height: 15px;
+    /* bounce arrow hint */
+    animation: stb-bounce 1.6s ease-in-out infinite;
+  }
+  :global(html:not([data-pointer-source='gesture'])) .scroll-to-bottom:hover,
+  .scroll-to-bottom:global([data-gesture-hover]) {
+    background: rgba(0, 243, 255, 0.12);
+    border-color: #00f3ff;
+    box-shadow:
+      0 0 14px rgba(0, 243, 255, 0.5),
+      inset 0 0 8px rgba(0, 243, 255, 0.1);
+    transform: translateY(-1px);
+  }
+  .scroll-to-bottom:active {
+    transform: translateY(1px);
+  }
+
+  @keyframes stb-appear {
+    from {
+      opacity: 0;
+      transform: translateY(6px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+  @keyframes stb-bounce {
+    0%,
+    100% {
+      transform: translateY(0);
+    }
+    50% {
+      transform: translateY(2px);
+    }
+  }
+
+  /* ── Message block (bubble + action bar) ─────────────────── */
+  .msg-block {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .user-block {
+    align-items: flex-end;
+  }
+
+  /* ── Bubbles ──────────────────────────────────────────────── */
+  .system-msg {
+    color: #ffaa00;
+    margin: 0;
+    text-shadow: 0 0 5px rgba(255, 170, 0, 0.4);
+    font-size: 0.75rem;
+  }
+
+  .assistant-msg {
+    color: #00f3ff;
+    line-height: 1.5;
+    border-left: 2px solid rgba(0, 243, 255, 0.3);
+    padding: 6px 10px;
+    background: linear-gradient(90deg, rgba(0, 243, 255, 0.05) 0%, transparent 100%);
+    border-radius: 0 4px 4px 0;
+  }
+
+  .user-msg {
+    color: #a0c0d0;
+    text-align: right;
+    border-right: 2px solid rgba(160, 192, 208, 0.3);
+    padding: 6px 10px;
+    border-radius: 4px 0 0 4px;
+  }
+
+  .label {
+    color: #fff;
+    font-weight: bold;
+    text-shadow: 0 0 8px rgba(255, 255, 255, 0.8);
+    font-size: 0.72rem;
+    display: block;
+    margin-bottom: 3px;
+  }
+  .user-msg .label {
+    text-align: right;
+  }
+
+  .user-text {
+    display: block;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+
+  /* ── Action bar under each bubble ─────────────────────────── */
+  .msg-actions {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding-left: 12px;
+  }
+  .user-actions {
+    padding-left: 0;
+    padding-right: 12px;
+    justify-content: flex-end;
+  }
+
+  .action-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    background: transparent;
+    border: 1px solid transparent;
+    color: rgba(0, 243, 255, 0.35);
+    font-family: inherit;
+    font-size: 0.65rem;
+    letter-spacing: 0.5px;
+    padding: 2px 7px 2px 5px;
+    border-radius: 3px;
+    cursor: pointer;
+    transition:
+      color 0.15s,
+      border-color 0.15s,
+      background 0.15s;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  .action-btn svg {
+    width: 11px;
+    height: 11px;
+    flex-shrink: 0;
+  }
+  :global(html:not([data-pointer-source='gesture'])) .action-btn:hover:not(:disabled),
+  .action-btn:global([data-gesture-hover]):not(:disabled) {
+    color: #00f3ff;
+    border-color: rgba(0, 243, 255, 0.3);
+    background: rgba(0, 243, 255, 0.06);
+  }
+  .action-btn.copied {
+    color: #39ff14;
+    border-color: rgba(57, 255, 20, 0.3);
+  }
+  .action-btn.ghost {
+    color: rgba(0, 243, 255, 0.18);
+  }
+  .action-btn:disabled {
+    cursor: default;
+    opacity: 0.6;
+  }
+
+  /* ── Typing indicator ─────────────────────────────────────── */
+  .typing-indicator {
+    display: flex;
+    gap: 4px;
+    align-items: center;
+    padding: 4px 0;
+  }
+  .typing-indicator span {
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    background: rgba(255, 170, 0, 0.7);
+    border-radius: 50%;
+    animation: typing-bounce 1.2s infinite ease-in-out;
+  }
+  .typing-indicator span:nth-child(1) {
+    animation-delay: 0s;
+  }
+  .typing-indicator span:nth-child(2) {
+    animation-delay: 0.2s;
+  }
+  .typing-indicator span:nth-child(3) {
+    animation-delay: 0.4s;
+  }
+
+  @keyframes typing-bounce {
+    0%,
+    80%,
+    100% {
+      transform: translateY(0);
+      opacity: 0.4;
+    }
+    40% {
+      transform: translateY(-5px);
+      opacity: 1;
+    }
+  }
+</style>

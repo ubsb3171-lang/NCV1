@@ -1,0 +1,398 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { gestureStore } from '../gestureStore.svelte';
+
+const originalElementFromPoint = document.elementFromPoint;
+
+function invokeTrustedPointerMove(
+  listener: EventListenerOrEventListenerObject,
+  x: number,
+  y: number,
+  movementX?: number,
+  movementY?: number,
+) {
+  const event = {
+    isTrusted: true,
+    type: 'pointermove',
+    pointerType: 'mouse',
+    clientX: x,
+    clientY: y,
+  } as PointerEvent;
+  if (movementX !== undefined) {
+    Object.defineProperty(event, 'movementX', { value: movementX });
+  }
+  if (movementY !== undefined) {
+    Object.defineProperty(event, 'movementY', { value: movementY });
+  }
+  if (typeof listener === 'function') {
+    listener(event);
+  } else {
+    listener.handleEvent(event);
+  }
+}
+
+class MockWorker {
+  static instances: MockWorker[] = [];
+
+  onmessage: ((event: MessageEvent) => void) | null = null;
+  postMessage = vi.fn();
+  terminate = vi.fn();
+
+  constructor() {
+    MockWorker.instances.push(this);
+  }
+}
+
+describe('gesture store mouse activity tracking', () => {
+  afterEach(() => {
+    gestureStore.stopGesture();
+    MockWorker.instances = [];
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    if (!originalElementFromPoint) {
+      Reflect.deleteProperty(document, 'elementFromPoint');
+    }
+  });
+
+  function startMockGesture() {
+    if (typeof document.elementFromPoint !== 'function') {
+      Object.defineProperty(document, 'elementFromPoint', {
+        configurable: true,
+        value: () => null,
+      });
+    }
+    vi.stubGlobal('Worker', MockWorker);
+    gestureStore.startGesture();
+    return MockWorker.instances[0];
+  }
+
+  function createHandLandmarks(palmX: number) {
+    const wristX = 1 - palmX;
+    const landmarks = Array.from({ length: 21 }, () => ({ x: 0.5, y: 0.5, z: 0 }));
+    landmarks[0] = { x: wristX, y: 0.5, z: 0 };
+    landmarks[4] = { x: wristX, y: 0.25, z: 0 };
+    landmarks[8] = { x: wristX + 0.2, y: 0.25, z: 0 };
+    landmarks[9] = { x: wristX, y: 0.4, z: 0 };
+    landmarks[12] = { x: wristX + 0.2, y: 0.4, z: 0 };
+    return landmarks;
+  }
+
+  function createMiddlePinchLandmarks(palmX = 0.4) {
+    const landmarks = createHandLandmarks(palmX);
+    const wristX = landmarks[0].x;
+    landmarks[4] = { x: wristX, y: 0.35, z: 0 };
+    landmarks[8] = { x: wristX + 0.1, y: 0.35, z: 0 };
+    landmarks[12] = { x: wristX, y: 0.35, z: 0 };
+    return landmarks;
+  }
+
+  function createIndexPinchLandmarks() {
+    const landmarks = createHandLandmarks(0.4);
+    const wristX = landmarks[0].x;
+    landmarks[4] = { x: wristX, y: 0.35, z: 0 };
+    landmarks[8] = { x: wristX, y: 0.35, z: 0 };
+    landmarks[12] = { x: wristX + 0.1, y: 0.35, z: 0 };
+    return landmarks;
+  }
+
+  function sendLandmarks(
+    worker: MockWorker,
+    landmarks: Array<Array<{ x: number; y: number; z: number }>>,
+  ) {
+    worker.onmessage?.({
+      data: { type: 'results', results: { landmarks } },
+    } as MessageEvent);
+  }
+
+  it('ignores untrusted mouse and pointer moves', () => {
+    vi.stubGlobal('Worker', MockWorker);
+    gestureStore.startGesture();
+
+    window.dispatchEvent(new MouseEvent('mousemove', { clientX: 240, clientY: 160 }));
+    window.dispatchEvent(
+      new PointerEvent('pointermove', {
+        clientX: 320,
+        clientY: 200,
+        pointerType: 'mouse',
+      }),
+    );
+
+    expect(gestureStore.isMouseActive).toBe(false);
+  });
+
+  it('marks mouse activity on a trusted pointermove', () => {
+    const addEventListener = vi.spyOn(window, 'addEventListener');
+    vi.stubGlobal('Worker', MockWorker);
+    gestureStore.startGesture();
+
+    const listener = addEventListener.mock.calls.find(([type]) => type === 'pointermove')?.[1];
+    expect(listener).toBeDefined();
+    invokeTrustedPointerMove(listener!, 240, 160);
+
+    expect(gestureStore.isMouseActive).toBe(true);
+  });
+
+  it('keeps the last gesture position and source when the hand is lost', () => {
+    const worker = startMockGesture();
+    sendLandmarks(worker, [createHandLandmarks(0.4)]);
+    const lastGesturePos = gestureStore.lastGesturePos;
+
+    sendLandmarks(worker, []);
+
+    expect(gestureStore.isHandDetected).toBe(false);
+    expect(gestureStore.cursorSource).toBe('gesture');
+    expect(gestureStore.lastGesturePos).toEqual(lastGesturePos);
+  });
+
+  it('ignores untrusted moves and keeps gesture source through a 2px real mouse jitter', () => {
+    const addEventListener = vi.spyOn(window, 'addEventListener');
+    const worker = startMockGesture();
+    sendLandmarks(worker, [createHandLandmarks(0.4)]);
+    const { x, y } = gestureStore.lastGesturePos;
+    const listener = addEventListener.mock.calls.find(([type]) => type === 'pointermove')?.[1];
+    expect(listener).toBeDefined();
+
+    invokeTrustedPointerMove(listener!, 2400, 1700);
+    invokeTrustedPointerMove(listener!, 2402, 1700, 2, 0);
+    expect(gestureStore.cursorSource).toBe('gesture');
+
+    const untrustedMove = {
+      isTrusted: false,
+      pointerType: 'mouse',
+      clientX: x + 20,
+      clientY: y,
+    } as PointerEvent;
+    if (typeof listener === 'function') listener(untrustedMove);
+    else listener!.handleEvent(untrustedMove);
+
+    expect(gestureStore.cursorSource).toBe('gesture');
+  });
+
+  it('switches to mouse after 6px of trusted movement at a distant physical location', () => {
+    const addEventListener = vi.spyOn(window, 'addEventListener');
+    const worker = startMockGesture();
+    sendLandmarks(worker, [createHandLandmarks(0.4)]);
+    const { x, y } = gestureStore.lastGesturePos;
+    const listener = addEventListener.mock.calls.find(([type]) => type === 'pointermove')?.[1];
+    expect(listener).toBeDefined();
+
+    invokeTrustedPointerMove(listener!, 2400, 1700);
+    invokeTrustedPointerMove(listener!, 2406, 1700, 6, 0);
+
+    expect(gestureStore.cursorSource).toBe('mouse');
+  });
+
+  it('uses the previous trusted coordinates when movement deltas are unavailable', () => {
+    const addEventListener = vi.spyOn(window, 'addEventListener');
+    const worker = startMockGesture();
+    sendLandmarks(worker, [createHandLandmarks(0.4)]);
+    const listener = addEventListener.mock.calls.find(([type]) => type === 'pointermove')?.[1];
+    expect(listener).toBeDefined();
+
+    invokeTrustedPointerMove(listener!, 2400, 1700);
+    invokeTrustedPointerMove(listener!, 2406, 1700);
+
+    expect(gestureStore.cursorSource).toBe('mouse');
+  });
+
+  it('only accumulates movement within the configured takeover window', () => {
+    const addEventListener = vi.spyOn(window, 'addEventListener');
+    const worker = startMockGesture();
+    sendLandmarks(worker, [createHandLandmarks(0.4)]);
+    const listener = addEventListener.mock.calls.find(([type]) => type === 'pointermove')?.[1];
+    expect(listener).toBeDefined();
+    const now = vi.spyOn(performance, 'now');
+
+    now.mockReturnValue(0);
+    invokeTrustedPointerMove(listener!, 2400, 1700, 2, 0);
+    now.mockReturnValue(100);
+    invokeTrustedPointerMove(listener!, 2402, 1700, 2, 0);
+    now.mockReturnValue(251);
+    invokeTrustedPointerMove(listener!, 2404, 1700, 2, 0);
+    expect(gestureStore.cursorSource).toBe('gesture');
+
+    now.mockReturnValue(260);
+    invokeTrustedPointerMove(listener!, 2408, 1700, 4, 0);
+    expect(gestureStore.cursorSource).toBe('mouse');
+  });
+
+  it('clears gesture hover when a trusted mouse move takes over', () => {
+    const hoverable = document.createElement('div');
+    hoverable.classList.add('gesture-hoverable');
+    document.body.append(hoverable);
+    Object.defineProperty(document, 'elementFromPoint', {
+      configurable: true,
+      value: () => hoverable,
+    });
+
+    const addEventListener = vi.spyOn(window, 'addEventListener');
+    const worker = startMockGesture();
+    sendLandmarks(worker, [createHandLandmarks(0.4)]);
+    const { x, y } = gestureStore.lastGesturePos;
+    const listener = addEventListener.mock.calls.find(([type]) => type === 'pointermove')?.[1];
+    expect(listener).toBeDefined();
+    const mouseLeave = vi.fn();
+    hoverable.addEventListener('mouseleave', mouseLeave);
+
+    invokeTrustedPointerMove(listener!, 2400, 1700);
+    invokeTrustedPointerMove(listener!, 2406, 1700, 6, 0);
+
+    expect(mouseLeave).toHaveBeenCalledOnce();
+    expect(hoverable.dataset.gestureHover).toBeUndefined();
+    hoverable.remove();
+  });
+
+  it('resets cursor source to mouse when gesture input is turned off', () => {
+    const worker = startMockGesture();
+    sendLandmarks(worker, [createHandLandmarks(0.4)]);
+    expect(gestureStore.cursorSource).toBe('gesture');
+
+    gestureStore.stopGesture();
+
+    expect(gestureStore.cursorSource).toBe('mouse');
+  });
+
+  it('keeps the cursor at P1 while the hand is lost and glides toward P2 on reacquisition', () => {
+    const worker = startMockGesture();
+    const now = vi.spyOn(performance, 'now');
+
+    now.mockReturnValue(0);
+    sendLandmarks(worker, [createHandLandmarks(0.4)]);
+    const p1 = gestureStore.lastGesturePos;
+    expect(gestureStore.cursorSource).toBe('gesture');
+
+    now.mockReturnValue(100);
+    sendLandmarks(worker, []);
+    expect(gestureStore.lastGesturePos).toEqual(p1);
+    expect(gestureStore.cursorSource).toBe('gesture');
+
+    now.mockReturnValue(200);
+    sendLandmarks(worker, [createHandLandmarks(0.9)]);
+    const reacquired = gestureStore.lastGesturePos;
+    expect(reacquired).toEqual(p1);
+
+    now.mockReturnValue(216);
+    sendLandmarks(worker, [createHandLandmarks(0.9)]);
+    const nextFrame = gestureStore.lastGesturePos;
+    expect(nextFrame.x).toBeGreaterThan(p1.x);
+    expect(Math.hypot(nextFrame.x - reacquired.x, nextFrame.y - reacquired.y)).toBeLessThan(100);
+
+    now.mockReturnValue(720);
+    sendLandmarks(worker, [createHandLandmarks(0.9)]);
+    expect(gestureStore.lastGesturePos.x).toBeGreaterThan(nextFrame.x);
+    expect(gestureStore.lastGesturePos.x).toBeGreaterThan(window.innerWidth * 0.85);
+  });
+
+  it('suppresses pinch clicks while the reacquisition offset is still over 12px', () => {
+    const clickTarget = document.createElement('button');
+    const click = vi.fn();
+    clickTarget.addEventListener('click', click);
+    document.body.append(clickTarget);
+    Object.defineProperty(document, 'elementFromPoint', {
+      configurable: true,
+      value: () => clickTarget,
+    });
+
+    const worker = startMockGesture();
+    const now = vi.spyOn(performance, 'now');
+    now.mockReturnValue(0);
+    sendLandmarks(worker, [createHandLandmarks(0.4)]);
+    now.mockReturnValue(50);
+    sendLandmarks(worker, []);
+    now.mockReturnValue(100);
+    sendLandmarks(worker, [createMiddlePinchLandmarks(0.9)]);
+    now.mockReturnValue(220);
+    sendLandmarks(worker, [createMiddlePinchLandmarks(0.9)]);
+
+    expect(gestureStore.cursorSource).toBe('gesture');
+    expect(click).not.toHaveBeenCalled();
+    clickTarget.remove();
+  });
+
+  it.each(['pointerdown', 'mousedown', 'auxclick', 'wheel'] as const)(
+    'switches to mouse on a trusted %s even without movement',
+    (eventType) => {
+      const addEventListener = vi.spyOn(window, 'addEventListener');
+      const worker = startMockGesture();
+      sendLandmarks(worker, [createHandLandmarks(0.4)]);
+      const listener = addEventListener.mock.calls.find(([type]) => type === eventType)?.[1];
+      expect(listener).toBeDefined();
+
+      const event = { isTrusted: true } as Event;
+      if (typeof listener === 'function') listener(event);
+      else listener!.handleEvent(event);
+
+      expect(gestureStore.cursorSource).toBe('mouse');
+    },
+  );
+
+  it('does not switch source for an untrusted pointerdown or wheel', () => {
+    const addEventListener = vi.spyOn(window, 'addEventListener');
+    const worker = startMockGesture();
+    sendLandmarks(worker, [createHandLandmarks(0.4)]);
+
+    for (const eventType of ['pointerdown', 'wheel']) {
+      const listener = addEventListener.mock.calls.find(([type]) => type === eventType)?.[1];
+      expect(listener).toBeDefined();
+      const event = { isTrusted: false } as Event;
+      if (typeof listener === 'function') listener(event);
+      else listener!.handleEvent(event);
+    }
+
+    expect(gestureStore.cursorSource).toBe('gesture');
+  });
+
+  it('suppresses gesture clicks during recent trusted mouse activity', () => {
+    const button = document.createElement('button');
+    const click = vi.fn();
+    button.addEventListener('click', click);
+    document.body.append(button);
+    Object.defineProperty(document, 'elementFromPoint', {
+      configurable: true,
+      value: () => button,
+    });
+
+    const addEventListener = vi.spyOn(window, 'addEventListener');
+    const worker = startMockGesture();
+    const pointerMove = addEventListener.mock.calls.find(([type]) => type === 'pointermove')?.[1];
+    expect(pointerMove).toBeDefined();
+    invokeTrustedPointerMove(pointerMove!, 100, 100);
+
+    const now = vi.spyOn(performance, 'now');
+    for (let timestamp = 0; timestamp <= 200; timestamp += 10) {
+      now.mockReturnValue(timestamp);
+      sendLandmarks(worker, [createMiddlePinchLandmarks()]);
+    }
+
+    expect(gestureStore.cursorSource).toBe('gesture');
+    expect(gestureStore.isMouseActive).toBe(true);
+    expect(click).not.toHaveBeenCalled();
+    button.remove();
+  });
+
+  it('suppresses gesture drag start during recent trusted mouse activity', () => {
+    const button = document.createElement('button');
+    const pointerDown = vi.fn();
+    button.addEventListener('pointerdown', pointerDown);
+    document.body.append(button);
+    Object.defineProperty(document, 'elementFromPoint', {
+      configurable: true,
+      value: () => button,
+    });
+
+    const addEventListener = vi.spyOn(window, 'addEventListener');
+    const worker = startMockGesture();
+    const pointerMove = addEventListener.mock.calls.find(([type]) => type === 'pointermove')?.[1];
+    expect(pointerMove).toBeDefined();
+    invokeTrustedPointerMove(pointerMove!, 100, 100);
+
+    const now = vi.spyOn(performance, 'now');
+    for (let timestamp = 0; timestamp <= 500; timestamp += 10) {
+      now.mockReturnValue(timestamp);
+      sendLandmarks(worker, [createIndexPinchLandmarks()]);
+    }
+
+    expect(gestureStore.isMouseActive).toBe(true);
+    expect(pointerDown).not.toHaveBeenCalled();
+    button.remove();
+  });
+});
