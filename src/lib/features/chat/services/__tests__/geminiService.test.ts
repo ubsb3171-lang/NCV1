@@ -185,4 +185,56 @@ describe('geminiService', () => {
       config: undefined,
     });
   });
+
+  it('does not retry a stream after delivering partial text', async () => {
+    generateContentStreamMock.mockResolvedValueOnce(
+      (async function* () {
+        yield { text: 'Partial' };
+        throw Object.assign(new Error('RESOURCE_EXHAUSTED: quota exceeded'), { status: 429 });
+      })(),
+    );
+
+    const chunks: string[] = [];
+    await expect(generateContentStream('Hello', (chunk) => chunks.push(chunk))).rejects.toThrow(
+      'quota exceeded',
+    );
+    expect(generateContentStreamMock).toHaveBeenCalledTimes(1);
+    expect(chunks).toEqual(['Partial']);
+  });
+
+  it('moves to the next model on quota or model-unavailable errors and remembers the working model', async () => {
+    generateContentMock
+      .mockRejectedValueOnce(
+        Object.assign(new Error('RESOURCE_EXHAUSTED: quota exceeded'), { status: 429 }),
+      )
+      .mockRejectedValueOnce(Object.assign(new Error('Model not found'), { status: 404 }))
+      .mockResolvedValueOnce({ text: 'Fallback answer' });
+
+    await expect(generateContent('Ping')).resolves.toBe('Fallback answer');
+    expect(generateContentMock.mock.calls.map(([request]) => request.model)).toEqual([
+      GEMINI_MODEL,
+      'gemini-3.1-flash-lite-preview',
+      'gemini-2.5-flash-lite',
+    ]);
+
+    generateContentStreamMock
+      .mockRejectedValueOnce(
+        Object.assign(new Error('RESOURCE_EXHAUSTED: quota exceeded'), { status: 429 }),
+      )
+      .mockResolvedValueOnce(
+        (async function* () {
+          yield { text: 'Stream fallback' };
+        })(),
+      );
+
+    const chunks: string[] = [];
+    await expect(generateContentStream('Hello', (chunk) => chunks.push(chunk))).resolves.toBe(
+      'Stream fallback',
+    );
+    expect(generateContentStreamMock.mock.calls.map(([request]) => request.model)).toEqual([
+      'gemini-2.5-flash-lite',
+      'gemini-2.5-flash',
+    ]);
+    expect(chunks).toEqual(['Stream fallback']);
+  });
 });

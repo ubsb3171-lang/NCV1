@@ -80,6 +80,16 @@ export async function deleteApiKey(): Promise<void> {
  * The default stable Flash model for conversational responses.
  */
 export const GEMINI_MODEL = 'gemini-3.8-flash';
+const GEMINI_MODELS = [
+  GEMINI_MODEL,
+  'gemini-3.1-flash-lite-preview',
+  'gemini-2.5-flash-lite',
+  'gemini-2.5-flash',
+  'gemini-3.1-pro-preview',
+  'gemini-2.5-pro',
+] as const;
+type GeminiModel = (typeof GEMINI_MODELS)[number];
+let preferredGeminiModel: GeminiModel = GEMINI_MODEL;
 
 export interface ConversationTurn {
   role: 'user' | 'assistant';
@@ -147,6 +157,43 @@ function errorMessageOf(err: unknown): string {
 function isModelNotFoundError(message: string): boolean {
   const lower = message.toLowerCase();
   return lower.includes('404') || lower.includes('not found') || lower.includes('not_found');
+}
+
+function shouldTryNextModel(err: unknown): boolean {
+  const message = errorMessageOf(err).toLowerCase();
+  const status =
+    err && typeof err === 'object'
+      ? 'status' in err
+        ? err.status
+        : 'code' in err
+          ? err.code
+          : undefined
+      : undefined;
+  const statusText = typeof status === 'string' ? status.toLowerCase() : '';
+  return (
+    status === 404 ||
+    status === 429 ||
+    statusText === '404' ||
+    statusText === '429' ||
+    statusText === 'not_found' ||
+    statusText === 'resource_exhausted' ||
+    isModelNotFoundError(message) ||
+    /(?:http\s*)?429\b/.test(message) ||
+    message.includes('resource_exhausted') ||
+    message.includes('quota') ||
+    message.includes('rate limit') ||
+    message.includes('too many requests')
+  );
+}
+
+function getModelAttemptOrder(): GeminiModel[] {
+  const preferredIndex = GEMINI_MODELS.indexOf(preferredGeminiModel);
+  const index = preferredIndex < 0 ? 0 : preferredIndex;
+  return [...GEMINI_MODELS.slice(index), ...GEMINI_MODELS.slice(0, index)];
+}
+
+function rememberWorkingModel(model: GeminiModel): void {
+  preferredGeminiModel = model;
 }
 
 function isFetchNetworkError(err: unknown): boolean {
@@ -263,11 +310,12 @@ async function parseRestError(res: Response): Promise<Error> {
 
 async function generateContentRestFallback(
   apiKey: string,
+  model: string,
   contents: Content[],
   systemPrompt?: string,
 ): Promise<string> {
   const res = await fetch(
-    `${GEMINI_API_BASE}/models/${encodeURIComponent(GEMINI_MODEL)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+    `${GEMINI_API_BASE}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -285,12 +333,13 @@ async function generateContentRestFallback(
 
 async function generateContentStreamRestFallback(
   apiKey: string,
+  model: string,
   contents: Content[],
   onChunk: (chunk: string) => void,
   systemPrompt?: string,
 ): Promise<string> {
   const res = await fetch(
-    `${GEMINI_API_BASE}/models/${encodeURIComponent(GEMINI_MODEL)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(apiKey)}`,
+    `${GEMINI_API_BASE}/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(apiKey)}`,
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -366,45 +415,55 @@ export async function generateContent(userMessage: string, systemPrompt?: string
   }
 
   const ai = getGenAI(apiKey);
+  let lastError: unknown;
 
-  try {
-    const response = await ai.models.generateContent({
-      model: GEMINI_MODEL,
-      contents: userMessage,
-      config: systemPrompt ? { systemInstruction: systemPrompt } : undefined,
-    });
-    return response.text ?? '';
-  } catch (err) {
-    if (isFetchNetworkError(err)) {
-      logger.warn('Gemini SDK fetch failed; retrying with the available HTTP fallback');
-      try {
-        if (isTauriRuntime()) {
-          return await tauriInvoke<string>('gemini_generate_content', {
-            model: GEMINI_MODEL,
-            contents: buildContents(userMessage),
-            systemPrompt: systemPrompt ?? null,
-          });
+  for (const model of getModelAttemptOrder()) {
+    try {
+      const response = await ai.models.generateContent({
+        model,
+        contents: userMessage,
+        config: systemPrompt ? { systemInstruction: systemPrompt } : undefined,
+      });
+      rememberWorkingModel(model);
+      return response.text ?? '';
+    } catch (err) {
+      let modelError = err;
+      if (isFetchNetworkError(err)) {
+        logger.warn(`Gemini SDK fetch failed for ${model}; retrying through HTTP fallback`);
+        try {
+          const response = isTauriRuntime()
+            ? await tauriInvoke<string>('gemini_generate_content', {
+                model,
+                contents: buildContents(userMessage),
+                systemPrompt: systemPrompt ?? null,
+              })
+            : await generateContentRestFallback(
+                apiKey,
+                model,
+                buildContents(userMessage),
+                systemPrompt,
+              );
+          rememberWorkingModel(model);
+          return response;
+        } catch (fallbackError) {
+          modelError = fallbackError;
         }
-        return await generateContentRestFallback(
-          apiKey,
-          buildContents(userMessage),
-          systemPrompt,
-        );
-      } catch (fallbackErr) {
-        logger.error('Gemini REST fallback error:', fallbackErr);
-        if (isModelNotFoundError(errorMessageOf(fallbackErr))) {
-          await listModels(apiKey);
-        }
-        throw toFriendlyError(fallbackErr);
       }
-    }
 
-    logger.error('Gemini API error:', err);
-    if (isModelNotFoundError(errorMessageOf(err))) {
-      await listModels(apiKey);
+      if (!shouldTryNextModel(modelError)) {
+        logger.error('Gemini API error:', modelError);
+        throw toFriendlyError(modelError);
+      }
+
+      lastError = modelError;
+      logger.warn(`Gemini model ${model} is unavailable or over quota; trying the next model`);
     }
-    throw toFriendlyError(err);
   }
+
+  if (lastError && isModelNotFoundError(errorMessageOf(lastError))) {
+    await listModels(apiKey);
+  }
+  throw toFriendlyError(lastError ?? new Error('All configured Gemini models failed.'));
 }
 
 /**
@@ -425,56 +484,89 @@ export async function generateContentStream(
   }
 
   const ai = getGenAI(apiKey);
+  let lastError: unknown;
 
-  let fullText = '';
-  try {
-    const stream = await ai.models.generateContentStream({
-      model: GEMINI_MODEL,
-      contents,
-      config: systemPrompt ? { systemInstruction: systemPrompt } : undefined,
-    });
+  for (const model of getModelAttemptOrder()) {
+    let responseText = '';
+    const emitChunk = (chunk: string) => {
+      responseText += chunk;
+      onChunk(chunk);
+    };
 
-    for await (const chunk of stream) {
-      const chunkText = chunk.text;
-      if (chunkText) {
-        fullText += chunkText;
-        onChunk(chunkText);
+    try {
+      const stream = await ai.models.generateContentStream({
+        model,
+        contents,
+        config: systemPrompt ? { systemInstruction: systemPrompt } : undefined,
+      });
+
+      for await (const chunk of stream) {
+        if (chunk.text) emitChunk(chunk.text);
       }
-    }
-  } catch (err) {
-    if (isFetchNetworkError(err) && !fullText) {
-      logger.warn('Gemini SDK streaming fetch failed; retrying with the available HTTP fallback');
-      try {
-        if (isTauriRuntime()) {
-          const { invoke, Channel } = await import('@tauri-apps/api/core');
-          const channel = new Channel<string>();
-          channel.onmessage = (chunk) => {
-            if (chunk) onChunk(chunk);
-          };
-          return await invoke<string>('gemini_generate_content_stream', {
-            model: GEMINI_MODEL,
-            contents,
-            systemPrompt: systemPrompt ?? null,
-            onChunk: channel,
-          });
-        }
-        return await generateContentStreamRestFallback(apiKey, contents, onChunk, systemPrompt);
-      } catch (fallbackErr) {
-        logger.error('Gemini streaming fallback error:', fallbackErr);
-        if (isModelNotFoundError(errorMessageOf(fallbackErr))) {
-          await listModels(apiKey);
-        }
-        throw toFriendlyError(fallbackErr);
-      }
-    }
 
-    logger.error('Gemini API streaming error:', err);
-    if (isModelNotFoundError(errorMessageOf(err))) {
-      logger.info('Model not found, attempting to list available models for debugging.');
-      await listModels(apiKey);
+      rememberWorkingModel(model);
+      return responseText;
+    } catch (err) {
+      if (responseText) {
+        logger.error(
+          'Gemini streaming failed after partial output; not retrying to avoid duplicate text:',
+          err,
+        );
+        throw toFriendlyError(err);
+      }
+
+      let modelError = err;
+      if (isFetchNetworkError(err)) {
+        logger.warn(`Gemini SDK stream fetch failed for ${model}; retrying through HTTP fallback`);
+        try {
+          let response: string;
+          if (isTauriRuntime()) {
+            const { invoke, Channel } = await import('@tauri-apps/api/core');
+            const channel = new Channel<string>();
+            channel.onmessage = (chunk) => {
+              if (chunk) emitChunk(chunk);
+            };
+            response = await invoke<string>('gemini_generate_content_stream', {
+              model,
+              contents,
+              systemPrompt: systemPrompt ?? null,
+              onChunk: channel,
+            });
+          } else {
+            response = await generateContentStreamRestFallback(
+              apiKey,
+              model,
+              contents,
+              emitChunk,
+              systemPrompt,
+            );
+          }
+          rememberWorkingModel(model);
+          return response;
+        } catch (fallbackError) {
+          if (responseText) {
+            logger.error(
+              'Gemini streaming fallback failed after partial output; not retrying to avoid duplicate text:',
+              fallbackError,
+            );
+            throw toFriendlyError(fallbackError);
+          }
+          modelError = fallbackError;
+        }
+      }
+
+      if (!shouldTryNextModel(modelError)) {
+        logger.error('Gemini API streaming error:', modelError);
+        throw toFriendlyError(modelError);
+      }
+
+      lastError = modelError;
+      logger.warn(`Gemini model ${model} is unavailable or over quota; trying the next model`);
     }
-    throw toFriendlyError(err);
   }
 
-  return fullText;
+  if (lastError && isModelNotFoundError(errorMessageOf(lastError))) {
+    await listModels(apiKey);
+  }
+  throw toFriendlyError(lastError ?? new Error('All configured Gemini models failed.'));
 }
