@@ -4,6 +4,10 @@
 
   const MASKED_API_KEY = '••••••••••••••••';
 
+  type SettingsView = 'home' | 'keys' | 'phone' | 'stt';
+
+  let activeView = $state<SettingsView>('home');
+  let sttMode = $state<'cloud' | 'local' | null>(null);
   let apiKey = $state('');
   let hasExistingKey = $state(false);
   let connectionStatus = $state('');
@@ -57,41 +61,109 @@
 
   const statusIsSuccess = $derived(connectionStatus.startsWith('✓'));
   const statusIsError = $derived(connectionStatus.startsWith('✗'));
+
+  function goBack() {
+    activeView = activeView === 'stt' ? 'phone' : 'home';
+  }
 </script>
 
 <div class="settings-content">
-  <div class="setting-section">
-    <div class="section-header">
-      <label for="api-key-input">Gemini API Key</label>
-      <p class="section-hint">
-        Stored securely in your OS keychain — never in the app or localStorage.
-      </p>
-    </div>
-    <div class="input-group">
-      <input
-        id="api-key-input"
-        type="password"
-        bind:value={apiKey}
-        onfocus={handleApiKeyFocus}
-        onblur={handleApiKeyBlur}
-        placeholder="Paste your Gemini API Key"
-        disabled={isTestingConnection}
-        autocomplete="off"
-      />
-      <button
-        class="save-btn gesture-hoverable"
-        onclick={handleSave}
-        disabled={isTestingConnection}
-      >
-        {isTestingConnection ? 'Saving...' : 'Save Key'}
+  {#if activeView === 'home'}
+    <nav class="settings-navigation" aria-label="Settings">
+      <button class="navigation-button gesture-hoverable" onclick={() => (activeView = 'keys')}>
+        <span>Keys</span>
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="m9 18 6-6-6-6" />
+        </svg>
       </button>
-    </div>
-    {#if connectionStatus}
-      <p class="status-message" class:success={statusIsSuccess} class:error={statusIsError}>
-        {connectionStatus}
-      </p>
-    {/if}
-  </div>
+      <button class="navigation-button gesture-hoverable" onclick={() => (activeView = 'phone')}>
+        <span>Phone</span>
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="m9 18 6-6-6-6" />
+        </svg>
+      </button>
+    </nav>
+  {:else}
+    <section class="settings-page">
+      <button
+        class="back-button gesture-hoverable"
+        aria-label={activeView === 'stt' ? 'Back to Phone settings' : 'Back to settings'}
+        onclick={goBack}
+      >
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M19 12H5m7 7-7-7 7-7" />
+        </svg>
+      </button>
+
+      {#if activeView === 'keys'}
+        <div class="setting-section">
+          <div class="section-header">
+            <label for="api-key-input">Gemini API Key</label>
+            <p class="section-hint">
+              Stored securely in your OS keychain — never in the app or localStorage.
+            </p>
+          </div>
+          <div class="input-group">
+            <input
+              id="api-key-input"
+              type="password"
+              bind:value={apiKey}
+              onfocus={handleApiKeyFocus}
+              onblur={handleApiKeyBlur}
+              placeholder="Paste your Gemini API Key"
+              disabled={isTestingConnection}
+              autocomplete="off"
+            />
+            <button
+              class="save-btn gesture-hoverable"
+              onclick={handleSave}
+              disabled={isTestingConnection}
+            >
+              {isTestingConnection ? 'Saving...' : 'Save Key'}
+            </button>
+          </div>
+          {#if connectionStatus}
+            <p class="status-message" class:success={statusIsSuccess} class:error={statusIsError}>
+              {connectionStatus}
+            </p>
+          {/if}
+        </div>
+      {:else if activeView === 'phone'}
+        <nav class="phone-navigation" aria-label="Phone settings">
+          <button class="navigation-button gesture-hoverable" onclick={() => (activeView = 'stt')}>
+            <span>STT</span>
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="m9 18 6-6-6-6" />
+            </svg>
+          </button>
+          <button class="navigation-button unavailable-button" disabled>TTS</button>
+          <button class="navigation-button unavailable-button" disabled>Model</button>
+        </nav>
+      {:else}
+        <div class="setting-section stt-section">
+          <h2>STT</h2>
+          <div class="provider-options" role="group" aria-label="STT provider">
+            <button
+              class="provider-button gesture-hoverable"
+              class:selected={sttMode === 'cloud'}
+              aria-pressed={sttMode === 'cloud'}
+              onclick={() => (sttMode = 'cloud')}
+            >
+              Cloud
+            </button>
+            <button
+              class="provider-button gesture-hoverable"
+              class:selected={sttMode === 'local'}
+              aria-pressed={sttMode === 'local'}
+              onclick={() => (sttMode = 'local')}
+            >
+              Local
+            </button>
+          </div>
+        </div>
+      {/if}
+    </section>
+  {/if}
 </div>
 
 <style>
@@ -101,6 +173,111 @@
     color: #e0e0e0;
     user-select: none;
     -webkit-user-select: none;
+  }
+
+  .settings-navigation,
+  .phone-navigation {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .settings-page {
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+  }
+
+  .navigation-button,
+  .back-button,
+  .provider-button {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    border: 1px solid rgba(0, 243, 255, 0.3);
+    border-radius: 4px;
+    background: rgba(0, 243, 255, 0.035);
+    color: #00f3ff;
+    font: inherit;
+    cursor: pointer;
+    transition:
+      background 0.2s,
+      border-color 0.2s,
+      box-shadow 0.2s;
+  }
+
+  .navigation-button {
+    min-height: 48px;
+    padding: 0 14px;
+    letter-spacing: 1px;
+  }
+
+  .navigation-button svg {
+    width: 18px;
+    height: 18px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2;
+  }
+
+  .back-button {
+    width: 40px;
+    height: 40px;
+    justify-content: center;
+    padding: 0;
+  }
+
+  .back-button svg {
+    width: 20px;
+    height: 20px;
+    fill: none;
+    stroke: currentColor;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    stroke-width: 2;
+  }
+
+  .provider-options {
+    display: flex;
+    gap: 12px;
+  }
+
+  .provider-button {
+    flex: 1;
+    min-height: 44px;
+    justify-content: center;
+    padding: 0 14px;
+  }
+
+  :global(html:not([data-pointer-source='gesture'])) .navigation-button:hover:not(:disabled),
+  :global(html:not([data-pointer-source='gesture'])) .back-button:hover:not(:disabled),
+  :global(html:not([data-pointer-source='gesture'])) .provider-button:hover:not(:disabled),
+  .navigation-button:global([data-gesture-hover]):not(:disabled),
+  .back-button:global([data-gesture-hover]):not(:disabled),
+  .provider-button:global([data-gesture-hover]):not(:disabled) {
+    border-color: rgba(0, 243, 255, 0.7);
+    background: rgba(0, 243, 255, 0.1);
+    box-shadow: 0 0 10px rgba(0, 243, 255, 0.15);
+  }
+
+  .provider-button.selected {
+    border-color: #00f3ff;
+    background: rgba(0, 243, 255, 0.14);
+    box-shadow:
+      0 0 12px rgba(0, 243, 255, 0.2),
+      inset 0 0 8px rgba(0, 243, 255, 0.08);
+  }
+
+  .unavailable-button:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  .stt-section h2 {
+    margin: 0;
+    color: #00f3ff;
+    font-size: 0.9rem;
+    letter-spacing: 1px;
   }
 
   .setting-section {

@@ -248,7 +248,7 @@ test('submenu stays interactive above the dock buttons at common viewport sizes'
     await expect(handButton).not.toHaveClass(/active/);
 
     await openSubmenu(page);
-    const settingsButton = page.getByRole('button', { name: 'Settings' });
+    const settingsButton = page.getByRole('button', { name: 'Settings', exact: true });
     const settingsBox = await settingsButton.boundingBox();
     expect(settingsBox).not.toBeNull();
     await page.mouse.click(
@@ -257,9 +257,32 @@ test('submenu stays interactive above the dock buttons at common viewport sizes'
     );
     await expect(page.locator('.window-title', { hasText: 'SETTINGS' })).toBeVisible();
     const settingsCard = page.locator('.chat-window-wrapper', { hasText: 'SETTINGS' });
+
+    await expect(settingsCard.getByRole('button', { name: 'Keys' })).toBeVisible();
+    await expect(settingsCard.getByRole('button', { name: 'Phone' })).toBeVisible();
+    await settingsCard.getByRole('button', { name: 'Keys' }).click();
     await expect(settingsCard.getByLabel('Gemini API Key')).toBeVisible();
-    await expect(settingsCard.getByText('Gesture Control')).toHaveCount(0);
-    await expect(settingsCard.getByText('Voice test')).toHaveCount(0);
+    await settingsCard.getByRole('button', { name: 'Back to settings' }).click();
+
+    await settingsCard.getByRole('button', { name: 'Phone' }).click();
+    const sttButton = settingsCard.getByRole('button', { name: 'STT' });
+    await expect(sttButton).toBeVisible();
+    await expect(settingsCard.getByRole('button', { name: 'TTS' })).toBeDisabled();
+    await expect(settingsCard.getByRole('button', { name: 'Model' })).toBeDisabled();
+    await sttButton.click();
+    const cloudButton = settingsCard.getByRole('button', { name: 'Cloud' });
+    const localButton = settingsCard.getByRole('button', { name: 'Local' });
+    await expect(cloudButton).toBeVisible();
+    await expect(localButton).toBeVisible();
+    await cloudButton.click();
+    await expect(cloudButton).toHaveAttribute('aria-pressed', 'true');
+    await localButton.click();
+    await expect(localButton).toHaveAttribute('aria-pressed', 'true');
+    await expect(cloudButton).toHaveAttribute('aria-pressed', 'false');
+    await settingsCard.getByRole('button', { name: 'Back to Phone settings' }).click();
+    await expect(sttButton).toBeVisible();
+
+    await openSubmenu(page);
     await settingsButton.click();
     await expect(page.locator('.window-title', { hasText: 'SETTINGS' })).toHaveCount(0);
   }
