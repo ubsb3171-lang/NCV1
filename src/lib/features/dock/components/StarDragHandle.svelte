@@ -22,6 +22,7 @@
   class="outer-ring gesture-hoverable {drag.isDragging ? 'dragging' : ''} {isBarHidden
     ? 'is-hidden-bar'
     : ''}"
+  data-magnet-off
   role="presentation"
   style="width: {STAR_OUTER_RING_SIZE}px; height: {STAR_OUTER_RING_SIZE}px;"
 >

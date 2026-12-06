@@ -27,8 +27,14 @@ test('submenu opens only over the inner hub; the outer-ring gap stays inert', as
   const hub = page.getByRole('button', { name: 'AETHER Control Hub' });
   const box = await hub.boundingBox();
   expect(box).not.toBeNull();
-  await expect(page.locator('.outer-ring')).toHaveCSS('width', '80px');
+  const outerRing = page.locator('.outer-ring');
+  await expect(outerRing).toHaveCSS('width', '80px');
+  await expect(outerRing).toHaveClass(/gesture-hoverable/);
+  await expect(outerRing).toHaveAttribute('data-magnet-off', '');
   await expect(hub).toHaveCSS('width', '44px');
+  const chatButton = page.getByRole('button', { name: 'Chat' });
+  await expect(chatButton).toHaveClass(/gesture-hoverable/);
+  await expect(chatButton).not.toHaveAttribute('data-magnet-off');
   const centerY = box!.y + box!.height / 2;
 
   await page.mouse.move(box!.x + box!.width / 2 + 31, centerY);
