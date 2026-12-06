@@ -27,7 +27,7 @@ test('submenu opens only over the inner hub; the outer-ring gap stays inert', as
   const hub = page.getByRole('button', { name: 'AETHER Control Hub' });
   const box = await hub.boundingBox();
   expect(box).not.toBeNull();
-  await expect(page.locator('.outer-ring')).toHaveCSS('width', '100px');
+  await expect(page.locator('.outer-ring')).toHaveCSS('width', '80px');
   await expect(hub).toHaveCSS('width', '44px');
   const centerY = box!.y + box!.height / 2;
 
@@ -51,6 +51,70 @@ test('submenu opens only over the inner hub; the outer-ring gap stays inert', as
   );
   await page.mouse.up();
   await expect.poll(async () => (await ring.boundingBox())?.x ?? before.x).not.toBe(before.x);
+});
+
+test('gesture hover on the outer ring stays closed and can drag the hidden dock', async ({
+  page,
+}) => {
+  await mockTauriBridge(page);
+  await page.goto('/');
+
+  const hub = page.getByRole('button', { name: 'AETHER Control Hub' });
+  await hub.click();
+  await expect(page.locator('.dock-band')).toHaveClass(/bar-hidden/);
+
+  const ring = page.locator('.outer-ring');
+  const before = await ring.boundingBox();
+  if (!before) throw new Error('missing hub bounding box');
+  const gestureStart = { x: before.x + 8, y: before.y + before.height / 2 };
+  await page.mouse.move(gestureStart.x, gestureStart.y);
+  await page.waitForTimeout(2500);
+  await expect(page.locator('.sub-menu')).not.toHaveClass(/visible/);
+
+  const hoveredOuterRing = await page.evaluate(({ x, y }) => {
+    document.documentElement.dataset.pointerSource = 'gesture';
+    const target = document.elementFromPoint(x, y);
+    target?.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, clientX: x, clientY: y }));
+    const hoverable = target?.closest<HTMLElement>('.gesture-hoverable');
+    if (hoverable) hoverable.dataset.gestureHover = 'true';
+    return (
+      target instanceof Element &&
+      target.closest('.outer-ring') !== null &&
+      !target.closest('.inner-star')
+    );
+  }, gestureStart);
+  expect(hoveredOuterRing).toBe(true);
+  await expect(page.locator('.sub-menu')).not.toHaveClass(/visible/);
+
+  await page.evaluate(({ x, y }) => {
+    const target = document.elementFromPoint(x, y);
+    if (!target) throw new Error('missing gesture drag target');
+    const dispatch = (
+      type: 'pointerdown' | 'pointermove' | 'pointerup',
+      clientX: number,
+      clientY: number,
+    ) => {
+      target.dispatchEvent(
+        new PointerEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          clientX,
+          clientY,
+          pointerId: 1,
+          pointerType: 'mouse',
+          isPrimary: true,
+          button: 0,
+          buttons: type === 'pointerup' ? 0 : 1,
+        }),
+      );
+    };
+    dispatch('pointerdown', x, y);
+    dispatch('pointermove', x + 40, y + 20);
+    dispatch('pointerup', x + 40, y + 20);
+  }, gestureStart);
+  await expect
+    .poll(async () => (await ring.boundingBox())?.x ?? before.x)
+    .toBeGreaterThan(before.x);
 });
 
 test('submenu stays interactive above the dock buttons at common viewport sizes', async ({
