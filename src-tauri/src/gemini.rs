@@ -1,18 +1,33 @@
 use std::io::{BufRead, BufReader};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
-use tauri::ipc::{Channel, InvokeBody, Request};
+use tauri::ipc::Channel;
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 use ureq::Agent;
 
 const GEMINI_API_BASE: &str = "https://generativelanguage.googleapis.com/v1beta";
 const CLOUD_STT_SAMPLE_RATE: u32 = 16_000;
+#[cfg(test)]
 const CLOUD_STT_MIN_SAMPLES: usize = CLOUD_STT_SAMPLE_RATE as usize * 240 / 1_000;
+#[cfg(test)]
 const CLOUD_STT_MAX_SAMPLES: usize = CLOUD_STT_SAMPLE_RATE as usize * 18;
+const CLOUD_STT_MIN_INPUT_SAMPLE_RATE: u32 = 8_000;
+const CLOUD_STT_MAX_INPUT_SAMPLE_RATE: u32 = 96_000;
+const CLOUD_STT_MAX_INPUT_SAMPLES: usize = CLOUD_STT_MAX_INPUT_SAMPLE_RATE as usize * 18;
+const CLOUD_STT_MAX_PCM_BYTES: usize = CLOUD_STT_MAX_INPUT_SAMPLES * 2;
+const CLOUD_STT_MAX_BASE64_LENGTH: usize = CLOUD_STT_MAX_PCM_BYTES.div_ceil(3) * 4;
 const MIN_PCM_SIGNAL: i32 = 32;
+const GEMINI_AUDIO_MODELS: [&str; 3] = [
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemini-3.8-flash",
+];
+static PREFERRED_GEMINI_AUDIO_MODEL_INDEX: AtomicUsize = AtomicUsize::new(0);
+const GEMINI_AUDIO_SYSTEM_INSTRUCTION: &str = "You are NOVA. Transcribe the attached audio verbatim in its original language and script, then answer the speaker in Burmese using the conversation history. Return only valid JSON with exactly two string fields: transcript and answer. Do not include markdown.";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -39,6 +54,20 @@ pub struct GeminiContent {
     pub parts: Vec<GeminiPart>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GeminiAudioHistoryTurn {
+    pub role: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GeminiAudioReply {
+    pub transcript: String,
+    pub answer: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TestApiKeyResult {
@@ -52,6 +81,42 @@ struct GenerateContentRequest<'a> {
     contents: &'a [GeminiContent],
     #[serde(skip_serializing_if = "Option::is_none")]
     system_instruction: Option<SystemInstruction<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    generation_config: Option<GenerationConfig>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GenerationConfig {
+    response_mime_type: &'static str,
+    response_schema: AudioReplySchema,
+    thinking_config: ThinkingConfig,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ThinkingConfig {
+    thinking_level: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+struct AudioReplySchema {
+    #[serde(rename = "type")]
+    schema_type: &'static str,
+    properties: AudioReplyProperties,
+    required: [&'static str; 2],
+}
+
+#[derive(Debug, Serialize)]
+struct AudioReplyProperties {
+    transcript: JsonStringSchema,
+    answer: JsonStringSchema,
+}
+
+#[derive(Debug, Serialize)]
+struct JsonStringSchema {
+    #[serde(rename = "type")]
+    schema_type: &'static str,
 }
 
 #[derive(Debug, Serialize)]
@@ -199,8 +264,96 @@ fn build_request_body<'a>(
     let payload = GenerateContentRequest {
         contents,
         system_instruction,
+        generation_config: None,
     };
     serde_json::to_string(&payload).map_err(|e| format!("Failed to serialize Gemini request: {e}"))
+}
+
+fn build_audio_reply_request_body(
+    history: &[GeminiAudioHistoryTurn],
+    audio_base64: String,
+) -> Result<String, String> {
+    let mut contents: Vec<GeminiContent> = history
+        .iter()
+        .filter(|turn| !turn.text.trim().is_empty())
+        .map(|turn| GeminiContent {
+            role: if turn.role == "assistant" || turn.role == "model" {
+                "model".to_string()
+            } else {
+                "user".to_string()
+            },
+            parts: vec![GeminiPart::Text {
+                text: turn.text.clone(),
+            }],
+        })
+        .collect();
+    contents.push(GeminiContent {
+        role: "user".to_string(),
+        parts: vec![GeminiPart::InlineData {
+            inline_data: GeminiInlineData {
+                mime_type: "audio/wav".to_string(),
+                data: audio_base64,
+            },
+        }],
+    });
+
+    let payload = GenerateContentRequest {
+        contents: &contents,
+        system_instruction: Some(SystemInstruction {
+            parts: [GeminiPartRef {
+                text: GEMINI_AUDIO_SYSTEM_INSTRUCTION,
+            }],
+        }),
+        generation_config: Some(GenerationConfig {
+            response_mime_type: "application/json",
+            response_schema: AudioReplySchema {
+                schema_type: "OBJECT",
+                properties: AudioReplyProperties {
+                    transcript: JsonStringSchema {
+                        schema_type: "STRING",
+                    },
+                    answer: JsonStringSchema {
+                        schema_type: "STRING",
+                    },
+                },
+                required: ["transcript", "answer"],
+            },
+            thinking_config: ThinkingConfig {
+                thinking_level: "low",
+            },
+        }),
+    };
+    serde_json::to_string(&payload).map_err(|e| format!("Failed to serialize Gemini request: {e}"))
+}
+
+fn send_generate_content_request(
+    agent: &Agent,
+    model_id: &str,
+    api_key: &str,
+    request_body: &str,
+) -> Result<serde_json::Value, String> {
+    let url = format!("{GEMINI_API_BASE}/models/{model_id}:generateContent");
+    let mut response = agent
+        .post(&url)
+        .header("x-goog-api-key", api_key)
+        .header("Content-Type", "application/json")
+        .send(request_body)
+        .map_err(|error| format!("Network error contacting Gemini API: {error}"))?;
+
+    let status = response.status().as_u16();
+    let body = response
+        .body_mut()
+        .read_to_string()
+        .map_err(|error| format!("Failed to read Gemini response: {error}"))?;
+    if !(200..300).contains(&status) {
+        if status == 404 {
+            list_models_for_debug(agent, api_key);
+        }
+        return Err(extract_api_error_message(status, &body));
+    }
+
+    serde_json::from_str(&body)
+        .map_err(|error| format!("Failed to parse Gemini JSON response: {error}"))
 }
 
 fn build_pcm16_wav(pcm: &[u8], sample_rate: u32) -> Result<Vec<u8>, String> {
@@ -238,9 +391,11 @@ fn build_pcm16_wav(pcm: &[u8], sample_rate: u32) -> Result<Vec<u8>, String> {
 }
 
 fn cloud_pcm_is_eligible(pcm: &[u8], sample_rate: u32) -> Result<bool, String> {
-    if sample_rate != CLOUD_STT_SAMPLE_RATE {
+    if !(CLOUD_STT_MIN_INPUT_SAMPLE_RATE..=CLOUD_STT_MAX_INPUT_SAMPLE_RATE)
+        .contains(&sample_rate)
+    {
         return Err(format!(
-            "Cloud STT requires {CLOUD_STT_SAMPLE_RATE} Hz audio."
+            "Cloud STT supports sample rates from {CLOUD_STT_MIN_INPUT_SAMPLE_RATE} to {CLOUD_STT_MAX_INPUT_SAMPLE_RATE} Hz."
         ));
     }
     if pcm.len() % 2 != 0 {
@@ -248,10 +403,11 @@ fn cloud_pcm_is_eligible(pcm: &[u8], sample_rate: u32) -> Result<bool, String> {
     }
 
     let sample_count = pcm.len() / 2;
-    if sample_count > CLOUD_STT_MAX_SAMPLES {
+    let min_samples = (sample_rate as usize * 240).div_ceil(1_000);
+    if sample_count > sample_rate as usize * 18 {
         return Err("Cloud STT audio cannot exceed 18 seconds.".to_string());
     }
-    if sample_count < CLOUD_STT_MIN_SAMPLES {
+    if sample_count < min_samples {
         return Ok(false);
     }
 
@@ -260,22 +416,34 @@ fn cloud_pcm_is_eligible(pcm: &[u8], sample_rate: u32) -> Result<bool, String> {
         .any(|sample| i32::from(i16::from_le_bytes([sample[0], sample[1]])).abs() > MIN_PCM_SIGNAL))
 }
 
-fn build_audio_request_body(audio_base64: String) -> Result<String, String> {
-    let contents = [GeminiContent {
-        role: "user".to_string(),
-        parts: vec![
-            GeminiPart::Text {
-                text: "Transcribe this audio verbatim. Return only the spoken words, in the same language as the audio. If it is Burmese, write in Burmese script. Do not translate, answer, summarize, or add labels.".to_string(),
-            },
-            GeminiPart::InlineData {
-                inline_data: GeminiInlineData {
-                    mime_type: "audio/wav".to_string(),
-                    data: audio_base64,
-                },
-            },
-        ],
-    }];
-    build_request_body(&contents, None)
+fn resample_pcm16_to_16k(pcm: &[u8], sample_rate: u32) -> Result<Vec<u8>, String> {
+    let samples: Vec<f32> = pcm
+        .chunks_exact(2)
+        .map(|sample| f32::from(i16::from_le_bytes([sample[0], sample[1]])) / 32_768.0)
+        .collect();
+    let resampled = moe_stt::audio::to_16k(&samples, sample_rate)?;
+    let mut output = Vec::with_capacity(resampled.len() * 2);
+    for sample in resampled {
+        let clipped = sample.clamp(-1.0, 1.0);
+        let pcm_sample = (clipped * 32_768.0).round().clamp(-32_768.0, 32_767.0) as i16;
+        output.extend_from_slice(&pcm_sample.to_le_bytes());
+    }
+    Ok(output)
+}
+
+fn should_retry_audio_model(error: &str) -> bool {
+    let status = error
+        .strip_prefix("HTTP ")
+        .and_then(|message| message.split(':').next())
+        .and_then(|status| status.parse::<u16>().ok());
+    matches!(status, Some(404 | 429 | 503))
+}
+
+fn audio_model_attempt_order(start_index: usize) -> Vec<&'static str> {
+    let start_index = start_index % GEMINI_AUDIO_MODELS.len();
+    (0..GEMINI_AUDIO_MODELS.len())
+        .map(|offset| GEMINI_AUDIO_MODELS[(start_index + offset) % GEMINI_AUDIO_MODELS.len()])
+        .collect()
 }
 
 fn list_models_for_debug(agent: &Agent, api_key: &str) {
@@ -351,29 +519,7 @@ pub async fn gemini_generate_content(
 
     tauri::async_runtime::spawn_blocking(move || {
         let agent = build_agent(Some(Duration::from_secs(120)));
-        let url = format!("{GEMINI_API_BASE}/models/{model_id}:generateContent");
-        let mut res = agent
-            .post(&url)
-            .header("x-goog-api-key", &api_key)
-            .header("Content-Type", "application/json")
-            .send(&request_body)
-            .map_err(|e| format!("Network error contacting Gemini API: {e}"))?;
-
-        let status = res.status().as_u16();
-        let body = res
-            .body_mut()
-            .read_to_string()
-            .map_err(|e| format!("Failed to read Gemini response: {e}"))?;
-
-        if !(200..300).contains(&status) {
-            if status == 404 {
-                list_models_for_debug(&agent, &api_key);
-            }
-            return Err(extract_api_error_message(status, &body));
-        }
-
-        let json: serde_json::Value = serde_json::from_str(&body)
-            .map_err(|e| format!("Failed to parse Gemini JSON response: {e}"))?;
+        let json = send_generate_content_request(&agent, &model_id, &api_key, &request_body)?;
         Ok(extract_text_from_response(&json))
     })
     .await
@@ -381,31 +527,26 @@ pub async fn gemini_generate_content(
 }
 
 #[tauri::command]
-pub async fn gemini_transcribe_audio(request: Request<'_>) -> Result<String, String> {
-    let InvokeBody::Raw(pcm) = request.body() else {
-        return Err("raw PCM16 bytes လိုပါတယ်".into());
-    };
-    let sample_rate = request
-        .headers()
-        .get("x-sample-rate")
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.parse::<u32>().ok())
-        .ok_or_else(|| "x-sample-rate header လိုပါတယ်".to_string())?;
-    let model = request
-        .headers()
-        .get("x-model")
-        .and_then(|value| value.to_str().ok())
-        .ok_or_else(|| "x-model header လိုပါတယ်".to_string())?
-        .to_string();
-
-    if !cloud_pcm_is_eligible(pcm, sample_rate)? {
-        return Ok(String::new());
+pub async fn gemini_audio_reply(
+    audio_base64: String,
+    sample_rate: u32,
+    history: Vec<GeminiAudioHistoryTurn>,
+) -> Result<GeminiAudioReply, String> {
+    if audio_base64.len() > CLOUD_STT_MAX_BASE64_LENGTH {
+        return Err("Cloud STT audio cannot exceed 18 seconds.".to_string());
     }
-
-    let model_id = normalize_model_id(&model)?.to_string();
-    let wav = build_pcm16_wav(pcm, sample_rate)?;
-    let audio_base64 = BASE64.encode(wav);
-    let request_body = build_audio_request_body(audio_base64)?;
+    let pcm = BASE64
+        .decode(audio_base64)
+        .map_err(|error| format!("Invalid base64 audio: {error}"))?;
+    if !cloud_pcm_is_eligible(&pcm, sample_rate)? {
+        return Err("Audio is too short or silent.".to_string());
+    }
+    let pcm_16k = resample_pcm16_to_16k(&pcm, sample_rate)?;
+    if !cloud_pcm_is_eligible(&pcm_16k, CLOUD_STT_SAMPLE_RATE)? {
+        return Err("Audio is too short or silent.".to_string());
+    }
+    let wav = build_pcm16_wav(&pcm_16k, CLOUD_STT_SAMPLE_RATE)?;
+    let request_body = build_audio_reply_request_body(&history, BASE64.encode(wav))?;
     let api_key = crate::read_api_key_from_keyring()?
         .map(|key| key.trim().to_string())
         .filter(|key| !key.is_empty())
@@ -415,33 +556,34 @@ pub async fn gemini_transcribe_audio(request: Request<'_>) -> Result<String, Str
 
     tauri::async_runtime::spawn_blocking(move || {
         let agent = build_agent(Some(Duration::from_secs(60)));
-        let url = format!("{GEMINI_API_BASE}/models/{model_id}:generateContent");
-        let mut response = agent
-            .post(&url)
-            .header("x-goog-api-key", &api_key)
-            .header("Content-Type", "application/json")
-            .send(&request_body)
-            .map_err(|error| format!("Network error contacting Gemini API: {error}"))?;
-
-        let status = response.status().as_u16();
-        let body = response
-            .body_mut()
-            .read_to_string()
-            .map_err(|error| format!("Failed to read Gemini response: {error}"))?;
-        if !(200..300).contains(&status) {
-            if status == 404 {
-                list_models_for_debug(&agent, &api_key);
+        let mut last_retryable_error = None;
+        let start_index = PREFERRED_GEMINI_AUDIO_MODEL_INDEX.load(Ordering::Relaxed);
+        for (offset, model_id) in audio_model_attempt_order(start_index).iter().enumerate() {
+            let model_index = (start_index + offset) % GEMINI_AUDIO_MODELS.len();
+            let response =
+                match send_generate_content_request(&agent, model_id, &api_key, &request_body) {
+                    Ok(response) => response,
+                    Err(error) if should_retry_audio_model(&error) => {
+                        log::warn!("Gemini audio model {model_id} unavailable: {error}; rotating");
+                        last_retryable_error = Some(error);
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                };
+            let response_text = extract_text_from_response(&response);
+            let result: GeminiAudioReply = serde_json::from_str(&response_text)
+                .map_err(|error| format!("Failed to parse Gemini audio reply: {error}"))?;
+            PREFERRED_GEMINI_AUDIO_MODEL_INDEX.store(model_index, Ordering::Relaxed);
+            if result.transcript.trim().is_empty() {
+                return Ok(result);
             }
-            return Err(extract_api_error_message(status, &body));
+            if result.answer.trim().is_empty() {
+                return Err("Gemini returned an incomplete audio reply.".to_string());
+            }
+            return Ok(result);
         }
-
-        let json: serde_json::Value = serde_json::from_str(&body)
-            .map_err(|error| format!("Failed to parse Gemini JSON response: {error}"))?;
-        let transcript = extract_text_from_response(&json);
-        if transcript.trim().is_empty() {
-            return Err("Gemini returned no transcript.".to_string());
-        }
-        Ok(transcript)
+        Err(last_retryable_error
+            .unwrap_or_else(|| "All configured Gemini audio models failed.".to_string()))
     })
     .await
     .map_err(|error| error.to_string())?
@@ -570,20 +712,95 @@ mod tests {
         let max_audio = vec![1, 1].repeat(CLOUD_STT_MAX_SAMPLES);
         assert!(cloud_pcm_is_eligible(&max_audio, CLOUD_STT_SAMPLE_RATE).unwrap());
         assert!(cloud_pcm_is_eligible(&[0, 0, 1], CLOUD_STT_SAMPLE_RATE).is_err());
-        assert!(cloud_pcm_is_eligible(&[0, 0], 48_000).is_err());
+        assert!(!cloud_pcm_is_eligible(&[0, 0], 48_000).unwrap());
+        assert!(cloud_pcm_is_eligible(&[0, 0], 7_999).is_err());
     }
 
     #[test]
-    fn builds_audio_request_with_inline_wav_data() {
-        let body = build_audio_request_body("AQID".to_string()).unwrap();
-        let json: serde_json::Value = serde_json::from_str(&body).unwrap();
-        let parts = json["contents"][0]["parts"].as_array().unwrap();
+    fn resamples_common_hardware_rates_to_16khz_pcm16() {
+        let input = vec![0x00, 0x20].repeat(48_000 * 240 / 1_000);
+        assert!(cloud_pcm_is_eligible(&input, 48_000).unwrap());
 
-        assert_eq!(json["contents"][0]["role"], "user");
-        assert_eq!(parts[0]["text"], "Transcribe this audio verbatim. Return only the spoken words, in the same language as the audio. If it is Burmese, write in Burmese script. Do not translate, answer, summarize, or add labels.");
-        assert_eq!(parts[1]["inlineData"]["mimeType"], "audio/wav");
-        assert_eq!(parts[1]["inlineData"]["data"], "AQID");
-        assert!(parts[1].get("text").is_none());
+        let resampled = resample_pcm16_to_16k(&input, 48_000).unwrap();
+        assert_eq!(resampled.len(), CLOUD_STT_MIN_SAMPLES * 2);
+        assert!(cloud_pcm_is_eligible(&resampled, CLOUD_STT_SAMPLE_RATE).unwrap());
+    }
+
+    #[test]
+    fn audio_model_rotation_uses_free_tier_models_in_priority_order() {
+        assert_eq!(
+            audio_model_attempt_order(0),
+            [
+                "gemini-3.5-flash-lite",
+                "gemini-3.1-flash-lite",
+                "gemini-3.8-flash"
+            ]
+        );
+        assert_eq!(
+            audio_model_attempt_order(1),
+            [
+                "gemini-3.1-flash-lite",
+                "gemini-3.8-flash",
+                "gemini-3.5-flash-lite"
+            ]
+        );
+        assert!(should_retry_audio_model("HTTP 404: model not found"));
+        assert!(should_retry_audio_model("HTTP 429: quota exhausted"));
+        assert!(should_retry_audio_model("HTTP 503: service unavailable"));
+        assert!(!should_retry_audio_model("HTTP 400: invalid request"));
+        assert!(!should_retry_audio_model("Network error contacting Gemini API"));
+    }
+
+    #[test]
+    fn builds_single_call_audio_reply_with_history_and_json_output() {
+        let history = vec![
+            GeminiAudioHistoryTurn {
+                role: "user".to_string(),
+                text: "Earlier question".to_string(),
+            },
+            GeminiAudioHistoryTurn {
+                role: "assistant".to_string(),
+                text: "Earlier answer".to_string(),
+            },
+        ];
+        let body = build_audio_reply_request_body(&history, "AQID".to_string()).unwrap();
+        let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let contents = json["contents"].as_array().unwrap();
+
+        assert_eq!(contents[0]["role"], "user");
+        assert_eq!(contents[0]["parts"][0]["text"], "Earlier question");
+        assert_eq!(contents[1]["role"], "model");
+        assert_eq!(contents[1]["parts"][0]["text"], "Earlier answer");
+        assert_eq!(contents[2]["role"], "user");
+        assert_eq!(
+            contents[2]["parts"][0]["inlineData"]["mimeType"],
+            "audio/wav"
+        );
+        assert_eq!(contents[2]["parts"][0]["inlineData"]["data"], "AQID");
+        assert_eq!(
+            json["systemInstruction"]["parts"][0]["text"],
+            GEMINI_AUDIO_SYSTEM_INSTRUCTION
+        );
+        assert_eq!(
+            json["generationConfig"]["responseMimeType"],
+            "application/json"
+        );
+        assert_eq!(
+            json["generationConfig"]["responseSchema"]["type"],
+            "OBJECT"
+        );
+        assert_eq!(
+            json["generationConfig"]["responseSchema"]["required"],
+            serde_json::json!(["transcript", "answer"])
+        );
+        assert_eq!(
+            json["generationConfig"]["responseSchema"]["properties"]["transcript"]["type"],
+            "STRING"
+        );
+        assert_eq!(
+            json["generationConfig"]["thinkingConfig"]["thinkingLevel"],
+            "low"
+        );
     }
 
     #[test]

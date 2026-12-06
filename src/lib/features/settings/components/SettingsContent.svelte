@@ -69,7 +69,7 @@
     </p>
   {:else if view === 'phone-model'}
     <p class="info">
-      Replies come from Gemini, using your own API key. Model choice is not configurable yet.
+      Gemini models are chosen and rotated automatically. No model selection is needed.
     </p>
   {/if}
 </div>

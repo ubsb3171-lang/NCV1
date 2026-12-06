@@ -34,7 +34,9 @@ test('settings opens to Keys / Phone and navigates with a back arrow', async ({ 
   await expect(cloud).toHaveAttribute('aria-pressed', 'false');
   await cloud.click();
   await expect(cloud).toHaveAttribute('aria-pressed', 'true');
-  await expect(card.getByText('Not connected yet')).toBeVisible();
+  await expect(
+    card.getByText(/Audio and conversation history are sent to Gemini once for transcription/),
+  ).toBeVisible();
 
   // Back goes up one level at a time: STT -> Phone -> root
   await card.getByRole('button', { name: 'Back' }).click();
