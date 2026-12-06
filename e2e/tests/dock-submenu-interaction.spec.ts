@@ -257,7 +257,8 @@ test('submenu stays interactive above the dock buttons at common viewport sizes'
     );
     await expect(page.locator('.window-title', { hasText: 'SETTINGS' })).toBeVisible();
     const settingsCard = page.locator('.chat-window-wrapper', { hasText: 'SETTINGS' });
-    await expect(settingsCard.getByLabel('Gemini API Key')).toBeVisible();
+    await expect(settingsCard.getByRole('button', { name: 'Keys' })).toBeVisible();
+    await expect(settingsCard.getByRole('button', { name: 'Phone' })).toBeVisible();
     await expect(settingsCard.getByText('Gesture Control')).toHaveCount(0);
     await expect(settingsCard.getByText('Voice test')).toHaveCount(0);
     await settingsButton.click();
