@@ -22,7 +22,9 @@ test('phone call can be retried after a microphone error and closed separately',
   const callDialog = page.getByRole('region', { name: 'အသံဖြင့် စကားပြောမည်' });
   await expect(callDialog).toBeVisible();
   await expect(page.getByRole('status')).toContainText('မိုက်ခရိုဖုန်း ချိတ်ဆက်မရပါ');
-  await expect(page.getByRole('alert')).toContainText('Microphone access denied in test');
+  await expect(page.getByRole('alert')).toContainText('ခွင့်ပြုချက်ကို စစ်ပြီး ထပ်စမ်းပါ');
+  await expect(page.getByRole('alert')).not.toContainText('Microphone access denied in test');
+  await expect(page.getByRole('alert')).toHaveCSS('white-space', 'nowrap');
 
   const retryButton = page.getByRole('button', { name: 'ပြန်လည်ခေါ်ဆိုမည်' });
   await expect(retryButton).toBeVisible();
