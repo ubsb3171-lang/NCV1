@@ -71,13 +71,6 @@
       box-shadow 0.3s ease;
     pointer-events: auto;
   }
-  :global(html:not([data-pointer-source='gesture'])) .outer-ring:hover,
-  .outer-ring:global([data-gesture-hover]) {
-    border-color: #ffffff;
-    box-shadow:
-      0 0 30px rgba(0, 243, 255, 0.6),
-      inset 0 0 25px rgba(0, 243, 255, 0.4);
-  }
   .inner-star {
     width: 44px;
     height: 44px;

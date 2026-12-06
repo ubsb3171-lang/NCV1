@@ -91,7 +91,7 @@
     width: 45px;
     height: 45px;
     border-radius: 50%;
-    background: rgba(1, 5, 8, 0.9);
+    background: rgba(0, 243, 255, 0.04);
     border: 1.5px solid rgba(0, 243, 255, 0.5);
     box-shadow: inset 0 0 10px rgba(0, 243, 255, 0.1);
     transition: all 0.5s cubic-bezier(0.16, 1, 0.3, 1);

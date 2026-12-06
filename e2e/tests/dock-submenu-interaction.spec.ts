@@ -20,6 +20,37 @@ async function openSubmenu(page: Page): Promise<void> {
   await settleSubmenu(page);
 }
 
+test('submenu opens only over the inner hub; the outer-ring gap stays inert', async ({ page }) => {
+  await mockTauriBridge(page);
+  await page.goto('/');
+
+  const hub = page.getByRole('button', { name: 'AETHER Control Hub' });
+  const box = await hub.boundingBox();
+  expect(box).not.toBeNull();
+  const centerY = box!.y + box!.height / 2;
+
+  await page.mouse.move(box!.x + box!.width / 2 + 31, centerY);
+  await expect(page.locator('.sub-menu')).not.toHaveClass(/visible/);
+
+  await page.mouse.move(box!.x + box!.width / 2, centerY);
+  await expect(page.locator('.sub-menu')).toHaveClass(/visible/);
+
+  await hub.click();
+  await expect(page.locator('.dock-band')).toHaveClass(/bar-hidden/);
+  const ring = page.locator('.outer-ring');
+  const ringBox = await ring.boundingBox();
+  expect(ringBox).not.toBeNull();
+  const before = { x: ringBox!.x, y: ringBox!.y };
+  await page.mouse.move(ringBox!.x + ringBox!.width / 2 + 32, ringBox!.y + ringBox!.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(
+    ringBox!.x + ringBox!.width / 2 + 72,
+    ringBox!.y + ringBox!.height / 2 + 24,
+  );
+  await page.mouse.up();
+  await expect.poll(async () => (await ring.boundingBox())?.x ?? before.x).not.toBe(before.x);
+});
+
 test('submenu stays interactive above the dock buttons at common viewport sizes', async ({
   page,
 }) => {
@@ -153,6 +184,10 @@ test('submenu stays interactive above the dock buttons at common viewport sizes'
       settingsBox!.y + settingsBox!.height / 2,
     );
     await expect(page.locator('.window-title', { hasText: 'SETTINGS' })).toBeVisible();
+    const settingsCard = page.locator('.chat-window-wrapper', { hasText: 'SETTINGS' });
+    await expect(settingsCard.getByLabel('Gemini API Key')).toBeVisible();
+    await expect(settingsCard.getByText('Gesture Control')).toHaveCount(0);
+    await expect(settingsCard.getByText('Voice test')).toHaveCount(0);
     await settingsButton.click();
     await expect(page.locator('.window-title', { hasText: 'SETTINGS' })).toHaveCount(0);
   }

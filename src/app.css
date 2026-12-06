@@ -1,5 +1,5 @@
 :root {
-  --titlebar-height: 32px; /* safe fallback for SSR/pre-mount */
+  --titlebar-height: 0px;
   --bg-canvas: #010408;
   --bg-surface: rgba(2, 8, 14, 0.42);
   --bg-elevated: rgba(4, 15, 22, 0.48);
@@ -46,7 +46,7 @@ html[data-pointer-source='mouse'] [tabindex] {
 body {
   margin: 0;
   padding: 0;
-  padding-top: var(--titlebar-height, 32px);
+  padding-top: var(--titlebar-height, 0px);
   background-color: var(--bg-canvas);
   background-image:
     radial-gradient(circle at 50% 50%, rgba(0, 243, 255, 0.04) 0%, transparent 60%),

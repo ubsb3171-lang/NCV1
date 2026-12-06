@@ -23,8 +23,10 @@
 
   const DEFAULT_Y = 200;
   const DOCK_TOP_CLEARANCE = 96;
-  const MIN_WINDOW_WIDTH = 300;
-  const MIN_WINDOW_HEIGHT = 280;
+  const MIN_WINDOW_WIDTH = CHAT_WINDOW_SIZE.width;
+  const MIN_WINDOW_HEIGHT = CHAT_WINDOW_SIZE.height;
+  const MAX_WINDOW_WIDTH = 800;
+  const MAX_WINDOW_HEIGHT = 900;
 
   type ResizeDirection = 'n' | 'e' | 's' | 'w' | 'ne' | 'nw' | 'se' | 'sw';
   const RESIZE_HANDLES: { direction: ResizeDirection; label: string }[] = [
@@ -134,27 +136,27 @@
     if (resize.direction.includes('e')) {
       width = Math.min(
         Math.max(MIN_WINDOW_WIDTH, resize.width + dx),
-        Math.max(MIN_WINDOW_WIDTH, window.innerWidth - resize.left),
+        Math.max(MIN_WINDOW_WIDTH, Math.min(MAX_WINDOW_WIDTH, window.innerWidth - resize.left)),
       );
     }
     if (resize.direction.includes('w')) {
       width = Math.min(
         Math.max(MIN_WINDOW_WIDTH, resize.width - dx),
-        Math.max(MIN_WINDOW_WIDTH, resize.left + resize.width),
+        Math.max(MIN_WINDOW_WIDTH, Math.min(MAX_WINDOW_WIDTH, resize.left + resize.width)),
       );
       left = resize.left + resize.width - width;
     }
     if (resize.direction.includes('s')) {
       height = Math.min(
         Math.max(MIN_WINDOW_HEIGHT, resize.height + dy),
-        Math.max(MIN_WINDOW_HEIGHT, window.innerHeight - resize.top),
+        Math.max(MIN_WINDOW_HEIGHT, Math.min(MAX_WINDOW_HEIGHT, window.innerHeight - resize.top)),
       );
     }
     if (resize.direction.includes('n')) {
       const bottom = resize.top + resize.height;
       height = Math.min(
         Math.max(MIN_WINDOW_HEIGHT, resize.height - dy),
-        Math.max(MIN_WINDOW_HEIGHT, bottom - minY),
+        Math.max(MIN_WINDOW_HEIGHT, Math.min(MAX_WINDOW_HEIGHT, bottom - minY)),
       );
       top = bottom - height;
     }
@@ -178,8 +180,16 @@
   onMount(() => {
     function handleWindowResize() {
       size = {
-        width: Math.min(size.width, Math.max(MIN_WINDOW_WIDTH, window.innerWidth)),
-        height: Math.min(size.height, Math.max(MIN_WINDOW_HEIGHT, window.innerHeight)),
+        width: Math.min(
+          size.width,
+          MAX_WINDOW_WIDTH,
+          Math.max(MIN_WINDOW_WIDTH, window.innerWidth),
+        ),
+        height: Math.min(
+          size.height,
+          MAX_WINDOW_HEIGHT,
+          Math.max(MIN_WINDOW_HEIGHT, window.innerHeight),
+        ),
       };
       updateBounds();
       x = Math.max(0, Math.min(x, dragBounds.maxX));

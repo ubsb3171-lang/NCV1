@@ -114,6 +114,39 @@ test('phone call is a draggable card the same size as the chat card, not a full-
   await expect
     .poll(async () => (await phoneCard.boundingBox())?.height ?? 0)
     .toBeGreaterThan(beforeCornerResize.height);
+
+  const maxWidth = 800;
+  const maxWidthHandle = await phoneCard
+    .getByRole('button', { name: 'Resize right edge' })
+    .boundingBox();
+  if (!maxWidthHandle) throw new Error('missing right resize handle');
+  await page.mouse.move(
+    maxWidthHandle.x + maxWidthHandle.width / 2,
+    maxWidthHandle.y + maxWidthHandle.height / 2,
+  );
+  await page.mouse.down();
+  await page.mouse.move(
+    maxWidthHandle.x + maxWidthHandle.width / 2 + 500,
+    maxWidthHandle.y + maxWidthHandle.height / 2,
+  );
+  await page.mouse.up();
+  await expect.poll(async () => (await phoneCard.boundingBox())?.width ?? 0).toBe(maxWidth);
+
+  const minWidthHandle = await phoneCard
+    .getByRole('button', { name: 'Resize left edge' })
+    .boundingBox();
+  if (!minWidthHandle) throw new Error('missing left resize handle');
+  await page.mouse.move(
+    minWidthHandle.x + minWidthHandle.width / 2,
+    minWidthHandle.y + minWidthHandle.height / 2,
+  );
+  await page.mouse.down();
+  await page.mouse.move(
+    minWidthHandle.x + minWidthHandle.width / 2 + 500,
+    minWidthHandle.y + minWidthHandle.height / 2,
+  );
+  await page.mouse.up();
+  await expect.poll(async () => (await phoneCard.boundingBox())?.width ?? 0).toBe(380);
 });
 
 test('ending an active call keeps the card open and allows calling again', async ({ page }) => {
