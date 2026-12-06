@@ -64,6 +64,37 @@ body {
   -webkit-user-select: none;
 }
 
+::selection {
+  color: #ffffff;
+  background: rgba(0, 243, 255, 0.4);
+  text-shadow: 0 0 8px rgba(0, 243, 255, 0.7);
+}
+
+::-moz-selection {
+  color: #ffffff;
+  background: rgba(0, 243, 255, 0.4);
+}
+
+html[data-pointer-source='mouse'] [data-resize-handle='n'],
+html[data-pointer-source='mouse'] [data-resize-handle='s'] {
+  cursor: ns-resize !important;
+}
+
+html[data-pointer-source='mouse'] [data-resize-handle='e'],
+html[data-pointer-source='mouse'] [data-resize-handle='w'] {
+  cursor: ew-resize !important;
+}
+
+html[data-pointer-source='mouse'] [data-resize-handle='ne'],
+html[data-pointer-source='mouse'] [data-resize-handle='sw'] {
+  cursor: nesw-resize !important;
+}
+
+html[data-pointer-source='mouse'] [data-resize-handle='nw'],
+html[data-pointer-source='mouse'] [data-resize-handle='se'] {
+  cursor: nwse-resize !important;
+}
+
 input[type='text'],
 input[type='password'],
 input[type='email'],

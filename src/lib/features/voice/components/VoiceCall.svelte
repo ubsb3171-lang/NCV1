@@ -22,6 +22,8 @@
   let audioLevel = $state(0);
   let errorMessage = $state('');
   let messages = $state<ConversationTurn[]>([]);
+  let conversationEl = $state<HTMLDivElement | null>(null);
+  let userScrolledUp = $state(false);
 
   let history: ConversationTurn[] = [];
   let microphone: MediaStream | null = null;
@@ -35,7 +37,7 @@
 
   const phaseLabel = $derived(
     {
-      idle: 'ခေါ်ဆိုမှု ပိတ်ထားသည်',
+      idle: 'ခေါ်ဆိုမှု ရပ်ထားသည်',
       connecting: 'မိုက်ခရိုဖုန်း ချိတ်ဆက်နေသည်…',
       listening: 'နားထောင်နေသည် — စကားပြီး တိတ်ဆိတ်သွားလျှင် အလိုအလျောက် ပို့မည်',
       transcribing: 'စကားသံကို စာသားပြောင်းနေသည်…',
@@ -53,13 +55,16 @@
     }
   });
 
-  async function startCall() {
+  async function startCall(resetConversation = true) {
     const generation = ++callGeneration;
     phase = 'connecting';
     errorMessage = '';
     audioLevel = 0;
-    history = [];
-    messages = [];
+    if (resetConversation) {
+      history = [];
+      messages = [];
+      userScrolledUp = false;
+    }
     if (!previousTtsErrorHandler) {
       previousTtsErrorHandler = tts.onError;
       tts.onError = (error) => {
@@ -228,12 +233,43 @@
   }
 
   function retryCall() {
-    void startCall();
+    void startCall(false);
+  }
+
+  function handleConversationScroll() {
+    if (!conversationEl) return;
+    const atBottom =
+      conversationEl.scrollHeight - conversationEl.scrollTop - conversationEl.clientHeight < 40;
+    userScrolledUp = !atBottom;
+  }
+
+  function handleConversationWheel(event: WheelEvent) {
+    if (!conversationEl) return;
+    event.stopPropagation();
+    const delta =
+      event.deltaMode === 1
+        ? event.deltaY * 20
+        : event.deltaMode === 2
+          ? event.deltaY * conversationEl.clientHeight
+          : event.deltaY;
+    conversationEl.scrollTop += delta;
+    handleConversationScroll();
   }
 
   function errorText(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
   }
+
+  $effect(() => {
+    void messages;
+    if (conversationEl && !userScrolledUp) {
+      requestAnimationFrame(() => {
+        if (conversationEl && !userScrolledUp) {
+          conversationEl.scrollTop = conversationEl.scrollHeight;
+        }
+      });
+    }
+  });
 
   onDestroy(() => {
     stopCall();
@@ -264,7 +300,14 @@
       <p class="call-error" role="alert">{errorMessage}</p>
     {/if}
 
-    <div class="conversation" aria-live="polite" aria-label="စကားပြောမှတ်တမ်း">
+    <div
+      class="conversation"
+      bind:this={conversationEl}
+      onscroll={handleConversationScroll}
+      onwheel={handleConversationWheel}
+      aria-live="polite"
+      aria-label="စကားပြောမှတ်တမ်း"
+    >
       {#if messages.length === 0}
         <p class="call-hint">
           စကားတစ်ခွန်းပြောပြီး ခဏနားလိုက်ပါ — စာသားပြောင်း၊ Gemini ထံပို့ပြီး အသံဖြင့် ပြန်ဖြေပါမည်။
@@ -279,12 +322,12 @@
     </div>
 
     <footer class="call-footer">
-      {#if phase === 'error'}
-        <button class="retry-button" type="button" onclick={retryCall}
-          >မိုက်ခရိုဖုန်း ပြန်ချိတ်မည်</button
-        >
+      {#if phase === 'error' || phase === 'idle'}
+        <button class="retry-button" type="button" onclick={retryCall}>ပြန်လည်ခေါ်ဆိုမည်</button>
+      {:else}
+        <button class="hangup-button" type="button" onclick={stopCall}>ခေါ်ဆိုမှု ရပ်မည်</button>
       {/if}
-      <button class="hangup-button" type="button" onclick={closeCall}>ခေါ်ဆိုမှု ရပ်မည်</button>
+      <button class="close-button" type="button" onclick={closeCall}>ပိတ်မည်</button>
     </footer>
   </section>
 </ChatWindow>
@@ -302,7 +345,8 @@
   }
 
   .retry-button,
-  .hangup-button {
+  .hangup-button,
+  .close-button {
     color: #d7fbff;
     font: inherit;
     cursor: pointer;
@@ -388,6 +432,11 @@
     gap: 10px;
     padding: 4px 2px;
     overflow-y: auto;
+    overflow-x: hidden;
+    user-select: text;
+    -webkit-user-select: text;
+    touch-action: pan-y;
+    overscroll-behavior-y: contain;
   }
 
   .message {
@@ -422,15 +471,19 @@
   .call-footer {
     flex: none;
     display: flex;
+    flex-direction: column;
     align-items: center;
     justify-content: center;
     flex-wrap: wrap;
-    gap: 10px;
+    gap: 8px;
     padding-top: 2px;
   }
 
   .retry-button,
-  .hangup-button {
+  .hangup-button,
+  .close-button {
+    width: min(100%, 240px);
+    flex: none;
     min-height: 42px;
     padding: 0 20px;
     border-radius: 22px;
@@ -446,5 +499,11 @@
     color: #fff;
     border: 1px solid rgba(255, 100, 80, 0.7);
     background: rgba(210, 55, 45, 0.75);
+  }
+
+  .close-button {
+    color: rgba(215, 251, 255, 0.75);
+    border: 1px solid rgba(215, 251, 255, 0.25);
+    background: rgba(215, 251, 255, 0.05);
   }
 </style>

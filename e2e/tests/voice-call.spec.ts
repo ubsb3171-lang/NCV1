@@ -1,7 +1,9 @@
 import { expect, test } from '@playwright/test';
 import { mockTauriBridge } from './helpers/mockTauri';
 
-test('phone button opens the voice call and hangup closes it', async ({ page }) => {
+test('phone call can be retried after a microphone error and closed separately', async ({
+  page,
+}) => {
   await mockTauriBridge(page);
   await page.addInitScript(() => {
     Object.defineProperty(navigator, 'mediaDevices', {
@@ -22,7 +24,13 @@ test('phone button opens the voice call and hangup closes it', async ({ page }) 
   await expect(page.getByRole('status')).toContainText('မိုက်ခရိုဖုန်း ချိတ်ဆက်မရပါ');
   await expect(page.getByRole('alert')).toContainText('Microphone access denied in test');
 
-  await page.getByRole('button', { name: 'ခေါ်ဆိုမှု ရပ်မည်' }).click();
+  const retryButton = page.getByRole('button', { name: 'ပြန်လည်ခေါ်ဆိုမည်' });
+  await expect(retryButton).toBeVisible();
+  await retryButton.click();
+  await expect(callDialog).toBeVisible();
+  await expect(retryButton).toBeVisible();
+
+  await page.getByRole('button', { name: 'ပိတ်မည်' }).click();
   await expect(callDialog).toHaveCount(0);
 });
 
@@ -74,4 +82,118 @@ test('phone call is a draggable card the same size as the chat card, not a full-
 
   // The rest of the app stays usable while the call card is open
   await expect(page.getByRole('button', { name: 'Settings' })).toBeEnabled();
+
+  // Edge resizing changes one dimension; corner resizing changes both.
+  const phoneRight = phoneCard.getByRole('button', { name: 'Resize right edge' });
+  const rightBox = await phoneRight.boundingBox();
+  const beforeRightResize = await phoneCard.boundingBox();
+  if (!rightBox || !beforeRightResize) throw new Error('missing resize handle');
+  await page.mouse.move(rightBox.x + rightBox.width / 2, rightBox.y + rightBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(rightBox.x + rightBox.width / 2 + 48, rightBox.y + rightBox.height / 2);
+  await page.mouse.up();
+  await expect
+    .poll(async () => (await phoneCard.boundingBox())?.width ?? 0)
+    .toBeGreaterThan(beforeRightResize.width);
+  expect((await phoneCard.boundingBox())?.height).toBe(beforeRightResize.height);
+
+  const topRight = phoneCard.getByRole('button', { name: 'Resize top-right corner' });
+  const cornerBox = await topRight.boundingBox();
+  const beforeCornerResize = await phoneCard.boundingBox();
+  if (!cornerBox || !beforeCornerResize) throw new Error('missing corner handle');
+  await page.mouse.move(cornerBox.x + cornerBox.width / 2, cornerBox.y + cornerBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(
+    cornerBox.x + cornerBox.width / 2 + 32,
+    cornerBox.y + cornerBox.height / 2 - 32,
+  );
+  await page.mouse.up();
+  await expect
+    .poll(async () => (await phoneCard.boundingBox())?.width ?? 0)
+    .toBeGreaterThan(beforeCornerResize.width);
+  await expect
+    .poll(async () => (await phoneCard.boundingBox())?.height ?? 0)
+    .toBeGreaterThan(beforeCornerResize.height);
+});
+
+test('ending an active call keeps the card open and allows calling again', async ({ page }) => {
+  await mockTauriBridge(page);
+  await page.addInitScript(() => {
+    class TestAudioContext {
+      sampleRate = 16_000;
+      state = 'running';
+      destination = {};
+      async resume() {}
+      async close() {
+        this.state = 'closed';
+      }
+      createMediaStreamSource() {
+        return { connect() {}, disconnect() {} };
+      }
+      createScriptProcessor() {
+        return { onaudioprocess: null, connect() {}, disconnect() {} };
+      }
+      createGain() {
+        return { gain: { value: 1 }, connect() {}, disconnect() {} };
+      }
+    }
+
+    Object.defineProperty(window, 'AudioContext', {
+      configurable: true,
+      value: TestAudioContext,
+    });
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: {
+        getUserMedia: async () => ({ getTracks: () => [{ stop() {} }] }),
+      },
+    });
+  });
+
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Phone' }).click();
+  const callDialog = page.getByRole('region', { name: 'အသံဖြင့် စကားပြောမည်' });
+  await expect(page.getByRole('status')).toContainText('နားထောင်နေသည်');
+
+  await page.getByRole('button', { name: 'ခေါ်ဆိုမှု ရပ်မည်' }).click();
+  await expect(callDialog).toBeVisible();
+  await expect(page.getByRole('button', { name: 'ပြန်လည်ခေါ်ဆိုမည်' })).toBeVisible();
+
+  await page.getByRole('button', { name: 'ပြန်လည်ခေါ်ဆိုမည်' }).click();
+  await expect(page.getByRole('status')).toContainText('နားထောင်နေသည်');
+  await expect(callDialog).toBeVisible();
+  await page.getByRole('button', { name: 'ပိတ်မည်' }).click();
+});
+
+test('phone conversation scrolls with the mouse wheel', async ({ page }) => {
+  await mockTauriBridge(page);
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: {
+        getUserMedia: async () => {
+          throw new Error('Microphone access denied in test');
+        },
+      },
+    });
+  });
+
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Phone' }).click();
+  const conversation = page.locator('.conversation');
+  await expect(conversation).toBeVisible();
+  await conversation.evaluate((element) => {
+    for (let index = 0; index < 30; index += 1) {
+      const message = document.createElement('article');
+      message.className = 'message';
+      message.textContent = `Conversation line ${index}`;
+      element.append(message);
+    }
+  });
+
+  const box = await conversation.boundingBox();
+  if (!box) throw new Error('missing conversation box');
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.wheel(0, 220);
+  await expect.poll(() => conversation.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
 });
