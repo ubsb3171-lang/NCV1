@@ -33,8 +33,8 @@
     </p>
   {:else}
     <p class="mode-note">
-      Your audio is sent to Gemini for transcription. If Cloud STT fails, the call automatically
-      switches to Local.
+      Your audio would be sent to Gemini, which would also write the reply.
+      <strong>Not connected yet — calls still use Local.</strong>
     </p>
   {/if}
 </div>

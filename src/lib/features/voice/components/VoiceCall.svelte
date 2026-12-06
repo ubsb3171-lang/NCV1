@@ -2,13 +2,11 @@
   import { onDestroy } from 'svelte';
   import { chatService } from '$lib/features/chat/services/chatService';
   import type { ConversationTurn } from '$lib/features/chat/services/geminiService';
-  import { transcribeWithFallback } from '../services/sttService';
+  import { transcribePcm } from '../services/sttService';
   import { tts } from '../services/ttsService';
   import { VoiceActivityDetector } from '../services/voiceActivity';
   import ChatWindow from '$lib/features/chat/components/ChatWindow.svelte';
   import { uiState } from '$lib/stores/uiStore.svelte';
-  import { voiceSettings } from '$lib/features/settings/stores/voiceSettingsStore.svelte';
-  import { logger } from '$lib/utils/logger';
 
   type CallPhase =
     'idle' | 'connecting' | 'listening' | 'transcribing' | 'thinking' | 'speaking' | 'error';
@@ -23,7 +21,6 @@
   let phase = $state<CallPhase>('idle');
   let audioLevel = $state(0);
   let errorMessage = $state('');
-  let sttStatusNote = $state('');
   let messages = $state<ConversationTurn[]>([]);
   let conversationEl = $state<HTMLDivElement | null>(null);
   let userScrolledUp = $state(false);
@@ -67,21 +64,18 @@
       history = [];
       messages = [];
       userScrolledUp = false;
-      sttStatusNote = '';
     }
     if (!previousTtsErrorHandler) {
       previousTtsErrorHandler = tts.onError;
       tts.onError = (error) => {
-        logger.error('Phone call TTS failed', error);
-        sttStatusNote = '';
-        errorMessage = 'အသံဖြင့် ပြန်ဖတ်မရပါ။ ထပ်စမ်းကြည့်ပါ။';
+        errorMessage = `TTS: ${errorText(error)}`;
       };
     }
     tts.stop();
 
     if (!navigator.mediaDevices?.getUserMedia) {
       phase = 'error';
-      errorMessage = 'မိုက်ခရိုဖုန်း မရနိုင်ပါ။ ခွင့်ပြုချက်ကို စစ်ပါ။';
+      errorMessage = 'ဒီစက်မှာ microphone access မရနိုင်ပါ။';
       return;
     }
 
@@ -130,9 +124,8 @@
       phase = 'listening';
     } catch (error) {
       if (!isCurrentCall(generation)) return;
-      logger.error('Phone call microphone setup failed', error);
       phase = 'error';
-      errorMessage = 'မိုက်ခရိုဖုန်း ချိတ်ဆက်မရပါ။ ခွင့်ပြုချက်ကို စစ်ပြီး ထပ်စမ်းပါ။';
+      errorMessage = errorText(error);
       releaseAudio();
     }
   }
@@ -144,13 +137,7 @@
   async function processUtterance(samples: Float32Array, sampleRate: number, generation: number) {
     phase = 'transcribing';
     try {
-      const transcript = (
-        await transcribeWithFallback(voiceSettings.sttMode, samples, sampleRate, (error) => {
-          voiceSettings.setSttMode('local');
-          logger.warn('Cloud STT failed; switched to Local', error);
-          sttStatusNote = 'Cloud STT မရပါ — Local နဲ့ ဆက်လုပ်နေပါတယ်။';
-        })
-      ).trim();
+      const transcript = (await transcribePcm(samples, sampleRate)).trim();
       if (!isCurrentCall(generation)) return;
       if (!transcript) {
         phase = 'listening';
@@ -197,11 +184,9 @@
       phase = 'listening';
     } catch (error) {
       if (!isCurrentCall(generation)) return;
-      logger.error('Phone call processing failed', error);
       tts.stop();
       detector?.reset();
-      sttStatusNote = '';
-      errorMessage = 'စကားကို လုပ်ဆောင်မရပါ။ ပြန်ပြောပြီး ထပ်စမ်းပါ။';
+      errorMessage = errorText(error);
       phase = 'listening';
     }
   }
@@ -271,6 +256,10 @@
     handleConversationScroll();
   }
 
+  function errorText(error: unknown): string {
+    return error instanceof Error ? error.message : String(error);
+  }
+
   $effect(() => {
     void messages;
     if (conversationEl && !userScrolledUp) {
@@ -306,12 +295,6 @@
     </div>
 
     <p class="phase-label" role="status" aria-live="polite">{phaseLabel}</p>
-    <p class="stt-source">
-      စာသားပြောင်းမှု: {voiceSettings.sttMode === 'cloud' ? 'Cloud' : 'Local'}
-    </p>
-    {#if sttStatusNote}
-      <p class="stt-fallback" aria-live="polite">{sttStatusNote}</p>
-    {/if}
 
     {#if errorMessage}
       <p class="call-error" role="alert">{errorMessage}</p>
@@ -423,25 +406,6 @@
     font-size: 0.8rem;
   }
 
-  .stt-source {
-    margin: -6px 0 0;
-    color: rgba(215, 251, 255, 0.55);
-    text-align: center;
-    font-size: 0.7rem;
-  }
-
-  .stt-fallback {
-    margin: -4px 0 0;
-    max-width: 100%;
-    color: #ffd184;
-    text-align: center;
-    font-size: 0.72rem;
-    line-height: 1.2;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
   .call-hint {
     margin: 0;
     color: rgba(215, 251, 255, 0.6);
@@ -452,15 +416,11 @@
 
   .call-error {
     margin: 0;
-    max-width: 100%;
-    min-width: 0;
     padding: 10px 12px;
     color: #ffb7a8;
     background: rgba(255, 80, 65, 0.1);
     border: 1px solid rgba(255, 100, 80, 0.35);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    overflow-wrap: anywhere;
     font-size: 0.8rem;
   }
 

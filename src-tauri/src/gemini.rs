@@ -1,36 +1,16 @@
 use std::io::{BufRead, BufReader};
 use std::time::Duration;
 
-use base64::engine::general_purpose::STANDARD as BASE64;
-use base64::Engine;
 use serde::{Deserialize, Serialize};
-use tauri::ipc::{Channel, InvokeBody, Request};
+use tauri::ipc::Channel;
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 use ureq::Agent;
 
 const GEMINI_API_BASE: &str = "https://generativelanguage.googleapis.com/v1beta";
-const CLOUD_STT_SAMPLE_RATE: u32 = 16_000;
-const CLOUD_STT_MIN_SAMPLES: usize = CLOUD_STT_SAMPLE_RATE as usize * 240 / 1_000;
-const CLOUD_STT_MAX_SAMPLES: usize = CLOUD_STT_SAMPLE_RATE as usize * 18;
-const MIN_PCM_SIGNAL: i32 = 32;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum GeminiPart {
-    Text {
-        text: String,
-    },
-    InlineData {
-        #[serde(rename = "inlineData")]
-        inline_data: GeminiInlineData,
-    },
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct GeminiInlineData {
-    #[serde(rename = "mimeType")]
-    pub mime_type: String,
-    pub data: String,
+pub struct GeminiPart {
+    pub text: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -203,81 +183,6 @@ fn build_request_body<'a>(
     serde_json::to_string(&payload).map_err(|e| format!("Failed to serialize Gemini request: {e}"))
 }
 
-fn build_pcm16_wav(pcm: &[u8], sample_rate: u32) -> Result<Vec<u8>, String> {
-    if sample_rate == 0 {
-        return Err("Sample rate must be greater than zero.".to_string());
-    }
-    if pcm.len() % 2 != 0 {
-        return Err("PCM16 audio must contain complete 16-bit samples.".to_string());
-    }
-
-    let data_size = u32::try_from(pcm.len())
-        .map_err(|_| "PCM16 audio is too large for a WAV file.".to_string())?;
-    let riff_size = data_size
-        .checked_add(36)
-        .ok_or_else(|| "PCM16 audio is too large for a WAV file.".to_string())?;
-    let byte_rate = sample_rate
-        .checked_mul(2)
-        .ok_or_else(|| "Sample rate is too large.".to_string())?;
-
-    let mut wav = Vec::with_capacity(44 + pcm.len());
-    wav.extend_from_slice(b"RIFF");
-    wav.extend_from_slice(&riff_size.to_le_bytes());
-    wav.extend_from_slice(b"WAVEfmt ");
-    wav.extend_from_slice(&16_u32.to_le_bytes());
-    wav.extend_from_slice(&1_u16.to_le_bytes());
-    wav.extend_from_slice(&1_u16.to_le_bytes());
-    wav.extend_from_slice(&sample_rate.to_le_bytes());
-    wav.extend_from_slice(&byte_rate.to_le_bytes());
-    wav.extend_from_slice(&2_u16.to_le_bytes());
-    wav.extend_from_slice(&16_u16.to_le_bytes());
-    wav.extend_from_slice(b"data");
-    wav.extend_from_slice(&data_size.to_le_bytes());
-    wav.extend_from_slice(pcm);
-    Ok(wav)
-}
-
-fn cloud_pcm_is_eligible(pcm: &[u8], sample_rate: u32) -> Result<bool, String> {
-    if sample_rate != CLOUD_STT_SAMPLE_RATE {
-        return Err(format!(
-            "Cloud STT requires {CLOUD_STT_SAMPLE_RATE} Hz audio."
-        ));
-    }
-    if pcm.len() % 2 != 0 {
-        return Err("PCM16 audio must contain complete 16-bit samples.".to_string());
-    }
-
-    let sample_count = pcm.len() / 2;
-    if sample_count > CLOUD_STT_MAX_SAMPLES {
-        return Err("Cloud STT audio cannot exceed 18 seconds.".to_string());
-    }
-    if sample_count < CLOUD_STT_MIN_SAMPLES {
-        return Ok(false);
-    }
-
-    Ok(pcm
-        .chunks_exact(2)
-        .any(|sample| i32::from(i16::from_le_bytes([sample[0], sample[1]])).abs() > MIN_PCM_SIGNAL))
-}
-
-fn build_audio_request_body(audio_base64: String) -> Result<String, String> {
-    let contents = [GeminiContent {
-        role: "user".to_string(),
-        parts: vec![
-            GeminiPart::Text {
-                text: "Transcribe this audio verbatim. Return only the spoken words, in the same language as the audio. If it is Burmese, write in Burmese script. Do not translate, answer, summarize, or add labels.".to_string(),
-            },
-            GeminiPart::InlineData {
-                inline_data: GeminiInlineData {
-                    mime_type: "audio/wav".to_string(),
-                    data: audio_base64,
-                },
-            },
-        ],
-    }];
-    build_request_body(&contents, None)
-}
-
 fn list_models_for_debug(agent: &Agent, api_key: &str) {
     let url = format!("{GEMINI_API_BASE}/models");
     if let Ok(mut res) = agent.get(&url).header("x-goog-api-key", api_key).call() {
@@ -381,73 +286,6 @@ pub async fn gemini_generate_content(
 }
 
 #[tauri::command]
-pub async fn gemini_transcribe_audio(request: Request<'_>) -> Result<String, String> {
-    let InvokeBody::Raw(pcm) = request.body() else {
-        return Err("raw PCM16 bytes လိုပါတယ်".into());
-    };
-    let sample_rate = request
-        .headers()
-        .get("x-sample-rate")
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.parse::<u32>().ok())
-        .ok_or_else(|| "x-sample-rate header လိုပါတယ်".to_string())?;
-    let model = request
-        .headers()
-        .get("x-model")
-        .and_then(|value| value.to_str().ok())
-        .ok_or_else(|| "x-model header လိုပါတယ်".to_string())?
-        .to_string();
-
-    if !cloud_pcm_is_eligible(pcm, sample_rate)? {
-        return Ok(String::new());
-    }
-
-    let model_id = normalize_model_id(&model)?.to_string();
-    let wav = build_pcm16_wav(pcm, sample_rate)?;
-    let audio_base64 = BASE64.encode(wav);
-    let request_body = build_audio_request_body(audio_base64)?;
-    let api_key = crate::read_api_key_from_keyring()?
-        .map(|key| key.trim().to_string())
-        .filter(|key| !key.is_empty())
-        .ok_or_else(|| {
-            "API Key is missing. Please set your Gemini API Key in Settings.".to_string()
-        })?;
-
-    tauri::async_runtime::spawn_blocking(move || {
-        let agent = build_agent(Some(Duration::from_secs(60)));
-        let url = format!("{GEMINI_API_BASE}/models/{model_id}:generateContent");
-        let mut response = agent
-            .post(&url)
-            .header("x-goog-api-key", &api_key)
-            .header("Content-Type", "application/json")
-            .send(&request_body)
-            .map_err(|error| format!("Network error contacting Gemini API: {error}"))?;
-
-        let status = response.status().as_u16();
-        let body = response
-            .body_mut()
-            .read_to_string()
-            .map_err(|error| format!("Failed to read Gemini response: {error}"))?;
-        if !(200..300).contains(&status) {
-            if status == 404 {
-                list_models_for_debug(&agent, &api_key);
-            }
-            return Err(extract_api_error_message(status, &body));
-        }
-
-        let json: serde_json::Value = serde_json::from_str(&body)
-            .map_err(|error| format!("Failed to parse Gemini JSON response: {error}"))?;
-        let transcript = extract_text_from_response(&json);
-        if transcript.trim().is_empty() {
-            return Err("Gemini returned no transcript.".to_string());
-        }
-        Ok(transcript)
-    })
-    .await
-    .map_err(|error| error.to_string())?
-}
-
-#[tauri::command]
 pub async fn gemini_generate_content_stream(
     model: String,
     contents: Vec<GeminiContent>,
@@ -517,7 +355,7 @@ mod tests {
     fn builds_generate_content_request_with_gemini_rest_field_names() {
         let contents = vec![GeminiContent {
             role: "user".to_string(),
-            parts: vec![GeminiPart::Text {
+            parts: vec![GeminiPart {
                 text: "Hello".to_string(),
             }],
         }];
@@ -527,63 +365,6 @@ mod tests {
         assert_eq!(json["contents"][0]["role"], "user");
         assert_eq!(json["contents"][0]["parts"][0]["text"], "Hello");
         assert_eq!(json["systemInstruction"]["parts"][0]["text"], "Be brief");
-    }
-
-    #[test]
-    fn builds_audio_wav_with_pcm16_mono_header() {
-        let pcm = [0x00, 0x80, 0xff, 0x7f];
-        let wav = build_pcm16_wav(&pcm, CLOUD_STT_SAMPLE_RATE).unwrap();
-
-        assert_eq!(&wav[0..4], b"RIFF");
-        assert_eq!(
-            u32::from_le_bytes(wav[4..8].try_into().unwrap()),
-            (wav.len() - 8) as u32
-        );
-        assert_eq!(&wav[8..16], b"WAVEfmt ");
-        assert_eq!(u16::from_le_bytes(wav[20..22].try_into().unwrap()), 1);
-        assert_eq!(u16::from_le_bytes(wav[22..24].try_into().unwrap()), 1);
-        assert_eq!(
-            u32::from_le_bytes(wav[24..28].try_into().unwrap()),
-            CLOUD_STT_SAMPLE_RATE
-        );
-        assert_eq!(u16::from_le_bytes(wav[34..36].try_into().unwrap()), 16);
-        assert_eq!(&wav[36..40], b"data");
-        assert_eq!(&wav[44..], &pcm);
-    }
-
-    #[test]
-    fn skips_silent_and_short_pcm_and_rejects_audio_over_18_seconds() {
-        assert!(!cloud_pcm_is_eligible(
-            &vec![0; CLOUD_STT_MIN_SAMPLES * 2 - 2],
-            CLOUD_STT_SAMPLE_RATE
-        )
-        .unwrap());
-        assert!(
-            !cloud_pcm_is_eligible(&vec![0; CLOUD_STT_MIN_SAMPLES * 2], CLOUD_STT_SAMPLE_RATE)
-                .unwrap()
-        );
-        let min_speech = vec![0x00, 0x20].repeat(CLOUD_STT_MIN_SAMPLES);
-        assert!(cloud_pcm_is_eligible(&min_speech, CLOUD_STT_SAMPLE_RATE).unwrap());
-
-        let too_long = vec![1; (CLOUD_STT_MAX_SAMPLES + 1) * 2];
-        assert!(cloud_pcm_is_eligible(&too_long, CLOUD_STT_SAMPLE_RATE).is_err());
-        let max_audio = vec![1, 1].repeat(CLOUD_STT_MAX_SAMPLES);
-        assert!(cloud_pcm_is_eligible(&max_audio, CLOUD_STT_SAMPLE_RATE).unwrap());
-        assert!(cloud_pcm_is_eligible(&[0, 0, 1], CLOUD_STT_SAMPLE_RATE).is_err());
-        assert!(cloud_pcm_is_eligible(&[0, 0], 48_000).is_err());
-    }
-
-    #[test]
-    fn builds_audio_request_with_inline_wav_data() {
-        let body = build_audio_request_body("AQID".to_string()).unwrap();
-        let json: serde_json::Value = serde_json::from_str(&body).unwrap();
-        let parts = json["contents"][0]["parts"].as_array().unwrap();
-
-        assert_eq!(json["contents"][0]["role"], "user");
-        assert_eq!(parts[0]["text"], "Transcribe this audio verbatim. Return only the spoken words, in the same language as the audio. If it is Burmese, write in Burmese script. Do not translate, answer, summarize, or add labels.");
-        assert_eq!(parts[1]["inlineData"]["mimeType"], "audio/wav");
-        assert_eq!(parts[1]["inlineData"]["data"], "AQID");
-        assert!(parts[1].get("text").is_none());
     }
 
     #[test]
