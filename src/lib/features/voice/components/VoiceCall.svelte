@@ -2,7 +2,7 @@
   import { onDestroy } from 'svelte';
   import { chatService } from '$lib/features/chat/services/chatService';
   import type { ConversationTurn } from '$lib/features/chat/services/geminiService';
-  import { collectVoiceInput } from '../services/sttService';
+  import { transcribeWithFallback } from '../services/sttService';
   import { tts } from '../services/ttsService';
   import { VoiceActivityDetector } from '../services/voiceActivity';
   import ChatWindow from '$lib/features/chat/components/ChatWindow.svelte';
@@ -29,7 +29,6 @@
   let userScrolledUp = $state(false);
 
   let history: ConversationTurn[] = [];
-  let cloudFallbackActive = false;
   let microphone: MediaStream | null = null;
   let audioContext: AudioContext | null = null;
   let source: MediaStreamAudioSourceNode | null = null;
@@ -44,10 +43,7 @@
       idle: 'ခေါ်ဆိုမှု ရပ်ထားသည်',
       connecting: 'မိုက်ခရိုဖုန်း ချိတ်ဆက်နေသည်…',
       listening: 'နားထောင်နေသည် — စကားပြီး တိတ်ဆိတ်သွားလျှင် အလိုအလျောက် ပို့မည်',
-      transcribing:
-        voiceSettings.sttMode === 'cloud'
-          ? 'အသံကို နားထောင်ပြီး အဖြေပြင်ဆင်နေသည်…'
-          : 'စကားသံကို စာသားပြောင်းနေသည်…',
+      transcribing: 'စကားသံကို စာသားပြောင်းနေသည်…',
       thinking: 'Gemini ထံမှ အဖြေကို စောင့်နေသည်…',
       speaking: 'ပြန်လည်ပြောဆိုနေသည်…',
       error: 'မိုက်ခရိုဖုန်း ချိတ်ဆက်မရပါ',
@@ -67,7 +63,6 @@
     phase = 'connecting';
     errorMessage = '';
     audioLevel = 0;
-    cloudFallbackActive = false;
     if (resetConversation) {
       history = [];
       messages = [];
@@ -148,55 +143,41 @@
 
   async function processUtterance(samples: Float32Array, sampleRate: number, generation: number) {
     phase = 'transcribing';
-    errorMessage = '';
     try {
-      const input = await collectVoiceInput(
-        cloudFallbackActive ? 'local' : voiceSettings.sttMode,
-        samples,
-        sampleRate,
-        history,
-        (error) => {
-          cloudFallbackActive = true;
-          logger.warn('Cloud STT failed; using Local for this call', error);
-          sttStatusNote = 'Cloud မရပါ — ဒီခေါ်ဆိုမှုအတွက် Local STT နဲ့ ဆက်လုပ်နေပါတယ်။';
-        },
-      );
+      const transcript = (
+        await transcribeWithFallback(voiceSettings.sttMode, samples, sampleRate, (error) => {
+          voiceSettings.setSttMode('local');
+          logger.warn('Cloud STT failed; switched to Local', error);
+          sttStatusNote = 'Cloud STT မရပါ — Local နဲ့ ဆက်လုပ်နေပါတယ်။';
+        })
+      ).trim();
       if (!isCurrentCall(generation)) return;
-      if (input.kind === 'empty') {
+      if (!transcript) {
         phase = 'listening';
         return;
       }
 
-      const transcript = input.transcript;
-      const cloudAnswer = input.kind === 'cloud' ? input.answer : null;
-      messages = [
-        ...messages,
-        { role: 'user', text: transcript },
-        { role: 'assistant', text: cloudAnswer ?? '' },
-      ];
+      messages = [...messages, { role: 'user', text: transcript }, { role: 'assistant', text: '' }];
       const assistantIndex = messages.length - 1;
-      let answer = cloudAnswer ?? '';
-      if (cloudAnswer !== null) {
-        phase = 'speaking';
-        tts.push(cloudAnswer);
-      } else {
-        phase = 'thinking';
-        await chatService.sendMessageStream(
-          transcript,
-          (chunk) => {
-            if (!isCurrentCall(generation)) return;
-            answer += chunk;
-            messages = messages.map((message, index) =>
-              index === assistantIndex ? { role: 'assistant', text: answer } : message,
-            );
-            if (chunk.trim()) {
-              phase = 'speaking';
-              tts.push(chunk);
-            }
-          },
-          history,
-        );
-      }
+      let answer = '';
+      phase = 'thinking';
+      errorMessage = '';
+
+      await chatService.sendMessageStream(
+        transcript,
+        (chunk) => {
+          if (!isCurrentCall(generation)) return;
+          answer += chunk;
+          messages = messages.map((message, index) =>
+            index === assistantIndex ? { role: 'assistant', text: answer } : message,
+          );
+          if (chunk.trim()) {
+            phase = 'speaking';
+            tts.push(chunk);
+          }
+        },
+        history,
+      );
       if (!isCurrentCall(generation)) return;
 
       await tts.flush();
@@ -220,9 +201,7 @@
       tts.stop();
       detector?.reset();
       sttStatusNote = '';
-      errorMessage = isQuotaError(error)
-        ? 'Gemini သုံးစွဲခွင့်ကန့်သတ်ချက် ပြည့်နေပါတယ်။ နောက်မှ ထပ်စမ်းပါ။'
-        : 'စကားကို လုပ်ဆောင်မရပါ။ ပြန်ပြောပြီး ထပ်စမ်းပါ။';
+      errorMessage = 'စကားကို လုပ်ဆောင်မရပါ။ ပြန်ပြောပြီး ထပ်စမ်းပါ။';
       phase = 'listening';
     }
   }
@@ -290,16 +269,6 @@
           : event.deltaY;
     conversationEl.scrollTop += delta;
     handleConversationScroll();
-  }
-
-  function isQuotaError(error: unknown): boolean {
-    const message = (error instanceof Error ? error.message : String(error)).toLowerCase();
-    return (
-      /(?:http\s*)429\b/.test(message) ||
-      message.includes('quota') ||
-      message.includes('resource_exhausted') ||
-      message.includes('rate limit')
-    );
   }
 
   $effect(() => {

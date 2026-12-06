@@ -33,9 +33,8 @@
     </p>
   {:else}
     <p class="mode-note">
-      Audio and conversation history are sent to Gemini once for transcription and a reply. If Cloud
-      models are unavailable or limited, supported models are tried automatically. If Cloud still
-      fails, the call falls back to Local STT without changing this preference.
+      Your audio is sent to Gemini for transcription. If Cloud STT fails, the call automatically
+      switches to Local.
     </p>
   {/if}
 </div>

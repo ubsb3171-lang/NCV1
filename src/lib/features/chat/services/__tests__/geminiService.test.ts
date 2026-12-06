@@ -126,9 +126,11 @@ describe('geminiService', () => {
     );
   });
 
-  it('uses the Rust stream directly in Tauri without a WebView fetch attempt', async () => {
+  it('falls back to the Rust stream when the Gemini SDK cannot fetch in Tauri', async () => {
     (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+    generateContentStreamMock.mockRejectedValueOnce(new TypeError('Failed to fetch'));
     invokeMock.mockImplementation(async (command: string, args: Record<string, unknown>) => {
+      if (command === 'get_api_key') return 'test-key';
       if (command === 'gemini_generate_content_stream') {
         const channel = args.onChunk as { onmessage: (chunk: string) => void };
         channel.onmessage('Part 1 ');
@@ -149,48 +151,32 @@ describe('geminiService', () => {
         systemPrompt: 'Be brief',
       }),
     );
-    expect(generateContentStreamMock).not.toHaveBeenCalled();
+    expect(generateContentStreamMock).toHaveBeenCalledWith({
+      model: GEMINI_MODEL,
+      contents: [{ role: 'user', parts: [{ text: 'Hello' }] }],
+      config: { systemInstruction: 'Be brief' },
+    });
     expect(chunks).toEqual(['Part 1 ', 'Part 2']);
     expect(answer).toBe('Part 1 Part 2');
   });
 
-  it('uses the Rust command for Tauri content and validates the key through Tauri IPC', async () => {
+  it('uses the Gemini SDK for content and validates the key through Tauri IPC', async () => {
     (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
-    invokeMock.mockImplementation(async (command: string) => {
-      if (command === 'gemini_test_api_key') return { valid: true };
-      if (command === 'gemini_generate_content') return 'Done';
-      throw new Error(`Unexpected Tauri command: ${command}`);
-    });
+    generateContentMock.mockResolvedValueOnce({ text: 'Done' });
+    invokeMock.mockResolvedValueOnce({ valid: true }).mockResolvedValueOnce('my-key');
 
     const check = await testApiKey('  my-key  ');
     const reply = await generateContent('Ping');
 
     expect(check).toEqual({ valid: true });
     expect(reply).toBe('Done');
-    expect(invokeMock).toHaveBeenCalledWith('gemini_test_api_key', { apiKey: 'my-key' });
-    expect(invokeMock).toHaveBeenCalledWith(
-      'gemini_generate_content',
-      expect.objectContaining({
-        model: GEMINI_MODEL,
-        contents: [{ role: 'user', parts: [{ text: 'Ping' }] }],
-      }),
-    );
-    expect(generateContentMock).not.toHaveBeenCalled();
-  });
-
-  it('rotates to another model after a native service-unavailable response', async () => {
-    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
-    invokeMock
-      .mockRejectedValueOnce(new Error('HTTP 503: service unavailable'))
-      .mockResolvedValueOnce('Fallback answer');
-
-    await expect(generateContent('Ping')).resolves.toBe('Fallback answer');
-    const models = invokeMock.mock.calls
-      .filter(([command]) => command === 'gemini_generate_content')
-      .map(([, args]) => (args as { model: string }).model);
-    expect(models).toHaveLength(2);
-    expect(models[0]).not.toBe(models[1]);
-    expect(generateContentMock).not.toHaveBeenCalled();
+    expect(invokeMock).toHaveBeenNthCalledWith(1, 'gemini_test_api_key', { apiKey: 'my-key' });
+    expect(invokeMock).toHaveBeenNthCalledWith(2, 'get_api_key', undefined);
+    expect(generateContentMock).toHaveBeenCalledWith({
+      model: GEMINI_MODEL,
+      contents: 'Ping',
+      config: undefined,
+    });
   });
 
   it('does not retry a stream after delivering partial text', async () => {
@@ -209,42 +195,25 @@ describe('geminiService', () => {
     expect(chunks).toEqual(['Partial']);
   });
 
-  it('rotates through all configured models when the API reports exhausted quotas', async () => {
-    const quotaError = () =>
-      Object.assign(new Error('RESOURCE_EXHAUSTED: quota exceeded'), { status: 429 });
+  it('moves to the next model on quota or model-unavailable errors and remembers the working model', async () => {
     generateContentMock
-      .mockRejectedValueOnce(quotaError())
-      .mockRejectedValueOnce(quotaError())
-      .mockRejectedValueOnce(quotaError());
-    await expect(generateContent('Ping')).rejects.toThrow('quota exceeded');
-    expect(generateContentMock).toHaveBeenCalledTimes(3);
-    expect(
-      generateContentMock.mock.calls.map(([request]) => request.model).sort(),
-    ).toEqual([GEMINI_MODEL, 'gemini-3.1-flash-lite', 'gemini-3.8-flash'].sort());
-
-    generateContentStreamMock
-      .mockRejectedValueOnce(quotaError())
-      .mockRejectedValueOnce(quotaError())
-      .mockRejectedValueOnce(quotaError());
-    await expect(generateContentStream('Hello', () => {})).rejects.toThrow('quota exceeded');
-    expect(generateContentStreamMock).toHaveBeenCalledTimes(3);
-    expect(
-      generateContentStreamMock.mock.calls.map(([request]) => request.model).sort(),
-    ).toEqual([GEMINI_MODEL, 'gemini-3.1-flash-lite', 'gemini-3.8-flash'].sort());
-  });
-
-  it('moves to the next model when the selected model is unavailable', async () => {
-    generateContentMock
+      .mockRejectedValueOnce(
+        Object.assign(new Error('RESOURCE_EXHAUSTED: quota exceeded'), { status: 429 }),
+      )
       .mockRejectedValueOnce(Object.assign(new Error('Model not found'), { status: 404 }))
       .mockResolvedValueOnce({ text: 'Fallback answer' });
 
     await expect(generateContent('Ping')).resolves.toBe('Fallback answer');
-    const contentModels = generateContentMock.mock.calls.map(([request]) => request.model);
-    expect(contentModels).toHaveLength(2);
-    expect(contentModels[0]).not.toBe(contentModels[1]);
+    expect(generateContentMock.mock.calls.map(([request]) => request.model)).toEqual([
+      GEMINI_MODEL,
+      'gemini-3.1-flash-lite',
+      'gemini-2.5-flash-lite',
+    ]);
 
     generateContentStreamMock
-      .mockRejectedValueOnce(Object.assign(new Error('Model not found'), { status: 404 }))
+      .mockRejectedValueOnce(
+        Object.assign(new Error('RESOURCE_EXHAUSTED: quota exceeded'), { status: 429 }),
+      )
       .mockResolvedValueOnce(
         (async function* () {
           yield { text: 'Stream fallback' };
@@ -255,9 +224,10 @@ describe('geminiService', () => {
     await expect(generateContentStream('Hello', (chunk) => chunks.push(chunk))).resolves.toBe(
       'Stream fallback',
     );
-    const streamModels = generateContentStreamMock.mock.calls.map(([request]) => request.model);
-    expect(streamModels).toHaveLength(2);
-    expect(streamModels[0]).not.toBe(streamModels[1]);
+    expect(generateContentStreamMock.mock.calls.map(([request]) => request.model)).toEqual([
+      'gemini-2.5-flash-lite',
+      'gemini-2.5-flash',
+    ]);
     expect(chunks).toEqual(['Stream fallback']);
   });
 });

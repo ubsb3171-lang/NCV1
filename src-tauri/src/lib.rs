@@ -68,7 +68,7 @@ pub fn run() {
         delete_api_key,
         gemini::gemini_test_api_key,
         gemini::gemini_generate_content,
-        gemini::gemini_audio_reply,
+        gemini::gemini_transcribe_audio,
         gemini::gemini_generate_content_stream,
         gesture_web_tab::open_gesture_web_tab,
         gesture_web_tab::send_gesture_web_tab_input,
@@ -87,7 +87,7 @@ pub fn run() {
         delete_api_key,
         gemini::gemini_test_api_key,
         gemini::gemini_generate_content,
-        gemini::gemini_audio_reply,
+        gemini::gemini_transcribe_audio,
         gemini::gemini_generate_content_stream,
         voice_stt::stt_transcribe,
         voice_tts::tts_synthesize

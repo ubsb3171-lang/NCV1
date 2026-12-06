@@ -3,8 +3,8 @@
  *
  * Handles all Gemini API interactions and secure API key management via Tauri.
  * - API key is stored in OS native keychain (Windows Credential Manager, etc.)
- * - Uses the modern @google/genai SDK for browser Gemini requests.
- * - Uses native Rust HTTP directly in Tauri.
+ * - Uses the modern @google/genai SDK for Gemini requests.
+ * - In Tauri, falls back to native Rust HTTP when WebView2 cannot fetch Gemini.
  * - In browser mode, falls back to minimal REST fetch when SDK fetch fails.
  */
 
@@ -77,14 +77,16 @@ export async function deleteApiKey(): Promise<void> {
 // ─── Gemini API ────────────────────────────────────────────────────────────
 
 /**
- * Prefer the current high-throughput free-tier model, then rotate through
- * stable audio-capable free-tier models if a model is unavailable or limited.
+ * The default stable Flash model for conversational responses.
  */
-export const GEMINI_MODEL = 'gemini-3.5-flash-lite';
+export const GEMINI_MODEL = 'gemini-3.8-flash';
 const GEMINI_MODELS = [
   GEMINI_MODEL,
   'gemini-3.1-flash-lite',
-  'gemini-3.8-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-2.5-flash',
+  'gemini-3.1-pro-preview',
+  'gemini-2.5-pro',
 ] as const;
 type GeminiModel = (typeof GEMINI_MODELS)[number];
 let preferredGeminiModel: GeminiModel = GEMINI_MODEL;
@@ -157,29 +159,6 @@ function isModelNotFoundError(message: string): boolean {
   return lower.includes('404') || lower.includes('not found') || lower.includes('not_found');
 }
 
-function isQuotaLimitError(err: unknown): boolean {
-  const message = errorMessageOf(err).toLowerCase();
-  const status =
-    err && typeof err === 'object'
-      ? 'status' in err
-        ? err.status
-        : 'code' in err
-          ? err.code
-          : undefined
-      : undefined;
-  const statusText = typeof status === 'string' ? status.toLowerCase() : '';
-  return (
-    status === 429 ||
-    statusText === '429' ||
-    statusText === 'resource_exhausted' ||
-    /(?:http\s*)429\b/.test(message) ||
-    message.includes('resource_exhausted') ||
-    message.includes('quota') ||
-    message.includes('rate limit') ||
-    message.includes('too many requests')
-  );
-}
-
 function shouldTryNextModel(err: unknown): boolean {
   const message = errorMessageOf(err).toLowerCase();
   const status =
@@ -193,13 +172,17 @@ function shouldTryNextModel(err: unknown): boolean {
   const statusText = typeof status === 'string' ? status.toLowerCase() : '';
   return (
     status === 404 ||
+    status === 429 ||
     statusText === '404' ||
+    statusText === '429' ||
     statusText === 'not_found' ||
-    status === 503 ||
-    statusText === '503' ||
-    /(?:http\s*)503\b/.test(message) ||
+    statusText === 'resource_exhausted' ||
     isModelNotFoundError(message) ||
-    isQuotaLimitError(err)
+    /(?:http\s*)?429\b/.test(message) ||
+    message.includes('resource_exhausted') ||
+    message.includes('quota') ||
+    message.includes('rate limit') ||
+    message.includes('too many requests')
   );
 }
 
@@ -426,43 +409,40 @@ async function generateContentStreamRestFallback(
  * Send a message and receive a full (non-streaming) response.
  */
 export async function generateContent(userMessage: string, systemPrompt?: string): Promise<string> {
-  const useTauri = isTauriRuntime();
-  const apiKey = useTauri ? '' : await getApiKey();
-  if (!useTauri && !apiKey) {
+  const apiKey = await getApiKey();
+  if (!apiKey) {
     throw new Error('API Key is missing. Please set your Gemini API Key in Settings.');
   }
 
-  const ai = useTauri ? null : getGenAI(apiKey);
+  const ai = getGenAI(apiKey);
   let lastError: unknown;
 
   for (const model of getModelAttemptOrder()) {
     try {
-      const responseText = useTauri
-        ? await tauriInvoke<string>('gemini_generate_content', {
-            model,
-            contents: buildContents(userMessage),
-            systemPrompt: systemPrompt ?? null,
-          })
-        : (
-            await ai!.models.generateContent({
-              model,
-              contents: userMessage,
-              config: systemPrompt ? { systemInstruction: systemPrompt } : undefined,
-            })
-          ).text ?? '';
+      const response = await ai.models.generateContent({
+        model,
+        contents: userMessage,
+        config: systemPrompt ? { systemInstruction: systemPrompt } : undefined,
+      });
       rememberWorkingModel(model);
-      return responseText;
+      return response.text ?? '';
     } catch (err) {
       let modelError = err;
-      if (!useTauri && isFetchNetworkError(err)) {
+      if (isFetchNetworkError(err)) {
         logger.warn(`Gemini SDK fetch failed for ${model}; retrying through HTTP fallback`);
         try {
-          const response = await generateContentRestFallback(
-            apiKey,
-            model,
-            buildContents(userMessage),
-            systemPrompt,
-          );
+          const response = isTauriRuntime()
+            ? await tauriInvoke<string>('gemini_generate_content', {
+                model,
+                contents: buildContents(userMessage),
+                systemPrompt: systemPrompt ?? null,
+              })
+            : await generateContentRestFallback(
+                apiKey,
+                model,
+                buildContents(userMessage),
+                systemPrompt,
+              );
           rememberWorkingModel(model);
           return response;
         } catch (fallbackError) {
@@ -476,7 +456,7 @@ export async function generateContent(userMessage: string, systemPrompt?: string
       }
 
       lastError = modelError;
-      logger.warn(`Gemini model ${model} is unavailable or quota-limited; trying the next model`);
+      logger.warn(`Gemini model ${model} is unavailable or over quota; trying the next model`);
     }
   }
 
@@ -498,13 +478,12 @@ export async function generateContentStream(
   history: ConversationTurn[] = [],
 ): Promise<string> {
   const contents = buildContents(userMessage, history);
-  const useTauri = isTauriRuntime();
-  const apiKey = useTauri ? '' : await getApiKey();
-  if (!useTauri && !apiKey) {
+  const apiKey = await getApiKey();
+  if (!apiKey) {
     throw new Error('API Key is missing. Please set your Gemini API Key in Settings.');
   }
 
-  const ai = useTauri ? null : getGenAI(apiKey);
+  const ai = getGenAI(apiKey);
   let lastError: unknown;
 
   for (const model of getModelAttemptOrder()) {
@@ -515,30 +494,14 @@ export async function generateContentStream(
     };
 
     try {
-      if (useTauri) {
-        const { invoke, Channel } = await import('@tauri-apps/api/core');
-        const channel = new Channel<string>();
-        channel.onmessage = (chunk) => {
-          if (chunk) emitChunk(chunk);
-        };
-        const response = await invoke<string>('gemini_generate_content_stream', {
-          model,
-          contents,
-          systemPrompt: systemPrompt ?? null,
-          onChunk: channel,
-        });
-        rememberWorkingModel(model);
-        return responseText || response;
-      } else {
-        const stream = await ai!.models.generateContentStream({
-          model,
-          contents,
-          config: systemPrompt ? { systemInstruction: systemPrompt } : undefined,
-        });
+      const stream = await ai.models.generateContentStream({
+        model,
+        contents,
+        config: systemPrompt ? { systemInstruction: systemPrompt } : undefined,
+      });
 
-        for await (const chunk of stream) {
-          if (chunk.text) emitChunk(chunk.text);
-        }
+      for await (const chunk of stream) {
+        if (chunk.text) emitChunk(chunk.text);
       }
 
       rememberWorkingModel(model);
@@ -553,16 +516,31 @@ export async function generateContentStream(
       }
 
       let modelError = err;
-      if (!useTauri && isFetchNetworkError(err)) {
+      if (isFetchNetworkError(err)) {
         logger.warn(`Gemini SDK stream fetch failed for ${model}; retrying through HTTP fallback`);
         try {
-          const response = await generateContentStreamRestFallback(
-            apiKey,
-            model,
-            contents,
-            emitChunk,
-            systemPrompt,
-          );
+          let response: string;
+          if (isTauriRuntime()) {
+            const { invoke, Channel } = await import('@tauri-apps/api/core');
+            const channel = new Channel<string>();
+            channel.onmessage = (chunk) => {
+              if (chunk) emitChunk(chunk);
+            };
+            response = await invoke<string>('gemini_generate_content_stream', {
+              model,
+              contents,
+              systemPrompt: systemPrompt ?? null,
+              onChunk: channel,
+            });
+          } else {
+            response = await generateContentStreamRestFallback(
+              apiKey,
+              model,
+              contents,
+              emitChunk,
+              systemPrompt,
+            );
+          }
           rememberWorkingModel(model);
           return response;
         } catch (fallbackError) {
@@ -583,7 +561,7 @@ export async function generateContentStream(
       }
 
       lastError = modelError;
-      logger.warn(`Gemini model ${model} is unavailable or quota-limited; trying the next model`);
+      logger.warn(`Gemini model ${model} is unavailable or over quota; trying the next model`);
     }
   }
 
