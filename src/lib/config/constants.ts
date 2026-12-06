@@ -16,7 +16,7 @@ export const DOCK_BAND_HEIGHT = 56;
 /**
  * Star drag handle outer ring size
  */
-export const STAR_OUTER_RING_SIZE = 80;
+export const STAR_OUTER_RING_SIZE = 100;
 
 /**
  * SubMenu default radius for circular positioning

@@ -27,6 +27,8 @@ test('submenu opens only over the inner hub; the outer-ring gap stays inert', as
   const hub = page.getByRole('button', { name: 'AETHER Control Hub' });
   const box = await hub.boundingBox();
   expect(box).not.toBeNull();
+  await expect(page.locator('.outer-ring')).toHaveCSS('width', '100px');
+  await expect(hub).toHaveCSS('width', '44px');
   const centerY = box!.y + box!.height / 2;
 
   await page.mouse.move(box!.x + box!.width / 2 + 31, centerY);

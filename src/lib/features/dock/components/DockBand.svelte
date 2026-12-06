@@ -198,7 +198,7 @@
     position: absolute;
     left: 50%;
     transform: translateX(-50%);
-    top: -30px;
+    top: -40px;
     z-index: 10;
   }
   @media (max-width: 500px) {

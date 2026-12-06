@@ -89,6 +89,7 @@ test('phone call is a draggable card the same size as the chat card, not a full-
   const beforeRightResize = await phoneCard.boundingBox();
   if (!rightBox || !beforeRightResize) throw new Error('missing resize handle');
   await page.mouse.move(rightBox.x + rightBox.width / 2, rightBox.y + rightBox.height / 2);
+  await expect(phoneRight).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
   await page.mouse.down();
   await page.mouse.move(rightBox.x + rightBox.width / 2 + 48, rightBox.y + rightBox.height / 2);
   await page.mouse.up();

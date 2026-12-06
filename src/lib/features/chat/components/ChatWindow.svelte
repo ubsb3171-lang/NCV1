@@ -470,10 +470,6 @@
     touch-action: none;
   }
 
-  .resize-handle:hover {
-    background: rgba(0, 243, 255, 0.16);
-  }
-
   .resize-n,
   .resize-s {
     left: 18px;
