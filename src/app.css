@@ -1,5 +1,5 @@
 :root {
-  --titlebar-height: 32px; /* safe fallback for SSR/pre-mount */
+  --titlebar-height: 0px;
   --bg-canvas: #010408;
   --bg-surface: rgba(2, 8, 14, 0.42);
   --bg-elevated: rgba(4, 15, 22, 0.48);
@@ -46,7 +46,7 @@ html[data-pointer-source='mouse'] [tabindex] {
 body {
   margin: 0;
   padding: 0;
-  padding-top: var(--titlebar-height, 32px);
+  padding-top: var(--titlebar-height, 0px);
   background-color: var(--bg-canvas);
   background-image:
     radial-gradient(circle at 50% 50%, rgba(0, 243, 255, 0.04) 0%, transparent 60%),
@@ -62,6 +62,37 @@ body {
      Chat message text re-enables it via user-select: text on .markdown-content / .user-text. */
   user-select: none;
   -webkit-user-select: none;
+}
+
+::selection {
+  color: #ffffff;
+  background: rgba(0, 243, 255, 0.4);
+  text-shadow: 0 0 8px rgba(0, 243, 255, 0.7);
+}
+
+::-moz-selection {
+  color: #ffffff;
+  background: rgba(0, 243, 255, 0.4);
+}
+
+html[data-pointer-source='mouse'] [data-resize-handle='n'],
+html[data-pointer-source='mouse'] [data-resize-handle='s'] {
+  cursor: ns-resize !important;
+}
+
+html[data-pointer-source='mouse'] [data-resize-handle='e'],
+html[data-pointer-source='mouse'] [data-resize-handle='w'] {
+  cursor: ew-resize !important;
+}
+
+html[data-pointer-source='mouse'] [data-resize-handle='ne'],
+html[data-pointer-source='mouse'] [data-resize-handle='sw'] {
+  cursor: nesw-resize !important;
+}
+
+html[data-pointer-source='mouse'] [data-resize-handle='nw'],
+html[data-pointer-source='mouse'] [data-resize-handle='se'] {
+  cursor: nwse-resize !important;
 }
 
 input[type='text'],

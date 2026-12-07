@@ -18,8 +18,9 @@ test('dock uses the maximized startup layout and hub hide/show preserves its pos
 }) => {
   const tauriConfig = JSON.parse(
     readFileSync(resolve(process.cwd(), 'src-tauri', 'tauri.conf.json'), 'utf8'),
-  ) as { app: { windows: { maximized?: boolean }[] } };
+  ) as { app: { windows: { maximized?: boolean; decorations?: boolean }[] } };
   expect(tauriConfig.app.windows[0]?.maximized).toBe(true);
+  expect(tauriConfig.app.windows[0]?.decorations).toBe(true);
 
   await mockTauriBridge(page);
 

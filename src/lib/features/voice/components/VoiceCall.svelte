@@ -5,9 +5,11 @@
   import { transcribePcm } from '../services/sttService';
   import { tts } from '../services/ttsService';
   import { VoiceActivityDetector } from '../services/voiceActivity';
+  import ChatWindow from '$lib/features/chat/components/ChatWindow.svelte';
   import { uiState } from '$lib/stores/uiStore.svelte';
 
-  type CallPhase = 'idle' | 'connecting' | 'listening' | 'transcribing' | 'thinking' | 'speaking' | 'error';
+  type CallPhase =
+    'idle' | 'connecting' | 'listening' | 'transcribing' | 'thinking' | 'speaking' | 'error';
 
   const WAVE_BARS = Array.from({ length: 36 }, (_, index) => ({
     index,
@@ -20,6 +22,8 @@
   let audioLevel = $state(0);
   let errorMessage = $state('');
   let messages = $state<ConversationTurn[]>([]);
+  let conversationEl = $state<HTMLDivElement | null>(null);
+  let userScrolledUp = $state(false);
 
   let history: ConversationTurn[] = [];
   let microphone: MediaStream | null = null;
@@ -32,15 +36,15 @@
   let previousTtsErrorHandler: ((error: unknown) => void) | null = null;
 
   const phaseLabel = $derived(
-    ({
-      idle: 'ခေါ်ဆိုမှု ပိတ်ထားသည်',
+    {
+      idle: 'ခေါ်ဆိုမှု ရပ်ထားသည်',
       connecting: 'မိုက်ခရိုဖုန်း ချိတ်ဆက်နေသည်…',
       listening: 'နားထောင်နေသည် — စကားပြီး တိတ်ဆိတ်သွားလျှင် အလိုအလျောက် ပို့မည်',
       transcribing: 'စကားသံကို စာသားပြောင်းနေသည်…',
       thinking: 'Gemini ထံမှ အဖြေကို စောင့်နေသည်…',
       speaking: 'ပြန်လည်ပြောဆိုနေသည်…',
       error: 'မိုက်ခရိုဖုန်း ချိတ်ဆက်မရပါ',
-    })[phase],
+    }[phase],
   );
 
   $effect(() => {
@@ -51,13 +55,16 @@
     }
   });
 
-  async function startCall() {
+  async function startCall(resetConversation = true) {
     const generation = ++callGeneration;
     phase = 'connecting';
     errorMessage = '';
     audioLevel = 0;
-    history = [];
-    messages = [];
+    if (resetConversation) {
+      history = [];
+      messages = [];
+      userScrolledUp = false;
+    }
     if (!previousTtsErrorHandler) {
       previousTtsErrorHandler = tts.onError;
       tts.onError = (error) => {
@@ -164,7 +171,11 @@
       if (!isCurrentCall(generation)) return;
 
       if (answer.trim()) {
-        history = [...history, { role: 'user', text: transcript }, { role: 'assistant', text: answer }];
+        history = [
+          ...history,
+          { role: 'user', text: transcript },
+          { role: 'assistant', text: answer },
+        ];
       } else {
         messages = messages.slice(0, -1);
         errorMessage = 'Gemini က အသံပြန်ဖတ်ရန် အဖြေမပေးခဲ့ပါ။';
@@ -197,7 +208,11 @@
     const context = audioContext;
     audioContext = null;
     if (context && context.state !== 'closed') {
-      void context.close().catch((error: unknown) => console.error('Failed to close microphone audio context', error));
+      void context
+        .close()
+        .catch((error: unknown) =>
+          console.error('Failed to close microphone audio context', error),
+        );
     }
   }
 
@@ -218,158 +233,128 @@
   }
 
   function retryCall() {
-    void startCall();
+    void startCall(false);
+  }
+
+  function handleConversationScroll() {
+    if (!conversationEl) return;
+    const atBottom =
+      conversationEl.scrollHeight - conversationEl.scrollTop - conversationEl.clientHeight < 40;
+    userScrolledUp = !atBottom;
+  }
+
+  function handleConversationWheel(event: WheelEvent) {
+    if (!conversationEl) return;
+    event.stopPropagation();
+    const delta =
+      event.deltaMode === 1
+        ? event.deltaY * 20
+        : event.deltaMode === 2
+          ? event.deltaY * conversationEl.clientHeight
+          : event.deltaY;
+    conversationEl.scrollTop += delta;
+    handleConversationScroll();
   }
 
   function errorText(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
   }
 
+  $effect(() => {
+    void messages;
+    if (conversationEl && !userScrolledUp) {
+      requestAnimationFrame(() => {
+        if (conversationEl && !userScrolledUp) {
+          conversationEl.scrollTop = conversationEl.scrollHeight;
+        }
+      });
+    }
+  });
+
   onDestroy(() => {
     stopCall();
   });
 </script>
 
-{#if uiState.isVoiceCallOpen}
-  <div
-    class="call-backdrop"
-    role="presentation"
-    onclick={(event) => {
-      if (event.target === event.currentTarget) closeCall();
-    }}
-  >
-    <dialog
-      open
-      class="call-window"
-      aria-labelledby="call-title"
-      aria-modal="true"
+<ChatWindow title="PHONE" isVisible={uiState.isVoiceCallOpen} onClose={closeCall}>
+  <section class="call-panel" aria-label="အသံဖြင့် စကားပြောမည်">
+    <div
+      class="waveform"
+      class:listening={phase === 'listening'}
+      class:speaking={phase === 'speaking'}
+      class:thinking={phase === 'thinking' || phase === 'transcribing'}
+      style={`--audio-level: ${audioLevel}`}
+      role="img"
+      aria-label={phaseLabel}
     >
-      <header class="call-header">
-        <div>
-          <p class="eyebrow">NOVA // VOICE LINK</p>
-          <h1 id="call-title">အသံဖြင့် စကားပြောမယ်</h1>
-        </div>
-        <button class="close-button" type="button" aria-label="ခေါ်ဆိုမှု ပိတ်မည်" onclick={closeCall}>
-          ×
-        </button>
-      </header>
+      {#each WAVE_BARS as bar}
+        <span
+          style={`--bar-index: ${bar.index}; --bar-height: ${bar.height}px; --level-factor: ${bar.levelFactor}`}
+        ></span>
+      {/each}
+    </div>
 
-      <div
-        class="waveform"
-        class:listening={phase === 'listening'}
-        class:speaking={phase === 'speaking'}
-        class:thinking={phase === 'thinking' || phase === 'transcribing'}
-        style={`--audio-level: ${audioLevel}`}
-        role="img"
-        aria-label={phaseLabel}
-      >
-        {#each WAVE_BARS as bar}
-          <span
-            style={`--bar-index: ${bar.index}; --bar-height: ${bar.height}px; --level-factor: ${bar.levelFactor}`}
-          ></span>
-        {/each}
-      </div>
+    <p class="phase-label" role="status" aria-live="polite">{phaseLabel}</p>
 
-      <p class="phase-label" role="status" aria-live="polite">{phaseLabel}</p>
-      <p class="call-hint">
-        စကားတစ်ခွန်းပြောပြီး ခဏနားလိုက်ပါ — စာသားပြောင်း၊ Gemini ထံပို့ပြီး အသံဖြင့် ပြန်ဖြေပါမည်။
-      </p>
+    {#if errorMessage}
+      <p class="call-error" role="alert">{errorMessage}</p>
+    {/if}
 
-      {#if errorMessage}
-        <p class="call-error" role="alert">{errorMessage}</p>
+    <div
+      class="conversation"
+      bind:this={conversationEl}
+      onscroll={handleConversationScroll}
+      onwheel={handleConversationWheel}
+      aria-live="polite"
+      aria-label="စကားပြောမှတ်တမ်း"
+    >
+      {#if messages.length === 0}
+        <p class="call-hint">
+          စကားတစ်ခွန်းပြောပြီး ခဏနားလိုက်ပါ — စာသားပြောင်း၊ Gemini ထံပို့ပြီး အသံဖြင့် ပြန်ဖြေပါမည်။
+        </p>
       {/if}
+      {#each messages as message, index (`${index}-${message.role}`)}
+        <article class="message" class:user={message.role === 'user'}>
+          <span class="message-role">{message.role === 'user' ? 'သင်' : 'NOVA'}</span>
+          <p>{message.text || (phase === 'thinking' || phase === 'speaking' ? '…' : '')}</p>
+        </article>
+      {/each}
+    </div>
 
-      <div class="conversation" aria-live="polite" aria-label="စကားပြောမှတ်တမ်း">
-        {#each messages as message, index (`${index}-${message.role}`)}
-          <article class="message" class:user={message.role === 'user'}>
-            <span class="message-role">{message.role === 'user' ? 'သင်' : 'NOVA'}</span>
-            <p>{message.text || (phase === 'thinking' || phase === 'speaking' ? '…' : '')}</p>
-          </article>
-        {/each}
-      </div>
-
-      <footer class="call-footer">
-        {#if phase === 'error'}
-          <button class="retry-button" type="button" onclick={retryCall}>မိုက်ခရိုဖုန်း ပြန်ချိတ်မည်</button>
-        {/if}
-        <button class="hangup-button" type="button" onclick={closeCall}>
-          ခေါ်ဆိုမှု ရပ်မည်
-        </button>
-      </footer>
-    </dialog>
-  </div>
-{/if}
+    <footer class="call-footer">
+      {#if phase === 'error' || phase === 'idle'}
+        <button class="retry-button" type="button" onclick={retryCall}>ပြန်လည်ခေါ်ဆိုမည်</button>
+      {:else}
+        <button class="hangup-button" type="button" onclick={stopCall}>ခေါ်ဆိုမှု ရပ်မည်</button>
+      {/if}
+      <button class="close-button" type="button" onclick={closeCall}>ပိတ်မည်</button>
+    </footer>
+  </section>
+</ChatWindow>
 
 <style>
-  .call-backdrop {
-    position: fixed;
-    inset: 0;
-    z-index: 2000;
-    display: grid;
-    place-items: center;
-    padding: 20px;
-    background: rgba(2, 8, 14, 0.76);
-    backdrop-filter: blur(8px);
-  }
-
-  .call-window {
-    margin: auto;
-    width: min(520px, 100%);
-    max-height: min(760px, 92vh);
+  .call-panel {
+    flex: 1;
+    min-height: 0;
     display: flex;
     flex-direction: column;
-    gap: 16px;
-    padding: 24px;
-    overflow: hidden;
+    gap: 10px;
+    padding: 6px 16px 16px;
     color: #d7fbff;
     font-family: 'SF Mono', 'Consolas', 'Courier New', monospace;
-    background: linear-gradient(155deg, rgba(7, 27, 38, 0.98), rgba(3, 10, 19, 0.98));
-    border: 1px solid rgba(0, 243, 255, 0.6);
-    box-shadow: 0 0 36px rgba(0, 243, 255, 0.18), inset 0 0 28px rgba(0, 243, 255, 0.04);
-    clip-path: polygon(0 0, calc(100% - 22px) 0, 100% 22px, 100% 100%, 22px 100%, 0 calc(100% - 22px));
   }
 
-  .call-header,
-  .call-footer {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-  }
-
-  .eyebrow {
-    margin: 0 0 6px;
-    color: rgba(0, 243, 255, 0.62);
-    font-size: 0.68rem;
-    letter-spacing: 0.2em;
-  }
-
-  h1 {
-    margin: 0;
-    color: #e7fdff;
-    font-size: clamp(1.05rem, 3vw, 1.35rem);
-    font-weight: 500;
-  }
-
-  .close-button,
   .retry-button,
-  .hangup-button {
+  .hangup-button,
+  .close-button {
     color: #d7fbff;
     font: inherit;
     cursor: pointer;
   }
 
-  .close-button {
-    width: 36px;
-    height: 36px;
-    border: 1px solid rgba(0, 243, 255, 0.24);
-    border-radius: 50%;
-    background: transparent;
-    font-size: 1.4rem;
-  }
-
   .waveform {
-    height: 100px;
+    flex: none;
+    height: 64px;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -384,7 +369,9 @@
     background: currentColor;
     opacity: 0.55;
     transform: scaleY(calc(0.6 + var(--audio-level) * var(--level-factor)));
-    transition: transform 120ms ease, opacity 160ms ease;
+    transition:
+      transform 120ms ease,
+      opacity 160ms ease;
   }
 
   .waveform.listening span {
@@ -413,10 +400,10 @@
   }
 
   .phase-label {
-    margin: -8px 0 0;
+    margin: 0;
     color: #00f3ff;
     text-align: center;
-    font-size: 0.88rem;
+    font-size: 0.8rem;
   }
 
   .call-hint {
@@ -438,13 +425,18 @@
   }
 
   .conversation {
-    min-height: 90px;
-    max-height: 230px;
+    flex: 1;
+    min-height: 0;
     display: flex;
     flex-direction: column;
     gap: 10px;
     padding: 4px 2px;
     overflow-y: auto;
+    overflow-x: hidden;
+    user-select: text;
+    -webkit-user-select: text;
+    touch-action: pan-y;
+    overscroll-behavior-y: contain;
   }
 
   .message {
@@ -477,13 +469,21 @@
   }
 
   .call-footer {
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
     justify-content: center;
     flex-wrap: wrap;
-    padding-top: 4px;
+    gap: 8px;
+    padding-top: 2px;
   }
 
   .retry-button,
-  .hangup-button {
+  .hangup-button,
+  .close-button {
+    width: min(100%, 240px);
+    flex: none;
     min-height: 42px;
     padding: 0 20px;
     border-radius: 22px;
@@ -501,17 +501,9 @@
     background: rgba(210, 55, 45, 0.75);
   }
 
-  @media (max-width: 480px) {
-    .call-window {
-      padding: 18px 16px;
-    }
-
-    .waveform {
-      gap: 3px;
-    }
-
-    .waveform span {
-      width: 2px;
-    }
+  .close-button {
+    color: rgba(215, 251, 255, 0.75);
+    border: 1px solid rgba(215, 251, 255, 0.25);
+    background: rgba(215, 251, 255, 0.05);
   }
 </style>

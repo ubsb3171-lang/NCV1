@@ -31,12 +31,7 @@ vi.mock('@tauri-apps/api/core', () => ({
 }));
 
 import { GoogleGenAI } from '@google/genai';
-import {
-  GEMINI_MODEL,
-  generateContent,
-  generateContentStream,
-  testApiKey,
-} from '../geminiService';
+import { GEMINI_MODEL, generateContent, generateContentStream, testApiKey } from '../geminiService';
 
 describe('geminiService', () => {
   const originalFetch = globalThis.fetch;
@@ -168,9 +163,7 @@ describe('geminiService', () => {
   it('uses the Gemini SDK for content and validates the key through Tauri IPC', async () => {
     (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
     generateContentMock.mockResolvedValueOnce({ text: 'Done' });
-    invokeMock
-      .mockResolvedValueOnce({ valid: true })
-      .mockResolvedValueOnce('my-key');
+    invokeMock.mockResolvedValueOnce({ valid: true }).mockResolvedValueOnce('my-key');
 
     const check = await testApiKey('  my-key  ');
     const reply = await generateContent('Ping');
@@ -184,5 +177,57 @@ describe('geminiService', () => {
       contents: 'Ping',
       config: undefined,
     });
+  });
+
+  it('does not retry a stream after delivering partial text', async () => {
+    generateContentStreamMock.mockResolvedValueOnce(
+      (async function* () {
+        yield { text: 'Partial' };
+        throw Object.assign(new Error('RESOURCE_EXHAUSTED: quota exceeded'), { status: 429 });
+      })(),
+    );
+
+    const chunks: string[] = [];
+    await expect(generateContentStream('Hello', (chunk) => chunks.push(chunk))).rejects.toThrow(
+      'quota exceeded',
+    );
+    expect(generateContentStreamMock).toHaveBeenCalledTimes(1);
+    expect(chunks).toEqual(['Partial']);
+  });
+
+  it('moves to the next model on quota or model-unavailable errors and remembers the working model', async () => {
+    generateContentMock
+      .mockRejectedValueOnce(
+        Object.assign(new Error('RESOURCE_EXHAUSTED: quota exceeded'), { status: 429 }),
+      )
+      .mockRejectedValueOnce(Object.assign(new Error('Model not found'), { status: 404 }))
+      .mockResolvedValueOnce({ text: 'Fallback answer' });
+
+    await expect(generateContent('Ping')).resolves.toBe('Fallback answer');
+    expect(generateContentMock.mock.calls.map(([request]) => request.model)).toEqual([
+      GEMINI_MODEL,
+      'gemini-3.1-flash-lite',
+      'gemini-2.5-flash-lite',
+    ]);
+
+    generateContentStreamMock
+      .mockRejectedValueOnce(
+        Object.assign(new Error('RESOURCE_EXHAUSTED: quota exceeded'), { status: 429 }),
+      )
+      .mockResolvedValueOnce(
+        (async function* () {
+          yield { text: 'Stream fallback' };
+        })(),
+      );
+
+    const chunks: string[] = [];
+    await expect(generateContentStream('Hello', (chunk) => chunks.push(chunk))).resolves.toBe(
+      'Stream fallback',
+    );
+    expect(generateContentStreamMock.mock.calls.map(([request]) => request.model)).toEqual([
+      'gemini-2.5-flash-lite',
+      'gemini-2.5-flash',
+    ]);
+    expect(chunks).toEqual(['Stream fallback']);
   });
 });
