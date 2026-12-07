@@ -12,7 +12,7 @@ function getTranslate(el: HTMLElement): { x: number; y: number } | null {
   return { x: parseFloat(match[1]), y: parseFloat(match[2]) };
 }
 
-function pointerdown(el: HTMLElement, x: number, y: number, pointerId = 1) {
+function pointerdown(el: HTMLElement, x: number, y: number, pointerId = 1, pointerType = 'mouse') {
   el.dispatchEvent(
     new PointerEvent('pointerdown', {
       bubbles: true,
@@ -20,6 +20,7 @@ function pointerdown(el: HTMLElement, x: number, y: number, pointerId = 1) {
       clientX: x,
       clientY: y,
       pointerId,
+      pointerType,
     }),
   );
 }
@@ -259,6 +260,30 @@ describe('draggable – titlebar clamp', () => {
 
     action.destroy();
     btn.remove();
+    el.remove();
+  });
+
+  it('allows gesture dragging from an otherwise interactive area', () => {
+    const el = document.createElement('div');
+    el.style.transform = 'translate3d(0px, 100px, 0)';
+    document.body.appendChild(el);
+    const content = document.createElement('div');
+    content.dataset.noDrag = '';
+    const button = document.createElement('button');
+    content.appendChild(button);
+    el.appendChild(content);
+
+    const action = draggable(el, {
+      bounds: { minX: -500, maxX: 500, minY: 0, maxY: 500 },
+    });
+
+    pointerdown(button, 50, 100, 1, 'gesture');
+    pointermove(70, 100);
+
+    expect(getTranslate(el)?.x).toBe(20);
+
+    pointerup(70, 100);
+    action.destroy();
     el.remove();
   });
 

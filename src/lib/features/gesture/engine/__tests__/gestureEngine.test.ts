@@ -7,6 +7,7 @@ function createHand(
   indexDistance: number,
   middleDistance: number,
   handScale = 1,
+  ringDistance = GESTURE_CONFIG.pinch.releaseThreshold + 0.1,
 ): NormalizedLandmark[] {
   const landmarks: NormalizedLandmark[] = Array.from(
     { length: GESTURE_CONFIG.hand.landmarkCount },
@@ -22,6 +23,7 @@ function createHand(
   landmarks[4] = { x: 0.2, y: 0.1, z: 0, visibility: 1 };
   landmarks[8] = { x: 0.2 + indexDistance * handScale, y: 0.1, z: 0, visibility: 1 };
   landmarks[12] = { x: 0.2 + middleDistance * handScale, y: 0.1, z: 0, visibility: 1 };
+  landmarks[16] = { x: 0.2 + ringDistance * handScale, y: 0.1, z: 0, visibility: 1 };
   return landmarks;
 }
 
@@ -80,5 +82,19 @@ describe('detectPrimaryHandGestures characterization', () => {
 
     expect(result.isPinching).toBe(true);
     expect(result.pinchingFinger).toBe('middle');
+  });
+
+  it('classifies a ring pinch only when index and middle fingers are released', () => {
+    const result = detectPrimaryHandGestures([
+      createHand(
+        GESTURE_CONFIG.pinch.releaseThreshold + 0.1,
+        GESTURE_CONFIG.pinch.releaseThreshold + 0.1,
+        1,
+        GESTURE_CONFIG.pinch.startThreshold * 0.9,
+      ),
+    ]);
+
+    expect(result.isPinching).toBe(true);
+    expect(result.pinchingFinger).toBe('ring');
   });
 });

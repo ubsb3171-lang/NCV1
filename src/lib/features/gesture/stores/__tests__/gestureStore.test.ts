@@ -95,6 +95,14 @@ describe('gesture store mouse activity tracking', () => {
     return landmarks;
   }
 
+  function createRingPinchLandmarks(palmX = 0.4) {
+    const landmarks = createHandLandmarks(palmX);
+    const wristX = landmarks[0].x;
+    landmarks[4] = { x: wristX, y: 0.35, z: 0 };
+    landmarks[16] = { x: wristX, y: 0.35, z: 0 };
+    return landmarks;
+  }
+
   function sendLandmarks(
     worker: MockWorker,
     landmarks: Array<Array<{ x: number; y: number; z: number }>>,
@@ -466,6 +474,7 @@ describe('gesture store mouse activity tracking', () => {
     card.addEventListener('nova-gesture-resize', (event) => {
       phases.push((event as CustomEvent<{ phase: string; scale?: number }>).detail);
     });
+
     const pointerDown = vi.fn();
     card.addEventListener('pointerdown', pointerDown);
 
@@ -506,6 +515,58 @@ describe('gesture store mouse activity tracking', () => {
         Reflect.deleteProperty(document, 'elementFromPoint');
       }
       card.remove();
+    }
+  });
+
+  it('starts resize from a ring pinch on a resizable handle and ends on release', () => {
+    const windowElement = document.createElement('div');
+    windowElement.dataset.gestureResizable = '';
+    const handle = document.createElement('button');
+    handle.dataset.resizeHandle = 'e';
+    windowElement.append(handle);
+    document.body.append(windowElement);
+
+    const pointerDown = vi.fn();
+    const pointerMove = vi.fn();
+    const pointerUp = vi.fn();
+    handle.addEventListener('pointerdown', pointerDown);
+    handle.addEventListener('pointermove', pointerMove);
+    handle.addEventListener('pointerup', pointerUp);
+
+    const originalDescriptor = Object.getOwnPropertyDescriptor(document, 'elementFromPoint');
+    Object.defineProperty(document, 'elementFromPoint', {
+      configurable: true,
+      value: (x: number, y: number) => (Number.isFinite(x) && Number.isFinite(y) ? handle : null),
+    });
+
+    try {
+      const worker = startMockGesture();
+      const now = vi.spyOn(performance, 'now');
+
+      now.mockReturnValue(1000);
+      sendLandmarks(worker, [createRingPinchLandmarks()]);
+      now.mockReturnValue(1350);
+      sendLandmarks(worker, [createRingPinchLandmarks()]);
+
+      expect(pointerDown).toHaveBeenCalledOnce();
+      expect((pointerDown.mock.calls[0][0] as PointerEvent).pointerType).toBe('gesture-resize');
+
+      now.mockReturnValue(1400);
+      sendLandmarks(worker, [createRingPinchLandmarks(0.45)]);
+      expect(pointerMove).toHaveBeenCalled();
+
+      now.mockReturnValue(1410);
+      sendLandmarks(worker, [createHandLandmarks(0.4)]);
+      now.mockReturnValue(1460);
+      sendLandmarks(worker, [createHandLandmarks(0.4)]);
+      expect(pointerUp).toHaveBeenCalledOnce();
+    } finally {
+      if (originalDescriptor) {
+        Object.defineProperty(document, 'elementFromPoint', originalDescriptor);
+      } else {
+        Reflect.deleteProperty(document, 'elementFromPoint');
+      }
+      windowElement.remove();
     }
   });
 

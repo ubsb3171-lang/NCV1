@@ -105,6 +105,7 @@
   }
 
   function handleResizeStart(direction: ResizeDirection, event: PointerEvent) {
+    if (event.pointerType === 'gesture') return;
     if (event.button !== 0 || isDocked) return;
     event.preventDefault();
     event.stopPropagation();
@@ -511,9 +512,9 @@
 
   .resize-n,
   .resize-s {
-    left: 18px;
-    right: 18px;
-    height: 8px;
+    left: 48px;
+    right: 48px;
+    height: 32px;
   }
 
   .resize-n {
@@ -526,9 +527,9 @@
 
   .resize-e,
   .resize-w {
-    top: 18px;
-    bottom: 18px;
-    width: 8px;
+    top: 48px;
+    bottom: 48px;
+    width: 32px;
   }
 
   .resize-e {
@@ -543,8 +544,8 @@
   .resize-nw,
   .resize-se,
   .resize-sw {
-    width: 18px;
-    height: 18px;
+    width: 48px;
+    height: 48px;
   }
 
   .resize-ne {

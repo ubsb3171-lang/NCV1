@@ -89,7 +89,7 @@ export function draggable(
     if (activePointerId !== null) return;
 
     const tgt = e.target as HTMLElement;
-    if (isInteractive(tgt)) return;
+    if (e.pointerType !== 'gesture' && isInteractive(tgt)) return;
 
     if (options?.handle) {
       // ── Handle mode ──────────────────────────────────────────────────────────

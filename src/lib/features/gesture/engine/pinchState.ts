@@ -8,7 +8,7 @@ export interface PinchStateConfig {
 }
 
 export class PinchState {
-  private pinchingFinger: 'index' | 'middle' | null = null;
+  private pinchingFinger: 'index' | 'middle' | 'ring' | null = null;
   private releaseStartedAt: number | null = null;
   private readonly config: PinchStateConfig;
 
@@ -27,9 +27,15 @@ export class PinchState {
     indexDistance: number,
     middleDistance: number,
     timestamp: number,
-  ): 'index' | 'middle' | null {
+    ringDistance = 1,
+  ): 'index' | 'middle' | 'ring' | null {
     if (this.pinchingFinger) {
-      const activeDistance = this.pinchingFinger === 'index' ? indexDistance : middleDistance;
+      const activeDistance =
+        this.pinchingFinger === 'index'
+          ? indexDistance
+          : this.pinchingFinger === 'middle'
+            ? middleDistance
+            : ringDistance;
 
       if (activeDistance <= this.config.releaseLatchThreshold) {
         this.releaseStartedAt = null;
@@ -47,10 +53,21 @@ export class PinchState {
 
     if (
       middleDistance < this.config.startThreshold &&
-      indexDistance > this.config.releaseThreshold
+      indexDistance > this.config.releaseThreshold &&
+      ringDistance > this.config.releaseThreshold
     ) {
       this.pinchingFinger = 'middle';
-    } else if (indexDistance < this.config.startThreshold) {
+    } else if (
+      ringDistance < this.config.startThreshold &&
+      indexDistance > this.config.releaseThreshold &&
+      middleDistance > this.config.releaseThreshold
+    ) {
+      this.pinchingFinger = 'ring';
+    } else if (
+      indexDistance < this.config.startThreshold &&
+      middleDistance > this.config.releaseThreshold &&
+      ringDistance > this.config.releaseThreshold
+    ) {
       this.pinchingFinger = 'index';
     }
 

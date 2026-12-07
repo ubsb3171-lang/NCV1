@@ -35,10 +35,12 @@ const pinchConfig = {
    * 4  = THUMB_TIP
    * 8  = INDEX_FINGER_TIP
    * 12 = MIDDLE_FINGER_TIP
+   * 16 = RING_FINGER_TIP
    */
   pinchLandmarks: {
     index: { thumb: 4, finger: 8 }, // thumb → index tip
     middle: { thumb: 4, finger: 12 }, // thumb → middle tip
+    ring: { thumb: 4, finger: 16 }, // thumb → ring tip
   } as const,
 } as const;
 

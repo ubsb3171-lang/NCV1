@@ -253,6 +253,7 @@ let videoElement: HTMLVideoElement | null = null;
 let isProcessing = false;
 const dragTargets = new Map<number, Element>();
 const dragPositions = new Map<number, { x: number; y: number }>();
+const dragPointerTypes = new Map<number, 'gesture' | 'gesture-resize'>();
 let pointerSide: HandSide | null = null;
 let secondaryHandPosition: { x: number; y: number } | null = null;
 let bimanualCandidateTarget: HTMLElement | null = null;
@@ -300,25 +301,29 @@ function dispatchSyntheticEvents(
   y: number,
   pointerId: number,
   targetOverride?: Element | null,
+  gesturePointerType: 'gesture' | 'gesture-resize' = 'gesture',
 ) {
   const isDown = type === 'down';
   const isUp = type === 'up';
+  if (isDown) dragPointerTypes.set(pointerId, gesturePointerType);
+  const pointerType = dragPointerTypes.get(pointerId) ?? gesturePointerType;
   const el = isDown
     ? (targetOverride ?? document.elementFromPoint(x, y))
     : dragTargets.get(pointerId) || document.elementFromPoint(x, y);
   if (isDown && el) dragTargets.set(pointerId, el);
   if (isUp) dragTargets.delete(pointerId);
   if (!el) {
+    if (isDown || isUp) dragPointerTypes.delete(pointerId);
     refreshDraggingState();
     return;
   }
   dragPositions.set(pointerId, { x, y });
 
-  const pointerType = isDown ? 'pointerdown' : isUp ? 'pointerup' : 'pointermove';
+  const pointerEventType = isDown ? 'pointerdown' : isUp ? 'pointerup' : 'pointermove';
   const mouseType = isDown ? 'mousedown' : isUp ? 'mouseup' : 'mousemove';
 
   el.dispatchEvent(
-    new PointerEvent(pointerType, {
+    new PointerEvent(pointerEventType, {
       bubbles: true,
       cancelable: true,
       clientX: x,
@@ -326,7 +331,7 @@ function dispatchSyntheticEvents(
       button: 0,
       buttons: isUp ? 0 : 1,
       pointerId,
-      pointerType: 'mouse',
+      pointerType,
       isPrimary: pointerId === 1,
     }),
   );
@@ -341,7 +346,10 @@ function dispatchSyntheticEvents(
     }),
   );
 
-  if (isUp) dragPositions.delete(pointerId);
+  if (isUp) {
+    dragPositions.delete(pointerId);
+    dragPointerTypes.delete(pointerId);
+  }
   refreshDraggingState();
 }
 
@@ -585,8 +593,15 @@ function draggableHitAtPoint(x: number, y: number): { target: HTMLElement; hit: 
   const hit = document.elementFromPoint(x, y);
   if (!(hit instanceof HTMLElement)) return null;
   const target = hit.closest<HTMLElement>('[data-draggable]');
-  if (!target || hit.closest('[data-no-drag], button, a, input, textarea, select')) return null;
+  if (!target) return null;
   return { target, hit };
+}
+
+function resizeHandleAtPointer(): HTMLElement | null {
+  const hit = document.elementFromPoint(cursorX, cursorY);
+  if (!(hit instanceof HTMLElement)) return null;
+  const handle = hit.closest<HTMLElement>('[data-resize-handle]');
+  return handle?.closest('[data-gesture-resizable]') ? handle : null;
 }
 
 function findBimanualTarget(
@@ -624,6 +639,37 @@ function beginSecondaryDrag(side: HandSide) {
 
 // ─── State Machine Callback ──────────────────────────────
 function onGestureAction(action: GestureActionEvent, side: HandSide) {
+  if (action.type === 'RESIZE_START') {
+    if (isHandDetected && cursorSource === 'gesture' && !isMouseActive && !gestureWebTabOwnsInput) {
+      const handle = resizeHandleAtPointer();
+      if (handle) {
+        dispatchSyntheticEvents(
+          'down',
+          cursorX,
+          cursorY,
+          pointerIdForSide(side),
+          handle,
+          'gesture-resize',
+        );
+      }
+    }
+    return;
+  }
+
+  if (action.type === 'RESIZE_MOVE') {
+    const pointerId = pointerIdForSide(side);
+    const position = side === pointerSide ? { x: cursorX, y: cursorY } : secondaryHandPosition;
+    if (position && dragTargets.has(pointerId)) {
+      dispatchSyntheticEvents('move', position.x, position.y, pointerId);
+    }
+    return;
+  }
+
+  if (action.type === 'RESIZE_END') {
+    endPointerDrag(pointerIdForSide(side));
+    return;
+  }
+
   if (side === pointerSide) {
     onPointerGestureAction(action, side);
     return;
@@ -1261,6 +1307,7 @@ export function stopGesture() {
   handLossGrace.cancel();
   dragTargets.clear();
   dragPositions.clear();
+  dragPointerTypes.clear();
   pointerSide = null;
   secondaryHandPosition = null;
   bimanualCandidateTarget = null;

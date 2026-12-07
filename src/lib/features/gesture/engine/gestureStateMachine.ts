@@ -11,7 +11,15 @@ import { PinchState } from './pinchState';
 // ---------------------------------------------------------------------------
 
 export type InteractionState =
-  'IDLE' | 'HOVER' | 'DWELL_PENDING' | 'PINCH_INDEX' | 'PINCH_MIDDLE' | 'DRAGGING' | 'COOLDOWN';
+  | 'IDLE'
+  | 'HOVER'
+  | 'DWELL_PENDING'
+  | 'PINCH_INDEX'
+  | 'PINCH_MIDDLE'
+  | 'PINCH_RING'
+  | 'DRAGGING'
+  | 'RESIZING'
+  | 'COOLDOWN';
 
 export type GestureActionEvent =
   | {
@@ -35,6 +43,17 @@ export type GestureActionEvent =
     }
   | {
       type: 'DRAG_END';
+    }
+  | {
+      type: 'RESIZE_START';
+    }
+  | {
+      type: 'RESIZE_MOVE';
+      dx: number;
+      dy: number;
+    }
+  | {
+      type: 'RESIZE_END';
     };
 
 type ActionCallback = (event: GestureActionEvent) => void;
@@ -99,10 +118,9 @@ export class GestureStateMachine {
    * timestamp must be monotonic, normally performance.now().
    *
    * landmarksReliable: when false (edge guard active) the machine will not
-   * enter PINCH_INDEX or DRAGGING from a new pinch start. An already-latched
-   * drag (state === 'DRAGGING') is NOT affected — it continues until pinch
+   * enter a new pinch state. Existing drag/resize gestures continue until
    * release or hand loss. When reliability is restored and the pinch is still
-   * held, the normal PINCH_INDEX → DRAGGING path runs from scratch.
+   * held, the normal transition path runs from scratch.
    */
   update(
     detection: GestureDetectionResult,
@@ -125,6 +143,8 @@ export class GestureStateMachine {
         this.onAction({
           type: 'DRAG_END',
         });
+      } else if (this.state === 'RESIZING') {
+        this.onAction({ type: 'RESIZE_END' });
       }
 
       this.reset();
@@ -134,7 +154,12 @@ export class GestureStateMachine {
     const position = detection.handPosition;
     this.addClickCursorSample(cursorPositionPx, now);
     const pinchingFinger = detection.pinchDistances
-      ? this.pinchState.update(detection.pinchDistances.index, detection.pinchDistances.middle, now)
+      ? this.pinchState.update(
+          detection.pinchDistances.index,
+          detection.pinchDistances.middle,
+          now,
+          detection.pinchDistances.ring,
+        )
       : detection.pinchingFinger;
     const currentDetection = detection.pinchDistances
       ? { ...detection, isPinching: pinchingFinger !== null, pinchingFinger }
@@ -229,12 +254,19 @@ export class GestureStateMachine {
 
       case 'PINCH_INDEX':
       case 'PINCH_MIDDLE':
+      case 'PINCH_RING':
         /**
          * Index pinch released before drag threshold:
          * no click.
          *
          * Middle pinch clicks only after its hold and acceptance guards pass.
          */
+        this.transitionTo('HOVER');
+        this.startDwell(position, now);
+        return;
+
+      case 'RESIZING':
+        this.onAction({ type: 'RESIZE_END' });
         this.transitionTo('HOVER');
         this.startDwell(position, now);
         return;
@@ -296,6 +328,38 @@ export class GestureStateMachine {
       this.transitionTo('COOLDOWN');
       this.onAction({ type: 'CLICK' });
 
+      return;
+    }
+
+    if (finger === 'ring') {
+      if (!landmarksReliable && this.state !== 'RESIZING') {
+        this.transitionTo('HOVER');
+        return;
+      }
+
+      if (this.state !== 'PINCH_RING' && this.state !== 'RESIZING') {
+        this.transitionTo('PINCH_RING');
+        this.pinchStartTime = now;
+        this.lastPosition = { ...detection.handPosition };
+        return;
+      }
+
+      if (this.state === 'PINCH_RING') {
+        if (now - this.pinchStartTime >= GESTURE_CONFIG.drag.startDelayMs) {
+          this.transitionTo('RESIZING');
+          this.lastPosition = { ...detection.handPosition };
+          this.onAction({ type: 'RESIZE_START' });
+        }
+        return;
+      }
+
+      if (this.state === 'RESIZING') {
+        const current = detection.handPosition;
+        const dx = current.x - this.lastPosition.x;
+        const dy = current.y - this.lastPosition.y;
+        this.lastPosition = { ...current };
+        this.onAction({ type: 'RESIZE_MOVE', dx, dy });
+      }
       return;
     }
 

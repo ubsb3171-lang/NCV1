@@ -21,8 +21,8 @@ export interface GestureDetectionResult {
   handDetected: boolean;
   isOpenHand: boolean;
   isPinching: boolean;
-  pinchingFinger: 'index' | 'middle' | null;
-  pinchDistances: { index: number; middle: number } | null;
+  pinchingFinger: 'index' | 'middle' | 'ring' | null;
+  pinchDistances: { index: number; middle: number; ring?: number } | null;
   isFist: boolean;
 
   /**
@@ -105,11 +105,7 @@ export function detectPrimaryHandGestures(
     return defaultResult;
   }
 
-  /**
-   * Phase 3 currently operates on one primary hand.
-   *
-   * Worker is also configured with numHands: 1.
-   */
+  /** Classifies one candidate hand; the gesture store evaluates each tracked hand separately. */
   const primary = landmarksArray[0];
 
   if (!primary || primary.length < GESTURE_CONFIG.hand.landmarkCount) {
@@ -168,17 +164,19 @@ export function detectPrimaryHandGestures(
   const indexTip = primary[GESTURE_CONFIG.pinch.pinchLandmarks.index.finger];
 
   const middleTip = primary[GESTURE_CONFIG.pinch.pinchLandmarks.middle.finger];
+  const ringTip = primary[GESTURE_CONFIG.pinch.pinchLandmarks.ring.finger];
 
-  if (!thumbTip || !indexTip || !middleTip) {
+  if (!thumbTip || !indexTip || !middleTip || !ringTip) {
     return defaultResult;
   }
 
   const indexDistance = landmarkDistance(thumbTip, indexTip) / scale;
 
   const middleDistance = landmarkDistance(thumbTip, middleTip) / scale;
+  const ringDistance = landmarkDistance(thumbTip, ringTip) / scale;
 
   let isPinching = false;
-  let pinchingFinger: 'index' | 'middle' | null = null;
+  let pinchingFinger: 'index' | 'middle' | 'ring' | null = null;
 
   /**
    * Middle pinch has priority because it is the click gesture.
@@ -188,11 +186,23 @@ export function detectPrimaryHandGestures(
    */
   if (
     middleDistance < GESTURE_CONFIG.pinch.startThreshold &&
-    indexDistance > GESTURE_CONFIG.pinch.releaseThreshold
+    indexDistance > GESTURE_CONFIG.pinch.releaseThreshold &&
+    ringDistance > GESTURE_CONFIG.pinch.releaseThreshold
   ) {
     isPinching = true;
     pinchingFinger = 'middle';
-  } else if (indexDistance < GESTURE_CONFIG.pinch.startThreshold) {
+  } else if (
+    ringDistance < GESTURE_CONFIG.pinch.startThreshold &&
+    indexDistance > GESTURE_CONFIG.pinch.releaseThreshold &&
+    middleDistance > GESTURE_CONFIG.pinch.releaseThreshold
+  ) {
+    isPinching = true;
+    pinchingFinger = 'ring';
+  } else if (
+    indexDistance < GESTURE_CONFIG.pinch.startThreshold &&
+    middleDistance > GESTURE_CONFIG.pinch.releaseThreshold &&
+    ringDistance > GESTURE_CONFIG.pinch.releaseThreshold
+  ) {
     isPinching = true;
     pinchingFinger = 'index';
   }
@@ -217,7 +227,7 @@ export function detectPrimaryHandGestures(
     isOpenHand,
     isPinching,
     pinchingFinger,
-    pinchDistances: { index: indexDistance, middle: middleDistance },
+    pinchDistances: { index: indexDistance, middle: middleDistance, ring: ringDistance },
     isFist,
     handPosition,
   };

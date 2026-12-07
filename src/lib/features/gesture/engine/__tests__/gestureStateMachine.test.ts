@@ -60,6 +60,40 @@ describe('GestureStateMachine', () => {
     expect(actions.filter(({ type }) => type === 'DRAG_END')).toHaveLength(1);
   });
 
+  it('starts and ends resize for a thumb-ring pinch without starting a drag', () => {
+    const actions: GestureActionEvent[] = [];
+    const machine = new GestureStateMachine((action) => actions.push(action));
+    const ringPinch = (ring: number, x = 0.5) =>
+      detection({
+        pinchDistances: { index: 1, middle: 1, ring },
+        handPosition: { x, y: 0.5 },
+      });
+
+    machine.update(ringPinch(GESTURE_CONFIG.pinch.startThreshold - 0.01), 1000);
+    machine.update(
+      ringPinch(GESTURE_CONFIG.pinch.startThreshold - 0.01, 0.6),
+      1000 + GESTURE_CONFIG.drag.startDelayMs,
+    );
+    machine.update(
+      ringPinch(GESTURE_CONFIG.pinch.startThreshold - 0.01, 0.7),
+      1001 + GESTURE_CONFIG.drag.startDelayMs,
+    );
+
+    const releaseDistance = GESTURE_CONFIG.pinch.releaseLatchThreshold + 0.01;
+    const releaseStart = 1002 + GESTURE_CONFIG.drag.startDelayMs;
+    machine.update(ringPinch(releaseDistance), releaseStart);
+    machine.update(
+      ringPinch(releaseDistance),
+      releaseStart + GESTURE_CONFIG.pinch.releaseDebounceMs,
+    );
+
+    expect(machine.getState()).toBe('DWELL_PENDING');
+    expect(actions.filter(({ type }) => type === 'RESIZE_START')).toHaveLength(1);
+    expect(actions.filter(({ type }) => type === 'RESIZE_MOVE')).toHaveLength(2);
+    expect(actions.filter(({ type }) => type === 'RESIZE_END')).toHaveLength(1);
+    expect(actions.some(({ type }) => type === 'DRAG_START')).toBe(false);
+  });
+
   it('emits exactly one click for a middle pinch held for three seconds at 30 fps', () => {
     const actions: GestureActionEvent[] = [];
     const machine = new GestureStateMachine((action) => actions.push(action));
@@ -113,7 +147,11 @@ describe('GestureStateMachine', () => {
 
     // Third pinch: starts and completes AFTER cooldown → should fire
     machine.update(detection({ handDetected: false }), cooldownEnd + 10);
-    for (let t = cooldownEnd + 20; t <= cooldownEnd + 20 + GESTURE_CONFIG.click.minHoldMs; t += 10) {
+    for (
+      let t = cooldownEnd + 20;
+      t <= cooldownEnd + 20 + GESTURE_CONFIG.click.minHoldMs;
+      t += 10
+    ) {
       updateAt(machine, t, 0.2);
     }
     expect(actions.filter(({ type }) => type === 'CLICK')).toHaveLength(2);
