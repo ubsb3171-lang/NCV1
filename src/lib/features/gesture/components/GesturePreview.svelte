@@ -5,6 +5,7 @@
   import { getTopBoundary } from '$lib/utils/clampToWorkArea';
 
   let videoEl = $state<HTMLVideoElement | null>(null);
+  let canvasEl = $state<HTMLCanvasElement | null>(null);
   let bgVideoEl = $state<HTMLVideoElement | null>(null);
   let fsVideoEl = $state<HTMLVideoElement | null>(null);
 
@@ -54,7 +55,74 @@
     isDragging = false;
   }
 
+  // Draw hand landmarks on the small HUD canvas only
+  function drawLandmarks(ctx: CanvasRenderingContext2D, width: number, height: number) {
+    ctx.clearRect(0, 0, width, height);
+    const landmarks = gestureStore.lastLandmarks;
+    if (!landmarks) return;
+
+    let color = '#00f3ff';
+    if (gestureStore.isDragging) color = '#39ff14';
+    else if (gestureStore.interactionState === 'DRAGGING') color = '#ff8c00';
+
+    const connections = [
+      [0, 1],
+      [1, 2],
+      [2, 3],
+      [3, 4],
+      [0, 5],
+      [5, 6],
+      [6, 7],
+      [7, 8],
+      [0, 9],
+      [9, 10],
+      [10, 11],
+      [11, 12],
+      [0, 13],
+      [13, 14],
+      [14, 15],
+      [15, 16],
+      [0, 17],
+      [17, 18],
+      [18, 19],
+      [19, 20],
+      [5, 9],
+      [9, 13],
+      [13, 17],
+    ];
+
+    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = color;
+    ctx.fillStyle = color;
+    ctx.shadowBlur = 4;
+    ctx.shadowColor = color;
+
+    for (const [startIdx, endIdx] of connections) {
+      const start = landmarks[0]?.[startIdx];
+      const end = landmarks[0]?.[endIdx];
+      if (start && end) {
+        ctx.beginPath();
+        ctx.moveTo((1 - start.x) * width, start.y * height);
+        ctx.lineTo((1 - end.x) * width, end.y * height);
+        ctx.stroke();
+      }
+    }
+    ctx.shadowBlur = 0;
+    if (landmarks[0]) {
+      for (let i = 0; i < landmarks[0].length; i++) {
+        const pt = landmarks[0][i];
+        const isTipOrWrist = [0, 4, 8, 12, 16, 20].includes(i);
+        const radius = isTipOrWrist ? 4.5 : 3;
+        ctx.beginPath();
+        ctx.arc((1 - pt.x) * width, pt.y * height, radius, 0, 2 * Math.PI);
+        ctx.fillStyle = [4, 8, 12, 16, 20].includes(i) ? color : '#ffffff';
+        ctx.fill();
+      }
+    }
+  }
+
   onMount(() => {
+    let active = true;
     position.x = window.innerWidth - 300;
     position.y = Math.max(getTopBoundary(), 30);
     window.addEventListener('mousemove', handleDragMove);
@@ -70,7 +138,17 @@
     }
     window.addEventListener('resize', handleResize);
 
+    function draw() {
+      if (!active) return;
+      requestAnimationFrame(draw);
+      // Only draw skeleton on the small HUD canvas (not in fullscreen)
+      const ctx = canvasEl?.getContext('2d');
+      if (ctx && canvasEl) drawLandmarks(ctx, canvasEl.width, canvasEl.height);
+    }
+    requestAnimationFrame(draw);
+
     return () => {
+      active = false;
       window.removeEventListener('mousemove', handleDragMove);
       window.removeEventListener('mouseup', handleDragEnd);
       window.removeEventListener('touchmove', handleDragMove);
@@ -229,6 +307,7 @@
         <div class="hud-body">
           <div class="media-container">
             <video bind:this={videoEl} autoplay playsinline muted class="webcam-feed"></video>
+            <canvas bind:this={canvasEl} width="280" height="190" class="skeleton-canvas"></canvas>
             <div class="tech-overlay-grid"></div>
           </div>
           <div class="hud-telemetry">
@@ -477,6 +556,15 @@
     transform: scaleX(-1);
     opacity: 0.6;
     transition: opacity 0.3s ease;
+  }
+  .skeleton-canvas {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    z-index: 2;
   }
   .tech-overlay-grid {
     position: absolute;

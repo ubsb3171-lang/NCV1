@@ -31,8 +31,6 @@ core/target/
 *.bin
 *.onnx
 models/
-# MediaPipe hand model is required by the gesture feature (7.8 MB) - keep it tracked
-!static/models/
 
 # Temporary files
 *.log

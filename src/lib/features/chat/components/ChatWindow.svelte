@@ -1,7 +1,6 @@
 <!-- src/lib/components/chat/ChatWindow.svelte -->
 <script lang="ts">
   import type { Snippet } from 'svelte';
-  import { onMount } from 'svelte';
   import ChatWindowHeader from './ChatWindowHeader.svelte';
   import { draggable } from '$lib/actions/draggable';
   import { CHAT_WINDOW_SIZE } from '$lib/config/constants';
@@ -23,22 +22,6 @@
 
   const DEFAULT_Y = 200;
   const DOCK_TOP_CLEARANCE = 96;
-  const MIN_WINDOW_WIDTH = CHAT_WINDOW_SIZE.width;
-  const MIN_WINDOW_HEIGHT = CHAT_WINDOW_SIZE.height;
-  const MAX_WINDOW_WIDTH = 800;
-  const MAX_WINDOW_HEIGHT = 900;
-
-  type ResizeDirection = 'n' | 'e' | 's' | 'w' | 'ne' | 'nw' | 'se' | 'sw';
-  const RESIZE_HANDLES: { direction: ResizeDirection; label: string }[] = [
-    { direction: 'n', label: 'Resize top edge' },
-    { direction: 'e', label: 'Resize right edge' },
-    { direction: 's', label: 'Resize bottom edge' },
-    { direction: 'w', label: 'Resize left edge' },
-    { direction: 'ne', label: 'Resize top-right corner' },
-    { direction: 'nw', label: 'Resize top-left corner' },
-    { direction: 'se', label: 'Resize bottom-right corner' },
-    { direction: 'sw', label: 'Resize bottom-left corner' },
-  ];
 
   function getInitialY(): number {
     if (typeof window === 'undefined') return DEFAULT_Y;
@@ -50,23 +33,9 @@
 
   let x = $state(100);
   let y = $state(getInitialY());
-  let size = $state<{ width: number; height: number }>({
-    width: CHAT_WINDOW_SIZE.width,
-    height: CHAT_WINDOW_SIZE.height,
-  });
   let windowEl = $state<HTMLDivElement | null>(null);
   let dragBounds = $state({ minX: 0, maxX: 1000, minY: 0, maxY: 1000 });
   let isFlipped = $state(false);
-  let isResizing = $state(false);
-  let activeResize: {
-    direction: ResizeDirection;
-    pointerX: number;
-    pointerY: number;
-    left: number;
-    top: number;
-    width: number;
-    height: number;
-  } | null = null;
   // Per-window z-index — bumped on every focus so last-touched is always on top
   let myZ = $state(990);
   // Plain (non-reactive) flag so the transform $effect cannot observe it and
@@ -74,7 +43,7 @@
   // We write to it synchronously inside event callbacks, then read it in the effect.
   // Because it is NOT $state, Svelte never tracks it → effect won't re-trigger when
   // it changes, but it WILL see the latest value when the effect runs for other reasons.
-  let _isTransformLockedRef = { value: false };
+  let _isDraggingRef = { value: false };
 
   function bringToFront() {
     myZ = uiState.bumpZ();
@@ -92,121 +61,25 @@
   // in the template, and the draggable action uses a movement threshold (5px)
   // so small clicks don't start an accidental drag.
 
-  function updateBounds() {
-    if (typeof window === 'undefined') return;
-    const minY = getTopBoundary();
-    dragBounds = {
-      minX: 0,
-      maxX: Math.max(0, window.innerWidth - size.width),
-      minY,
-      maxY: Math.max(minY, window.innerHeight - size.height),
-    };
-  }
-
-  function handleResizeStart(direction: ResizeDirection, event: PointerEvent) {
-    if (event.button !== 0 || isDocked) return;
-    event.preventDefault();
-    event.stopPropagation();
-    bringToFront();
-    activeResize = {
-      direction,
-      pointerX: event.clientX,
-      pointerY: event.clientY,
-      left: x,
-      top: y,
-      width: size.width,
-      height: size.height,
-    };
-    isResizing = true;
-    _isTransformLockedRef.value = true;
-  }
-
-  function handleResizeMove(event: PointerEvent) {
-    if (!activeResize) return;
-    event.preventDefault();
-    const resize = activeResize;
-    const dx = event.clientX - resize.pointerX;
-    const dy = event.clientY - resize.pointerY;
-    const minY = getTopBoundary();
-    let left = resize.left;
-    let top = resize.top;
-    let width = resize.width;
-    let height = resize.height;
-
-    if (resize.direction.includes('e')) {
-      width = Math.min(
-        Math.max(MIN_WINDOW_WIDTH, resize.width + dx),
-        Math.max(MIN_WINDOW_WIDTH, Math.min(MAX_WINDOW_WIDTH, window.innerWidth - resize.left)),
-      );
+  $effect(() => {
+    function updateBounds() {
+      if (typeof window !== 'undefined') {
+        dragBounds = {
+          minX: 0,
+          maxX: window.innerWidth - CHAT_WINDOW_SIZE.width,
+          minY: getTopBoundary(),
+          maxY: window.innerHeight - CHAT_WINDOW_SIZE.height,
+        };
+      }
     }
-    if (resize.direction.includes('w')) {
-      width = Math.min(
-        Math.max(MIN_WINDOW_WIDTH, resize.width - dx),
-        Math.max(MIN_WINDOW_WIDTH, Math.min(MAX_WINDOW_WIDTH, resize.left + resize.width)),
-      );
-      left = resize.left + resize.width - width;
-    }
-    if (resize.direction.includes('s')) {
-      height = Math.min(
-        Math.max(MIN_WINDOW_HEIGHT, resize.height + dy),
-        Math.max(MIN_WINDOW_HEIGHT, Math.min(MAX_WINDOW_HEIGHT, window.innerHeight - resize.top)),
-      );
-    }
-    if (resize.direction.includes('n')) {
-      const bottom = resize.top + resize.height;
-      height = Math.min(
-        Math.max(MIN_WINDOW_HEIGHT, resize.height - dy),
-        Math.max(MIN_WINDOW_HEIGHT, Math.min(MAX_WINDOW_HEIGHT, bottom - minY)),
-      );
-      top = bottom - height;
-    }
-
-    x = left;
-    y = top;
-    size = { width, height };
-    if (windowEl) {
-      windowEl.style.transform = `translate3d(${left}px, ${top}px, 0)`;
-    }
-  }
-
-  function handleResizeEnd() {
-    if (!activeResize) return;
-    activeResize = null;
-    isResizing = false;
-    _isTransformLockedRef.value = false;
     updateBounds();
-  }
-
-  onMount(() => {
-    function handleWindowResize() {
-      size = {
-        width: Math.min(
-          size.width,
-          MAX_WINDOW_WIDTH,
-          Math.max(MIN_WINDOW_WIDTH, window.innerWidth),
-        ),
-        height: Math.min(
-          size.height,
-          MAX_WINDOW_HEIGHT,
-          Math.max(MIN_WINDOW_HEIGHT, window.innerHeight),
-        ),
-      };
+    function handleResize() {
       updateBounds();
       x = Math.max(0, Math.min(x, dragBounds.maxX));
       y = Math.max(dragBounds.minY, Math.min(y, dragBounds.maxY));
     }
-
-    handleWindowResize();
-    window.addEventListener('resize', handleWindowResize);
-    window.addEventListener('pointermove', handleResizeMove);
-    window.addEventListener('pointerup', handleResizeEnd);
-    window.addEventListener('pointercancel', handleResizeEnd);
-    return () => {
-      window.removeEventListener('resize', handleWindowResize);
-      window.removeEventListener('pointermove', handleResizeMove);
-      window.removeEventListener('pointerup', handleResizeEnd);
-      window.removeEventListener('pointercancel', handleResizeEnd);
-    };
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
   });
 
   $effect(() => {
@@ -216,25 +89,25 @@
       x = 20;
       y = Math.max(getTopBoundary(), 70 + dockIndex * 60);
     }
-    // Skip DOM transform writes while dragging or resizing — the pointer handler owns it.
-    // _isTransformLockedRef is NOT $state, so reading it here doesn't add it as a reactive dep;
+    // Skip DOM transform write while dragging — the draggable action owns the transform.
+    // _isDraggingRef is NOT $state, so reading it here doesn't add it as a reactive dep;
     // the effect will never re-run because of a drag start/end, but always reads the
     // latest value via the plain object reference.
-    if (_isTransformLockedRef.value) return;
+    if (_isDraggingRef.value) return;
     const scale = isDocked ? 0.5 : 1;
     windowEl.dataset.scale = scale.toString();
     windowEl.style.transform = `translate3d(${x}px, ${y}px, 0) scale(${scale})`;
   });
 
   function onDragStart() {
-    _isTransformLockedRef.value = true; // non-reactive — effect won't re-run, but reads fresh value
+    _isDraggingRef.value = true; // non-reactive — effect won't re-run, but reads fresh value
     if (isDocked) {
       dockState.undockWindow(title);
     }
   }
 
   function onDragEnd(finalX: number, finalY: number, e?: PointerEvent) {
-    _isTransformLockedRef.value = false; // Allow $effect to resume managing transform
+    _isDraggingRef.value = false; // Allow $effect to resume managing transform
     x = finalX;
     y = finalY;
 
@@ -271,12 +144,11 @@
     bind:this={windowEl}
     onpointerdown={handlePointerDown}
     class="chat-window-wrapper {isDocked ? 'docked' : ''}"
-    class:resizing={isResizing}
     data-draggable=""
     style:left="0px"
     style:top="0px"
-    style:width="{size.width}px"
-    style:height="{size.height}px"
+    style:width="{CHAT_WINDOW_SIZE.width}px"
+    style:height="{CHAT_WINDOW_SIZE.height}px"
     style:z-index={isDocked ? 900 + dockIndex : myZ}
     use:draggable={{
       bounds: dragBounds,
@@ -313,17 +185,6 @@
         </div>
       </div>
     </div>
-    {#each RESIZE_HANDLES as handle (handle.direction)}
-      <button
-        type="button"
-        class="resize-handle resize-{handle.direction}"
-        data-resize-handle={handle.direction}
-        aria-label={handle.label}
-        tabindex="-1"
-        onclick={(event) => event.preventDefault()}
-        onpointerdown={(event) => handleResizeStart(handle.direction, event)}
-      ></button>
-    {/each}
   </div>
 {/if}
 
@@ -341,10 +202,6 @@
 
   .chat-window-wrapper.docked {
     transition: transform 0.3s cubic-bezier(0.16, 1, 0.3, 1);
-  }
-
-  .chat-window-wrapper.resizing {
-    transition: none !important;
   }
 
   .chat-window-wrapper:global(.dragging) {
@@ -457,78 +314,5 @@
     bottom: 12px;
     left: -6px;
     transform: rotate(45deg);
-  }
-
-  .resize-handle {
-    position: absolute;
-    z-index: 20;
-    display: block;
-    margin: 0;
-    padding: 0;
-    border: 0;
-    background: transparent;
-    touch-action: none;
-  }
-
-  .resize-n,
-  .resize-s {
-    left: 18px;
-    right: 18px;
-    height: 8px;
-  }
-
-  .resize-n {
-    top: 0;
-  }
-
-  .resize-s {
-    bottom: 0;
-  }
-
-  .resize-e,
-  .resize-w {
-    top: 18px;
-    bottom: 18px;
-    width: 8px;
-  }
-
-  .resize-e {
-    right: 0;
-  }
-
-  .resize-w {
-    left: 0;
-  }
-
-  .resize-ne,
-  .resize-nw,
-  .resize-se,
-  .resize-sw {
-    width: 18px;
-    height: 18px;
-  }
-
-  .resize-ne {
-    top: 0;
-    right: 0;
-  }
-
-  .resize-nw {
-    top: 0;
-    left: 0;
-  }
-
-  .resize-se {
-    right: 0;
-    bottom: 0;
-  }
-
-  .resize-sw {
-    bottom: 0;
-    left: 0;
-  }
-
-  .chat-window-wrapper.docked .resize-handle {
-    display: none;
   }
 </style>

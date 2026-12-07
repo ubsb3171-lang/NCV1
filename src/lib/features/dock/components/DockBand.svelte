@@ -7,7 +7,7 @@
   import StarDragHandle from './StarDragHandle.svelte';
   import { uiState } from '$lib/stores/uiStore.svelte';
   import { gestureStore } from '$lib/features/gesture/stores/gestureStore.svelte';
-  import { DOCK_BAND_HEIGHT } from '$lib/config/constants';
+  import { DOCK_BAND_HEIGHT, SUBMENU_DEFAULT_RADIUS } from '$lib/config/constants';
 
   let { menuItems, onSubMenuItemActivate, submenuDelay, dockElement } = $props<{
     menuItems: MenuItem[];
@@ -25,30 +25,6 @@
       gestureStore.stopGesture();
     } else {
       gestureStore.startGesture();
-    }
-  }
-
-  function isSubmenuHoverTarget(target: EventTarget | null): boolean {
-    return target instanceof Element && Boolean(target.closest('.inner-star, .circle-btn'));
-  }
-
-  function handleSubmenuMouseOver(event: MouseEvent) {
-    if (isSubmenuHoverTarget(event.target)) submenuDelay.handleMouseEnter();
-  }
-
-  function handleSubmenuMouseOut(event: MouseEvent) {
-    if (isSubmenuHoverTarget(event.target) && !isSubmenuHoverTarget(event.relatedTarget)) {
-      submenuDelay.handleMouseLeave();
-    }
-  }
-
-  function handleSubmenuFocusIn(event: FocusEvent) {
-    if (isSubmenuHoverTarget(event.target)) submenuDelay.handleMouseEnter();
-  }
-
-  function handleSubmenuFocusOut(event: FocusEvent) {
-    if (isSubmenuHoverTarget(event.target) && !isSubmenuHoverTarget(event.relatedTarget)) {
-      submenuDelay.handleMouseLeave();
     }
   }
 </script>
@@ -79,12 +55,23 @@
     class="submenu-hover-region"
     class:visible={uiState.isSubMenuVisible}
     role="presentation"
-    onmouseover={handleSubmenuMouseOver}
-    onmouseout={handleSubmenuMouseOut}
-    onfocus={handleSubmenuFocusIn}
-    onblur={handleSubmenuFocusOut}
-    onfocusin={handleSubmenuFocusIn}
-    onfocusout={handleSubmenuFocusOut}
+    style="--submenu-hover-radius: {SUBMENU_DEFAULT_RADIUS}px;"
+    onmouseenter={(event) => {
+      if (
+        document.documentElement.dataset.pointerSource !== 'gesture' ||
+        (!event.isTrusted && (event.currentTarget as HTMLElement).dataset.gestureHover === 'true')
+      ) {
+        submenuDelay.handleMouseEnter();
+      }
+    }}
+    onmouseleave={(event) => {
+      if (
+        document.documentElement.dataset.pointerSource !== 'gesture' ||
+        (!event.isTrusted && (event.currentTarget as HTMLElement).dataset.gestureHover === 'true')
+      ) {
+        submenuDelay.handleMouseLeave();
+      }
+    }}
   >
     <SubMenu
       {menuItems}
@@ -108,6 +95,21 @@
     position: absolute;
     inset: 0;
     pointer-events: none;
+  }
+
+  .submenu-hover-region::before {
+    content: '';
+    position: absolute;
+    top: calc(-1 * (var(--submenu-hover-radius) + 50px));
+    bottom: 6px;
+    left: 50%;
+    width: calc(2 * var(--submenu-hover-radius) + 225px);
+    transform: translateX(-50%);
+    pointer-events: none;
+  }
+
+  .submenu-hover-region.visible::before {
+    pointer-events: auto;
   }
 
   .dock-band {
