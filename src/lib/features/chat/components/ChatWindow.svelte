@@ -60,6 +60,7 @@
   let isResizing = $state(false);
   let activeResize: {
     direction: ResizeDirection;
+    pointerId: number;
     pointerX: number;
     pointerY: number;
     left: number;
@@ -109,6 +110,7 @@
     bringToFront();
     activeResize = {
       direction,
+      pointerId: event.pointerId,
       pointerX: event.clientX,
       pointerY: event.clientY,
       left: x,
@@ -121,7 +123,7 @@
   }
 
   function handleResizeMove(event: PointerEvent) {
-    if (!activeResize) return;
+    if (!activeResize || event.pointerId !== activeResize.pointerId) return;
     event.preventDefault();
     const resize = activeResize;
     const dx = event.clientX - resize.pointerX;
@@ -168,8 +170,8 @@
     }
   }
 
-  function handleResizeEnd() {
-    if (!activeResize) return;
+  function handleResizeEnd(event: PointerEvent) {
+    if (!activeResize || event.pointerId !== activeResize.pointerId) return;
     activeResize = null;
     isResizing = false;
     _isTransformLockedRef.value = false;
@@ -376,6 +378,10 @@
     perspective: 1000px;
   }
 
+  :global(.chat-window-wrapper[data-fist-grabbed='true']) {
+    transition: none;
+  }
+
   .chat-window-wrapper.docked {
     transition: transform 0.3s cubic-bezier(0.16, 1, 0.3, 1);
   }
@@ -509,9 +515,9 @@
 
   .resize-n,
   .resize-s {
-    left: 24px;
-    right: 24px;
-    height: 16px;
+    left: 32px;
+    right: 32px;
+    height: 10px;
   }
 
   .resize-n {
@@ -524,9 +530,9 @@
 
   .resize-e,
   .resize-w {
-    top: 24px;
-    bottom: 24px;
-    width: 16px;
+    top: 32px;
+    bottom: 32px;
+    width: 10px;
   }
 
   .resize-e {
@@ -541,8 +547,8 @@
   .resize-nw,
   .resize-se,
   .resize-sw {
-    width: 24px;
-    height: 24px;
+    width: 32px;
+    height: 32px;
   }
 
   .resize-ne {

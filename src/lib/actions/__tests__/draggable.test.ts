@@ -299,6 +299,77 @@ describe('draggable – titlebar clamp', () => {
     el.remove();
   });
 
+  it('does not start dragging from a resize handle', () => {
+    const el = document.createElement('div');
+    el.style.transform = 'translate3d(0px, 100px, 0)';
+    document.body.appendChild(el);
+    const handle = document.createElement('button');
+    handle.dataset.resizeHandle = 'e';
+    el.appendChild(handle);
+
+    const action = draggable(el, {
+      bounds: { minX: -500, maxX: 500, minY: 0, maxY: 500 },
+    });
+
+    pointerdown(handle, 50, 100);
+    pointermove(70, 100);
+
+    expect(getTranslate(el)?.x).toBe(0);
+
+    pointerup(70, 100);
+    pointerdown(handle, 50, 100, 1, 'gesture');
+    pointermove(70, 100);
+    expect(getTranslate(el)?.x).toBe(20);
+
+    pointerup(70, 100);
+    pointerdown(handle, 70, 100, 1, 'gesture-grab');
+    pointermove(90, 100);
+    expect(getTranslate(el)?.x).toBe(40);
+
+    pointerup(90, 100);
+    action.destroy();
+    el.remove();
+  });
+
+  it('uses the restored element size to clamp a fist grab at the viewport edge', () => {
+    const el = document.createElement('div');
+    el.dataset.fistGrabbed = 'true';
+    el.style.width = '110px';
+    el.style.height = '55px';
+    el.style.transform = 'translate3d(800px, 100px, 0)';
+    vi.spyOn(el, 'getBoundingClientRect').mockImplementation(() => {
+      const position = getTranslate(el);
+      return new DOMRect(
+        position?.x ?? 0,
+        position?.y ?? 0,
+        Number.parseFloat(el.style.width),
+        Number.parseFloat(el.style.height),
+      );
+    });
+    document.body.appendChild(el);
+
+    const action = draggable(el, {
+      bounds: {
+        minX: 0,
+        maxX: window.innerWidth - 200,
+        minY: 0,
+        maxY: window.innerHeight - 100,
+      },
+    });
+
+    pointerdown(el, 800, 100);
+    pointermove(1000, 100);
+    expect(getTranslate(el)?.x).toBe(window.innerWidth - 110);
+
+    el.style.width = '200px';
+    el.style.height = '100px';
+    pointerup(1000, 100);
+    expect(getTranslate(el)?.x).toBe(window.innerWidth - 200);
+
+    action.destroy();
+    el.remove();
+  });
+
   // -------------------------------------------------------------------------
   // Test 8 – update() can change bounds and new bounds are respected
   // -------------------------------------------------------------------------

@@ -11,6 +11,7 @@ function detection(overrides: Partial<GestureDetectionResult> = {}): GestureDete
     pinchingFinger: null,
     pinchDistances: null,
     isFist: false,
+    isIndexFingerExtended: false,
     handPosition: { x: 0.5, y: 0.5 },
     ...overrides,
   };
@@ -55,7 +56,7 @@ describe('GestureStateMachine', () => {
     expect(machine.getState()).toBe('DRAGGING');
     expect(actions.filter(({ type }) => type === 'DRAG_START')).toHaveLength(1);
 
-    machine.update(detection(), 1000 + GESTURE_CONFIG.drag.startDelayMs + 1);
+    machine.update(detection({ isOpenHand: true }), 1000 + GESTURE_CONFIG.drag.startDelayMs + 1);
     expect(machine.getState()).toBe('DWELL_PENDING');
     expect(actions.filter(({ type }) => type === 'DRAG_END')).toHaveLength(1);
   });
@@ -86,10 +87,17 @@ describe('GestureStateMachine', () => {
       ringPinch(releaseDistance),
       releaseStart + GESTURE_CONFIG.pinch.releaseDebounceMs,
     );
+    expect(machine.getState()).toBe('RESIZING');
+    expect(actions.filter(({ type }) => type === 'RESIZE_END')).toHaveLength(0);
+
+    machine.update(
+      detection({ isOpenHand: true }),
+      releaseStart + GESTURE_CONFIG.pinch.releaseDebounceMs + 1,
+    );
 
     expect(machine.getState()).toBe('DWELL_PENDING');
     expect(actions.filter(({ type }) => type === 'RESIZE_START')).toHaveLength(1);
-    expect(actions.filter(({ type }) => type === 'RESIZE_MOVE')).toHaveLength(2);
+    expect(actions.filter(({ type }) => type === 'RESIZE_MOVE')).toHaveLength(3);
     expect(actions.filter(({ type }) => type === 'RESIZE_END')).toHaveLength(1);
     expect(actions.some(({ type }) => type === 'DRAG_START')).toBe(false);
   });
@@ -117,6 +125,46 @@ describe('GestureStateMachine', () => {
 
     expect(machine.getState()).toBe('DWELL_PENDING');
     expect(actions.filter(({ type }) => type === 'GRAB_END')).toHaveLength(1);
+  });
+
+  it('keeps an active drag through a fist and other pinches until the hand opens', () => {
+    const actions: GestureActionEvent[] = [];
+    const machine = new GestureStateMachine((action) => actions.push(action));
+    const indexPinch = detection({ isPinching: true, pinchingFinger: 'index' });
+
+    machine.update(indexPinch, 1000);
+    machine.update(indexPinch, 1000 + GESTURE_CONFIG.drag.startDelayMs);
+    machine.update(detection({ isFist: true, handPosition: { x: 0.6, y: 0.5 } }), 1400);
+    machine.update({ ...middlePinch(), isOpenHand: true }, 1420);
+
+    expect(machine.getState()).toBe('DRAGGING');
+    expect(actions.filter(({ type }) => type === 'DRAG_END')).toHaveLength(0);
+    expect(actions.filter(({ type }) => type === 'GRAB_START')).toHaveLength(0);
+    expect(actions.filter(({ type }) => type === 'DRAG_MOVE')).toHaveLength(2);
+    expect(actions.filter(({ type }) => type === 'CLICK')).toHaveLength(0);
+
+    machine.update(detection({ isOpenHand: true }), 1440);
+    expect(actions.filter(({ type }) => type === 'DRAG_END')).toHaveLength(1);
+  });
+
+  it('keeps an active resize through a fist until the hand opens', () => {
+    const actions: GestureActionEvent[] = [];
+    const machine = new GestureStateMachine((action) => actions.push(action));
+    const ringPinch = detection({
+      pinchDistances: { index: 1, middle: 1, ring: GESTURE_CONFIG.pinch.startThreshold - 0.01 },
+    });
+
+    machine.update(ringPinch, 2000);
+    machine.update(ringPinch, 2000 + GESTURE_CONFIG.drag.startDelayMs);
+    machine.update(detection({ isFist: true, handPosition: { x: 0.6, y: 0.5 } }), 2400);
+
+    expect(machine.getState()).toBe('RESIZING');
+    expect(actions.filter(({ type }) => type === 'RESIZE_END')).toHaveLength(0);
+    expect(actions.filter(({ type }) => type === 'GRAB_START')).toHaveLength(0);
+    expect(actions.filter(({ type }) => type === 'RESIZE_MOVE')).toHaveLength(1);
+
+    machine.update(detection({ isOpenHand: true }), 2420);
+    expect(actions.filter(({ type }) => type === 'RESIZE_END')).toHaveLength(1);
   });
 
   it('emits exactly one click for a middle pinch held for three seconds at 30 fps', () => {
@@ -258,7 +306,7 @@ describe('GestureStateMachine', () => {
     expect(machine.getState()).toBe('IDLE');
   });
 
-  it('uses the release debounce without changing the configured drag hold', () => {
+  it('keeps a drag active after pinch release until the hand opens', () => {
     vi.useFakeTimers();
     const actions: GestureActionEvent[] = [];
     const machine = new GestureStateMachine((action) => actions.push(action));
@@ -288,6 +336,13 @@ describe('GestureStateMachine', () => {
     machine.update(
       measured(releasedIndexDistance),
       releaseStart + GESTURE_CONFIG.pinch.releaseDebounceMs,
+    );
+    expect(machine.getState()).toBe('DRAGGING');
+    expect(actions.filter(({ type }) => type === 'DRAG_END')).toHaveLength(0);
+
+    machine.update(
+      detection({ isOpenHand: true }),
+      releaseStart + GESTURE_CONFIG.pinch.releaseDebounceMs + 1,
     );
     expect(actions.filter(({ type }) => type === 'DRAG_END')).toHaveLength(1);
   });
@@ -336,7 +391,7 @@ describe('GestureStateMachine', () => {
 describe('GestureStateMachine landmarksReliable (A2)', () => {
   const indexPinch = detection({ isPinching: true, pinchingFinger: 'index' });
   const noHand = detection({ handDetected: false });
-  const open = detection();
+  const open = detection({ isOpenHand: true });
 
   it('stays HOVER when pinching with landmarksReliable=false (not DRAGGING yet)', () => {
     const actions: GestureActionEvent[] = [];

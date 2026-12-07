@@ -7,12 +7,15 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Nova</title>
     <!-- Inline cursor: applied synchronously before any JS loads so the
-         custom cyan arrow is visible from the very first frame. The SVG is
+         custom cyan dot is visible from the very first frame. The SVG is
          duplicated here (and in app.css via ?inline) to avoid the flash of
-         the OS white arrow that occurs while the CSS bundle is still loading. -->
+         the OS pointer that occurs while the CSS bundle is still loading. -->
     <style>
       html {
-        cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='24' viewBox='0 0 20 24'%3E%3Cpath d='M2 1L2 18L7 13.5L10 20.5L13 19.5L10 12.5H17L2 1Z' fill='rgba(0%2C8%2C16%2C0.55)' stroke='%2300f3ff' stroke-width='1.6' stroke-linejoin='round' stroke-linecap='round'/%3E%3C/svg%3E") 2 1, auto;
+        cursor:
+          url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 10 10'%3E%3Ccircle cx='5' cy='5' r='4' fill='%2300f3ff' stroke='%23000810' stroke-width='1'/%3E%3C/svg%3E")
+            5 5,
+          auto;
       }
     </style>
     %sveltekit.head%

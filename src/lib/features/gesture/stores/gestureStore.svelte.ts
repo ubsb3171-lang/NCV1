@@ -1,7 +1,7 @@
 // gestureStore.svelte.ts
 // Phase 3 Gesture Architecture – Store that connects Worker → Engine → StateMachine → Router → UI
 
-import { detectPrimaryHandGestures } from '../engine/gestureEngine';
+import { areIndexFingerTipsTouching, detectPrimaryHandGestures } from '../engine/gestureEngine';
 import { GestureStateMachine } from '../engine/gestureStateMachine';
 import type { InteractionState } from '../engine/gestureStateMachine';
 import { identifyHands, type HandSide } from '../engine/handSelection';
@@ -52,7 +52,9 @@ let activeRegionCalibrationCorner = $state<ActiveRegionCorner | null>(null);
 let activeRegionCalibrationMessage = $state('');
 let debugHudEnabled = $state(false);
 let magnetEnabled = $state<boolean>(GESTURE_CONFIG.magnet.enabled);
-let magnetLockedEl: HTMLElement | null = null;
+let magnetLockedEl = $state<HTMLElement | null>(null);
+let isGestureLocked = $state(false);
+let lockPoseActive = false;
 const _magnetLogic = new MagnetLogic();
 let debugMetrics = $state({
   detectionFps: 0,
@@ -242,6 +244,11 @@ function cleanupMouseTracking() {
 // ─── Internal non-reactive variables ─────────────────────
 let worker: Worker | null = null;
 const stateMachines = new Map<HandSide, GestureStateMachine>();
+type ProcessedHand = {
+  detection: ReturnType<typeof detectPrimaryHandGestures>;
+  landmarks: NormalizedLandmark[];
+  screenPosition: { x: number; y: number };
+};
 let filterX: OneEuroFilter;
 let filterY: OneEuroFilter;
 let secondaryFilterX: OneEuroFilter;
@@ -250,15 +257,36 @@ let animationFrameId: number | null = null;
 let videoFrameCallbackId: number | null = null;
 let stream: MediaStream | null = null;
 let videoElement: HTMLVideoElement | null = null;
+let frameCanvas: HTMLCanvasElement | null = null;
 let isProcessing = false;
 const dragTargets = new Map<number, Element>();
 const dragPositions = new Map<number, { x: number; y: number }>();
+const actionCursorPositions = new Map<number, { x: number; y: number }>();
+type CursorActionAnchor = {
+  target: HTMLElement;
+  relativeX: number;
+  relativeY: number;
+  fallback: { x: number; y: number };
+};
+const cursorActionAnchors = new Map<number, CursorActionAnchor>();
 const dragPointerTypes = new Map<number, 'gesture' | 'gesture-resize' | 'gesture-grab'>();
-const fistGrabTargets = new Map<number, { target: HTMLElement; previousScale: string }>();
+const fistGrabTargets = new Map<
+  number,
+  {
+    target: HTMLElement;
+    previousWidth: string;
+    previousHeight: string;
+    cursorOffset: { x: number; y: number };
+    ownerSide: HandSide;
+    handoffSide: HandSide | null;
+    handoffNeedsClose: boolean;
+  }
+>();
 let pointerSide: HandSide | null = null;
 let secondaryHandPosition: { x: number; y: number } | null = null;
 let bimanualCandidateTarget: HTMLElement | null = null;
-let bimanualResize: { target: HTMLElement; initialDistance: number } | null = null;
+let bimanualResize: { target: HTMLElement; initialDistance: number; pointerId: number } | null =
+  null;
 let lastCursorX = 0;
 let lastCursorY = 0;
 let lastHoveredElement: Element | null = null;
@@ -296,6 +324,53 @@ function refreshDraggingState() {
   dragLatchActive = isDragging;
 }
 
+function createCursorActionAnchor(
+  element: Element,
+  x: number,
+  y: number,
+): CursorActionAnchor | null {
+  const target =
+    element.closest<HTMLElement>('[data-draggable]') ??
+    (element instanceof HTMLElement ? element : element.parentElement);
+  if (!target) return null;
+
+  const rect = target.getBoundingClientRect();
+  return {
+    target,
+    relativeX: rect.width > 0 ? Math.max(0, Math.min(1, (x - rect.left) / rect.width)) : 0.5,
+    relativeY: rect.height > 0 ? Math.max(0, Math.min(1, (y - rect.top) / rect.height)) : 0.5,
+    fallback: { x, y },
+  };
+}
+
+function getCursorActionAnchorPosition(anchor: CursorActionAnchor) {
+  const rect = anchor.target.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return anchor.fallback;
+  return {
+    x: rect.left + rect.width * anchor.relativeX,
+    y: rect.top + rect.height * anchor.relativeY,
+  };
+}
+
+function cursorActionAnchorForPointer(pointerId: number) {
+  for (const grabPointerId of fistGrabTargets.keys()) {
+    const grabAnchor = cursorActionAnchors.get(grabPointerId);
+    if (grabAnchor) return grabAnchor;
+  }
+  return cursorActionAnchors.get(pointerId);
+}
+
+function scheduleCursorActionAnchorUpdate(pointerId: number) {
+  const anchor = cursorActionAnchors.get(pointerId);
+  if (!anchor) return;
+  requestAnimationFrame(() => {
+    if (cursorActionAnchors.get(pointerId) !== anchor) return;
+    const position = getCursorActionAnchorPosition(anchor);
+    cursorX = position.x;
+    cursorY = position.y;
+  });
+}
+
 function dispatchSyntheticEvents(
   type: 'down' | 'move' | 'up',
   x: number,
@@ -311,10 +386,22 @@ function dispatchSyntheticEvents(
   const el = isDown
     ? (targetOverride ?? document.elementFromPoint(x, y))
     : dragTargets.get(pointerId) || document.elementFromPoint(x, y);
-  if (isDown && el) dragTargets.set(pointerId, el);
+  if (isDown && el) {
+    dragTargets.set(pointerId, el);
+    actionCursorPositions.set(pointerId, { x, y });
+    if (pointerSide && pointerId === pointerIdForSide(pointerSide)) {
+      const anchor = createCursorActionAnchor(el, x, y);
+      if (anchor) cursorActionAnchors.set(pointerId, anchor);
+    }
+  }
   if (isUp) dragTargets.delete(pointerId);
   if (!el) {
-    if (isDown || isUp) dragPointerTypes.delete(pointerId);
+    if (isDown || isUp) {
+      dragPointerTypes.delete(pointerId);
+      dragPositions.delete(pointerId);
+      actionCursorPositions.delete(pointerId);
+      cursorActionAnchors.delete(pointerId);
+    }
     refreshDraggingState();
     return;
   }
@@ -347,9 +434,13 @@ function dispatchSyntheticEvents(
     }),
   );
 
+  if (type === 'move') scheduleCursorActionAnchorUpdate(pointerId);
+
   if (isUp) {
     dragPositions.delete(pointerId);
     dragPointerTypes.delete(pointerId);
+    actionCursorPositions.delete(pointerId);
+    cursorActionAnchors.delete(pointerId);
   }
   refreshDraggingState();
 }
@@ -362,11 +453,15 @@ function dispatchBimanualResize(phase: 'start' | 'move' | 'end', scale?: number)
       detail: { phase, scale },
     }),
   );
+  if (phase === 'move') scheduleCursorActionAnchorUpdate(bimanualResize.pointerId);
 }
 
 function endBimanualResize() {
   if (!bimanualResize) return;
+  const { pointerId } = bimanualResize;
   dispatchBimanualResize('end');
+  actionCursorPositions.delete(pointerId);
+  cursorActionAnchors.delete(pointerId);
   bimanualResize = null;
   refreshDraggingState();
 }
@@ -380,14 +475,72 @@ function endPointerDrag(pointerId: number) {
   }
 }
 
+function offsetElementTransform(target: HTMLElement, dx: number, dy: number) {
+  const match = target.style.transform.match(/translate3d\(([-\d.]+)px,\s*([-\d.]+)px,\s*0\)(.*)/);
+  if (!match) return;
+  target.style.transform = `translate3d(${parseFloat(match[1]) + dx}px, ${parseFloat(match[2]) + dy}px, 0)${match[3]}`;
+}
+
+function restoreFistGrabSize(grab: {
+  target: HTMLElement;
+  previousWidth: string;
+  previousHeight: string;
+}) {
+  if (grab.previousWidth) grab.target.style.width = grab.previousWidth;
+  else grab.target.style.removeProperty('width');
+  if (grab.previousHeight) grab.target.style.height = grab.previousHeight;
+  else grab.target.style.removeProperty('height');
+}
+
 function endFistGrab(pointerId: number) {
   const grab = fistGrabTargets.get(pointerId);
   if (!grab) return;
 
+  restoreFistGrabSize(grab);
   endPointerDrag(pointerId);
-  if (grab.previousScale) grab.target.style.setProperty('scale', grab.previousScale);
-  else grab.target.style.removeProperty('scale');
+  delete grab.target.dataset.fistGrabbed;
   fistGrabTargets.delete(pointerId);
+}
+
+function updateFistGrabHandoff(processedHands: ReadonlyMap<HandSide, ProcessedHand>) {
+  for (const [pointerId, grab] of fistGrabTargets) {
+    if (!grab.handoffSide) {
+      const receivingSide = grab.ownerSide === 'right' ? 'left' : 'right';
+      const receivingHand = processedHands.get(receivingSide);
+      if (
+        !receivingHand?.detection.isOpenHand ||
+        receivingHand.detection.isFist ||
+        receivingHand.detection.isPinching
+      ) {
+        continue;
+      }
+      grab.handoffSide = receivingSide;
+      grab.handoffNeedsClose = true;
+    }
+
+    const receivingHand = processedHands.get(grab.handoffSide);
+    if (!receivingHand) {
+      const ownerMachine = stateMachines.get(grab.ownerSide);
+      endFistGrab(pointerId);
+      if (ownerMachine?.getState() === 'GRABBING') ownerMachine.reset();
+      continue;
+    }
+
+    dispatchSyntheticEvents(
+      'move',
+      receivingHand.screenPosition.x,
+      receivingHand.screenPosition.y,
+      pointerId,
+    );
+
+    if (grab.handoffNeedsClose) {
+      if (receivingHand.detection.isFist) grab.handoffNeedsClose = false;
+    } else if (receivingHand.detection.isOpenHand && !receivingHand.detection.isPinching) {
+      const ownerMachine = stateMachines.get(grab.ownerSide);
+      endFistGrab(pointerId);
+      if (ownerMachine?.getState() === 'GRABBING') ownerMachine.reset();
+    }
+  }
 }
 
 function forceEndDockDrag() {
@@ -664,15 +817,41 @@ function beginFistGrab(side: HandSide) {
 
   const hit = draggableHitAtPoint(cursorX, cursorY);
   if (!hit) return;
+  if ([...fistGrabTargets.values()].some((grab) => grab.target === hit.target)) return;
 
-  const previousScale = hit.target.style.getPropertyValue('scale');
-  hit.target.style.setProperty('scale', '0.55');
-  fistGrabTargets.set(pointerId, { target: hit.target, previousScale });
+  const previousWidth = hit.target.style.width;
+  const previousHeight = hit.target.style.height;
+  const originalRect = hit.target.getBoundingClientRect();
+  const width = hit.target.offsetWidth || originalRect.width;
+  const height = hit.target.offsetHeight || originalRect.height;
+  hit.target.dataset.fistGrabbed = 'true';
+  hit.target.style.width = `${Math.max(1, Math.round(width * 0.55))}px`;
+  hit.target.style.height = `${Math.max(1, Math.round(height * 0.55))}px`;
+  const shrunkenRect = hit.target.getBoundingClientRect();
+  offsetElementTransform(
+    hit.target,
+    originalRect.left + originalRect.width / 2 - (shrunkenRect.left + shrunkenRect.width / 2),
+    originalRect.top + originalRect.height / 2 - (shrunkenRect.top + shrunkenRect.height / 2),
+  );
+  const rect = hit.target.getBoundingClientRect();
+  const centerX = rect.left + rect.width / 2;
+  const centerY = rect.top + rect.height / 2;
+  fistGrabTargets.set(pointerId, {
+    target: hit.target,
+    previousWidth,
+    previousHeight,
+    cursorOffset: { x: centerX - cursorX, y: centerY - cursorY },
+    ownerSide: side,
+    handoffSide: null,
+    handoffNeedsClose: false,
+  });
+  cursorX = centerX;
+  cursorY = centerY;
   dispatchSyntheticEvents('down', cursorX, cursorY, pointerId, hit.hit, 'gesture-grab');
 
   if (!dragTargets.has(pointerId)) {
-    if (previousScale) hit.target.style.setProperty('scale', previousScale);
-    else hit.target.style.removeProperty('scale');
+    restoreFistGrabSize({ target: hit.target, previousWidth, previousHeight });
+    delete hit.target.dataset.fistGrabbed;
     fistGrabTargets.delete(pointerId);
   }
 }
@@ -688,7 +867,9 @@ function onGestureAction(action: GestureActionEvent, side: HandSide) {
 
   if (action.type === 'GRAB_END') {
     const pointerId = pointerIdForSide(side);
-    if (fistGrabTargets.has(pointerId)) endFistGrab(pointerId);
+    const grab = fistGrabTargets.get(pointerId);
+    if (grab?.handoffSide) return;
+    if (grab) endFistGrab(pointerId);
     return;
   }
 
@@ -711,7 +892,10 @@ function onGestureAction(action: GestureActionEvent, side: HandSide) {
 
   if (action.type === 'RESIZE_MOVE') {
     const pointerId = pointerIdForSide(side);
-    const position = side === pointerSide ? { x: cursorX, y: cursorY } : secondaryHandPosition;
+    const position =
+      side === pointerSide
+        ? (actionCursorPositions.get(pointerId) ?? { x: cursorX, y: cursorY })
+        : secondaryHandPosition;
     if (position && dragTargets.has(pointerId)) {
       dispatchSyntheticEvents('move', position.x, position.y, pointerId);
     }
@@ -768,6 +952,7 @@ function onPointerGestureAction(action: GestureActionEvent, side: HandSide) {
   const h = window.innerHeight;
   const pointerId = pointerIdForSide(side);
   const update = processGestureAction(action, w, h);
+  let actionCursorPosition = actionCursorPositions.get(pointerId) ?? { x: cursorX, y: cursorY };
 
   if (update.cursorX !== undefined && update.cursorY !== undefined) {
     // When magnet is enabled skip targetAssist (they serve the same purpose).
@@ -845,15 +1030,19 @@ function onPointerGestureAction(action: GestureActionEvent, side: HandSide) {
         { ...GESTURE_CONFIG.magnet, enabled: magnetEnabled },
         magnetFrozen,
       );
-      // Apply data-magnet-active attribute
-      if (magnetResult.lockedEl !== magnetLockedEl) {
-        if (magnetLockedEl) delete magnetLockedEl.dataset.magnetActive;
-        magnetLockedEl = magnetResult.lockedEl;
-        if (magnetLockedEl) magnetLockedEl.dataset.magnetActive = 'true';
-      }
-      // displayCursor = what VirtualCursor draws and synthetic events use
-      cursorX = magnetResult.displayX;
-      cursorY = magnetResult.displayY;
+      magnetLockedEl = magnetResult.lockedEl;
+      const fistGrab = fistGrabTargets.get(pointerIdForSide(side));
+      actionCursorPosition = {
+        x: magnetResult.displayX + (fistGrab?.cursorOffset.x ?? 0),
+        y: magnetResult.displayY + (fistGrab?.cursorOffset.y ?? 0),
+      };
+      actionCursorPositions.set(pointerId, actionCursorPosition);
+      const cursorAnchor = cursorActionAnchorForPointer(pointerId);
+      const anchoredCursor = cursorAnchor
+        ? getCursorActionAnchorPosition(cursorAnchor)
+        : actionCursorPosition;
+      cursorX = anchoredCursor.x;
+      cursorY = anchoredCursor.y;
       lastGesturePos = { x: rawCursorX, y: rawCursorY };
     }
     // Keep parent hover behavior only when the child web tab does not own input.
@@ -886,6 +1075,7 @@ function onPointerGestureAction(action: GestureActionEvent, side: HandSide) {
   }
   if (
     dragTargets.has(pointerId) &&
+    !fistGrabTargets.get(pointerId)?.handoffSide &&
     !bimanualResize &&
     !bimanualCandidateTarget &&
     isHandDetected &&
@@ -894,10 +1084,11 @@ function onPointerGestureAction(action: GestureActionEvent, side: HandSide) {
     !gestureWebTabOwnsInput &&
     (update.cursorX !== undefined || update.cursorY !== undefined)
   ) {
-    dispatchSyntheticEvents('move', cursorX, cursorY, pointerId);
+    dispatchSyntheticEvents('move', actionCursorPosition.x, actionCursorPosition.y, pointerId);
   }
   if (
     action.type === 'DRAG_MOVE' &&
+    !fistGrabTargets.get(pointerId)?.handoffSide &&
     !dragTargets.has(pointerId) &&
     !bimanualCandidateTarget &&
     !bimanualResize &&
@@ -906,7 +1097,7 @@ function onPointerGestureAction(action: GestureActionEvent, side: HandSide) {
     !isMouseActive &&
     !gestureWebTabOwnsInput
   ) {
-    dispatchSyntheticEvents('down', cursorX, cursorY, pointerId);
+    dispatchSyntheticEvents('down', actionCursorPosition.x, actionCursorPosition.y, pointerId);
   }
   if (update.isDragging === false) {
     endPointerDrag(pointerId);
@@ -1030,18 +1221,43 @@ function processFrame(captureTimestamp = performance.now()) {
     scheduleNextFrame();
     return;
   }
+  if (videoElement.videoWidth <= 0 || videoElement.videoHeight <= 0) {
+    scheduleNextFrame();
+    return;
+  }
 
   isProcessing = true;
 
-  createImageBitmap(videoElement)
+  frameCanvas ??= document.createElement('canvas');
+  if (frameCanvas.width !== videoElement.videoWidth) {
+    frameCanvas.width = videoElement.videoWidth;
+  }
+  if (frameCanvas.height !== videoElement.videoHeight) {
+    frameCanvas.height = videoElement.videoHeight;
+  }
+  const context = frameCanvas.getContext('2d');
+  if (!context) {
+    isProcessing = false;
+    console.error('Unable to mirror camera frame for gesture detection.');
+    scheduleNextFrame();
+    return;
+  }
+  context.save();
+  context.translate(frameCanvas.width, 0);
+  context.scale(-1, 1);
+  context.drawImage(videoElement, 0, 0, frameCanvas.width, frameCanvas.height);
+  context.restore();
+
+  createImageBitmap(frameCanvas)
     .then((bitmap) => {
       worker?.postMessage(
         { type: 'process', data: { imageBitmap: bitmap, timestamp: captureTimestamp } },
         [bitmap],
       );
     })
-    .catch(() => {
+    .catch((error: unknown) => {
       isProcessing = false;
+      console.error('Unable to create mirrored camera frame for gesture detection:', error);
       scheduleNextFrame();
     });
 }
@@ -1089,7 +1305,7 @@ function handleResults(
   const hands = identifyHands(
     results.landmarks,
     results.handedness ?? results.handednesses ?? [],
-    false, // The camera frame is unmirrored; only the preview is flipped for display.
+    true, // processFrame mirrors the input to match the camera preview.
   );
   pointerSide = hands.right ? 'right' : hands.left ? 'left' : null;
   const pointerLandmarks = pointerSide ? hands[pointerSide] : undefined;
@@ -1100,6 +1316,7 @@ function handleResults(
     pinchingFinger: null,
     pinchDistances: null,
     isFist: false,
+    isIndexFingerExtended: false,
     handPosition: { x: 0, y: 0 },
   } as const;
 
@@ -1132,14 +1349,7 @@ function handleResults(
   hasSeenHand = true;
   handLossGrace.cancel();
 
-  const processedHands = new Map<
-    HandSide,
-    {
-      detection: ReturnType<typeof detectPrimaryHandGestures>;
-      landmarks: NormalizedLandmark[];
-      screenPosition: { x: number; y: number };
-    }
-  >();
+  const processedHands = new Map<HandSide, ProcessedHand>();
 
   for (const side of ['right', 'left'] as const) {
     const landmarks = hands[side];
@@ -1160,6 +1370,29 @@ function handleResults(
         y: filteredY * window.innerHeight,
       },
     });
+  }
+
+  const rightLockHand = processedHands.get('right');
+  const leftLockHand = processedHands.get('left');
+  const lockPoseDetected =
+    !!rightLockHand &&
+    !!leftLockHand &&
+    rightLockHand.detection.isIndexFingerExtended &&
+    leftLockHand.detection.isIndexFingerExtended &&
+    !rightLockHand.detection.isPinching &&
+    !leftLockHand.detection.isPinching &&
+    areIndexFingerTipsTouching(rightLockHand.landmarks, leftLockHand.landmarks);
+  if (!lockPoseDetected) {
+    lockPoseActive = false;
+  } else if (!lockPoseActive) {
+    lockPoseActive = true;
+    isGestureLocked = !isGestureLocked;
+    if (isGestureLocked) forceEndDockDrag();
+  }
+  if (isGestureLocked) {
+    interactionState = 'IDLE';
+    updateDebugMetrics(processedHands.size > 0, captureTimestamp ?? now, now);
+    return;
   }
 
   const pointerHand = processedHands.get(pointerSide);
@@ -1229,6 +1462,8 @@ function handleResults(
     machine.update(hand.detection, now, stableCursorPosition);
   }
 
+  updateFistGrabHandoff(processedHands);
+
   const rightMachine = stateMachines.get('right');
   const leftMachine = stateMachines.get('left');
   if (bimanualResize) {
@@ -1266,7 +1501,10 @@ function handleResults(
       rightPosition.y - leftPosition.y,
     );
     if (initialDistance > 0) {
-      bimanualResize = { target: bimanualCandidateTarget, initialDistance };
+      const pointerId = pointerIdForSide('right');
+      bimanualResize = { target: bimanualCandidateTarget, initialDistance, pointerId };
+      const anchor = createCursorActionAnchor(bimanualCandidateTarget, cursorX, cursorY);
+      if (anchor) cursorActionAnchors.set(pointerId, anchor);
       dispatchBimanualResize('start');
       refreshDraggingState();
     }
@@ -1303,6 +1541,8 @@ function updateDebugMetrics(handDetected: boolean, captureTimestamp: number, now
 // ─── Public API: start / stop ────────────────────────────
 export function startGesture() {
   if (worker) return;
+  isGestureLocked = false;
+  lockPoseActive = false;
   activeRegion = getActiveRegionMargins();
   debugHudEnabled = GESTURE_CONFIG.debug.hudEnabled;
   lastDetectionTimestamp = null;
@@ -1314,6 +1554,8 @@ export function startGesture() {
 }
 
 export function stopGesture() {
+  isGestureLocked = false;
+  lockPoseActive = false;
   cursorSource = 'mouse';
   hasSeenHand = false;
   handWasLost = false;
@@ -1325,11 +1567,7 @@ export function stopGesture() {
   edgeGuardActive = false;
   activeRegionCalibrationCorner = null;
   forceEndDockDrag();
-  // Release magnet lock
-  if (magnetLockedEl) {
-    delete magnetLockedEl.dataset.magnetActive;
-    magnetLockedEl = null;
-  }
+  magnetLockedEl = null;
   _magnetLogic.reset();
   magnetRegistryDispose();
   if (worker) {
@@ -1354,12 +1592,15 @@ export function stopGesture() {
     videoElement.srcObject = null;
     videoElement = null;
   }
+  frameCanvas = null;
   for (const machine of stateMachines.values()) machine.reset();
   stateMachines.clear();
   mediaStream = null;
   handLossGrace.cancel();
   dragTargets.clear();
   dragPositions.clear();
+  actionCursorPositions.clear();
+  cursorActionAnchors.clear();
   dragPointerTypes.clear();
   fistGrabTargets.clear();
   pointerSide = null;
@@ -1535,6 +1776,12 @@ export const gestureStore = {
   },
   get magnetEnabled() {
     return magnetEnabled;
+  },
+  get isGestureLocked() {
+    return isGestureLocked;
+  },
+  get isMagnetLocked() {
+    return magnetLockedEl !== null;
   },
   get mediaStream() {
     return mediaStream;

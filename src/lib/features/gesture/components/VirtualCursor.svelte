@@ -1,5 +1,5 @@
 <!-- src/lib/features/gesture/components/VirtualCursor.svelte -->
-<!-- Small gesture pointer dot. -->
+<!-- Gesture dot matches the custom mouse pointer. -->
 <script lang="ts">
   import { onMount } from 'svelte';
   import { fade } from 'svelte/transition';
@@ -28,8 +28,8 @@
       ),
     }),
   );
-  let cursorX = $derived(gestureStore.lastGesturePos.x);
-  let cursorY = $derived(gestureStore.lastGesturePos.y);
+  let cursorX = $derived(gestureStore.cursorX);
+  let cursorY = $derived(gestureStore.cursorY);
 
   function handleWindowBlur() {
     isWindowFocused = false;
@@ -76,12 +76,17 @@
     data-edge-guard-active={gestureStore.edgeGuardActive}
     style="--x: {cursorX}px; --y: {cursorY}px;"
   >
-    <div
+    <svg
       class="cursor-dot"
       class:click={gestureStore.isClicking}
       class:drag={gestureStore.isDragging}
+      class:magnet={gestureStore.isMagnetLocked}
       transition:fade={{ duration: 80 }}
-    ></div>
+      viewBox="0 0 10 10"
+      aria-hidden="true"
+    >
+      <circle cx="5" cy="5" r="4" />
+    </svg>
   </div>
 {/if}
 
@@ -93,7 +98,7 @@
     pointer-events: none;
     z-index: 99999;
     will-change: transform;
-    transform: translate3d(var(--x), var(--y), 0);
+    transform: translate3d(calc(var(--x) - 5px), calc(var(--y) - 5px), 0);
   }
 
   .cursor-dot {
@@ -101,32 +106,35 @@
     top: 0;
     left: 0;
     pointer-events: none;
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    background: #00f3ff;
-    border: 1px solid rgba(0, 8, 16, 0.75);
-    box-shadow: 0 0 6px rgba(0, 243, 255, 0.9);
-    transform: translate(-50%, -50%);
+    width: 10px;
+    height: 10px;
+    overflow: visible;
+    filter: drop-shadow(0 0 3px rgba(0, 243, 255, 0.8));
     transition:
-      background-color 0.15s ease,
-      box-shadow 0.15s ease,
-      transform 0.15s ease;
+      fill 0.15s ease,
+      transform 0.12s ease;
+    transform-origin: center;
+  }
+
+  .cursor-dot.magnet {
+    transform: scale(1.35);
+  }
+
+  .cursor-dot circle {
+    fill: #00f3ff;
+    stroke: #000810;
+    stroke-width: 1;
   }
 
   .virtual-cursor[data-edge-guard-active='true'] .cursor-dot {
     opacity: 0.58;
   }
 
-  .cursor-dot.click {
-    background: #ff007f;
-    box-shadow: 0 0 8px #ff007f;
-    transform: translate(-50%, -50%) scale(1.35);
+  .cursor-dot.click circle {
+    fill: #ff007f;
   }
 
-  .cursor-dot.drag {
-    background: #39ff14;
-    box-shadow: 0 0 8px #39ff14;
-    transform: translate(-50%, -50%) scale(1.4);
+  .cursor-dot.drag circle {
+    fill: #39ff14;
   }
 </style>

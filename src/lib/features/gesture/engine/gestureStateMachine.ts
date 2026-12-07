@@ -181,6 +181,8 @@ export class GestureStateMachine {
     const currentDetection = detection.pinchDistances
       ? { ...detection, isPinching: pinchingFinger !== null, pinchingFinger }
       : detection;
+    const openHandRelease =
+      detection.isOpenHand && !detection.isFist && !currentDetection.isPinching;
 
     // Cursor movement is independent from interaction state.
     this.onAction({
@@ -190,7 +192,7 @@ export class GestureStateMachine {
     });
 
     if (this.state === 'GRABBING') {
-      if (detection.isOpenHand) {
+      if (openHandRelease) {
         this.onAction({ type: 'GRAB_END' });
         this.transitionTo('HOVER');
         this.startDwell(position, now);
@@ -204,9 +206,37 @@ export class GestureStateMachine {
       return;
     }
 
+    if (this.state === 'DRAGGING') {
+      if (openHandRelease) {
+        this.onAction({ type: 'DRAG_END' });
+        this.transitionTo('HOVER');
+        this.startDwell(position, now);
+        return;
+      }
+
+      const dx = position.x - this.lastPosition.x;
+      const dy = position.y - this.lastPosition.y;
+      this.lastPosition = { ...position };
+      this.onAction({ type: 'DRAG_MOVE', dx, dy });
+      return;
+    }
+
+    if (this.state === 'RESIZING') {
+      if (openHandRelease) {
+        this.onAction({ type: 'RESIZE_END' });
+        this.transitionTo('HOVER');
+        this.startDwell(position, now);
+        return;
+      }
+
+      const dx = position.x - this.lastPosition.x;
+      const dy = position.y - this.lastPosition.y;
+      this.lastPosition = { ...position };
+      this.onAction({ type: 'RESIZE_MOVE', dx, dy });
+      return;
+    }
+
     if (detection.isFist) {
-      if (this.state === 'DRAGGING') this.onAction({ type: 'DRAG_END' });
-      if (this.state === 'RESIZING') this.onAction({ type: 'RESIZE_END' });
       this.transitionTo('GRABBING');
       this.lastPosition = { ...position };
       this.onAction({ type: 'GRAB_START' });

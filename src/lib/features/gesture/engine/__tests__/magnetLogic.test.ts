@@ -60,6 +60,16 @@ describe('MagnetLogic', () => {
     expect(result.isLocked).toBe(true);
   });
 
+  it('uses the wider capture radius for resize handles', () => {
+    const handle = makeTarget(200, 200, 210, 230);
+    handle.el.dataset.resizeHandle = 'e';
+
+    const result = magnet.update(192, 215, [handle], { ...CFG, resizeCaptureRadiusPx: 10 }, false);
+
+    expect(result.isLocked).toBe(true);
+    expect(result.lockedEl).toBe(handle.el);
+  });
+
   it('stays locked while rawCursor is within releaseRadiusPx of button edge', () => {
     // Lock first (cursor inside)
     magnet.update(250, 220, targets, CFG, false);

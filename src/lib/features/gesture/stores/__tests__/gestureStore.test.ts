@@ -67,13 +67,13 @@ describe('gesture store mouse activity tracking', () => {
   }
 
   function createHandLandmarks(palmX: number) {
-    const wristX = 1 - palmX;
+    const wristX = palmX;
     const landmarks = Array.from({ length: 21 }, () => ({ x: 0.5, y: 0.5, z: 0 }));
     landmarks[0] = { x: wristX, y: 0.5, z: 0 };
     landmarks[4] = { x: wristX, y: 0.25, z: 0 };
     landmarks[8] = { x: wristX + 0.2, y: 0.25, z: 0 };
     landmarks[9] = { x: wristX, y: 0.4, z: 0 };
-    landmarks[12] = { x: wristX + 0.2, y: 0.4, z: 0 };
+    landmarks[12] = { x: wristX, y: 0.4, z: 0 };
     return landmarks;
   }
 
@@ -129,6 +129,23 @@ describe('gesture store mouse activity tracking', () => {
     return landmarks;
   }
 
+  function createIndexPointingLandmarks(palmX = 0.4) {
+    const landmarks = createHandLandmarks(palmX);
+    const wristX = landmarks[0].x;
+    for (const index of [5, 9, 13, 17]) {
+      landmarks[index] = { x: wristX, y: 0.4, z: 0 };
+    }
+    for (const index of [8]) {
+      landmarks[index] = { x: wristX, y: 0.2, z: 0 };
+    }
+    for (const index of [12, 16, 20]) {
+      landmarks[index] = { x: wristX, y: 0.45, z: 0 };
+    }
+    landmarks[2] = { x: wristX, y: 0.4, z: 0 };
+    landmarks[4] = { x: wristX, y: 0.45, z: 0 };
+    return landmarks;
+  }
+
   function sendLandmarks(
     worker: MockWorker,
     landmarks: Array<Array<{ x: number; y: number; z: number }>>,
@@ -180,6 +197,42 @@ describe('gesture store mouse activity tracking', () => {
     invokeTrustedPointerMove(listener!, 240, 160);
 
     expect(gestureStore.isMouseActive).toBe(true);
+  });
+
+  it('locks only when both index fingertips touch and toggles on a second touch', () => {
+    const worker = startMockGesture();
+    const now = vi.spyOn(performance, 'now');
+
+    now.mockReturnValue(1000);
+    sendLandmarks(worker, [createOpenHandLandmarks(0.35)]);
+    const cursorBeforeLock = { ...gestureStore.lastGesturePos };
+
+    now.mockReturnValue(1050);
+    sendLandmarks(worker, [createIndexPointingLandmarks(0.48)]);
+    expect(gestureStore.isGestureLocked).toBe(false);
+
+    now.mockReturnValue(1075);
+    sendLandmarks(worker, [createIndexPointingLandmarks(0.3), createIndexPointingLandmarks(0.7)]);
+    expect(gestureStore.isGestureLocked).toBe(false);
+
+    now.mockReturnValue(1100);
+    sendLandmarks(worker, [createIndexPointingLandmarks(0.48), createIndexPointingLandmarks(0.52)]);
+    expect(gestureStore.isGestureLocked).toBe(true);
+    const cursorWhileLocked = { ...gestureStore.lastGesturePos };
+
+    now.mockReturnValue(1150);
+    sendLandmarks(worker, [createOpenHandLandmarks(0.3), createOpenHandLandmarks(0.7)]);
+    expect(gestureStore.isGestureLocked).toBe(true);
+    expect(gestureStore.lastGesturePos).toEqual(cursorWhileLocked);
+
+    now.mockReturnValue(1200);
+    sendLandmarks(worker, [createIndexPointingLandmarks(0.48), createIndexPointingLandmarks(0.52)]);
+    expect(gestureStore.isGestureLocked).toBe(false);
+    expect(gestureStore.lastGesturePos.x).toBeGreaterThan(cursorBeforeLock.x);
+
+    now.mockReturnValue(1250);
+    sendLandmarks(worker, [createIndexPointingLandmarks(0.48), createIndexPointingLandmarks(0.52)]);
+    expect(gestureStore.isGestureLocked).toBe(false);
   });
 
   it('keeps the last gesture position and source when the hand is lost', () => {
@@ -333,7 +386,7 @@ describe('gesture store mouse activity tracking', () => {
     expect(gestureStore.lastGesturePos.x).toBeGreaterThan(window.innerWidth * 0.85);
   });
 
-  it('uses the physical right hand for the cursor and lets the left hand click it', () => {
+  it('maps mirrored camera labels and lets the left hand click the right-hand cursor', () => {
     const button = document.createElement('button');
     const click = vi.fn();
     button.addEventListener('click', click);
@@ -352,9 +405,8 @@ describe('gesture store mouse activity tracking', () => {
 
       for (let timestamp = 0; timestamp <= 200; timestamp += 20) {
         now.mockReturnValue(timestamp);
-        // The camera frames are unmirrored, so MediaPipe's labels are opposite
-        // to the physical hands. The physical left hand is listed first here.
-        sendHandedLandmarks(worker, [leftHand, rightHand], ['Right', 'Left']);
+        // The mirrored input makes MediaPipe handedness labels direct.
+        sendHandedLandmarks(worker, [leftHand, rightHand], ['Left', 'Right']);
       }
 
       expect(gestureStore.cursorSource).toBe('gesture');
@@ -408,13 +460,13 @@ describe('gesture store mouse activity tracking', () => {
       sendHandedLandmarks(
         worker,
         [createIndexPinchLandmarks(0.75), createIndexPinchLandmarks(0.25)],
-        ['Right', 'Left'],
+        ['Left', 'Right'],
       );
       now.mockReturnValue(350);
       sendHandedLandmarks(
         worker,
         [createIndexPinchLandmarks(0.75), createIndexPinchLandmarks(0.25)],
-        ['Right', 'Left'],
+        ['Left', 'Right'],
       );
 
       expect(firstDown).toHaveBeenCalledOnce();
@@ -426,7 +478,7 @@ describe('gesture store mouse activity tracking', () => {
       sendHandedLandmarks(
         worker,
         [createIndexPinchLandmarks(0.65), createIndexPinchLandmarks(0.35)],
-        ['Right', 'Left'],
+        ['Left', 'Right'],
       );
       expect(Number(first.style.transform.match(/translate3d\(([-\d.]+)px/)?.[1])).toBeGreaterThan(
         0,
@@ -491,6 +543,73 @@ describe('gesture store mouse activity tracking', () => {
     }
   });
 
+  it('keeps the drag cursor at the same relative spot on the moving element', () => {
+    const card = document.createElement('div');
+    card.dataset.draggable = '';
+    card.style.transform = 'translate3d(0px, 0px, 0)';
+    const button = document.createElement('button');
+    card.append(button);
+    vi.spyOn(card, 'getBoundingClientRect').mockImplementation(() => {
+      const transform = card.style.transform.match(/translate3d\(([-\d.]+)px,\s*([-\d.]+)px/);
+      return new DOMRect(
+        transform ? parseFloat(transform[1]) : 0,
+        transform ? parseFloat(transform[2]) : 0,
+        window.innerWidth,
+        window.innerHeight,
+      );
+    });
+    document.body.append(card);
+
+    const pointerDown = vi.fn();
+    button.addEventListener('pointerdown', pointerDown);
+    const action = draggable(card, {
+      bounds: { minX: -500, maxX: 500, minY: 0, maxY: 500 },
+    });
+    const originalDescriptor = Object.getOwnPropertyDescriptor(document, 'elementFromPoint');
+    Object.defineProperty(document, 'elementFromPoint', {
+      configurable: true,
+      value: () => button,
+    });
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+      callback(0);
+      return 0;
+    });
+
+    try {
+      const worker = startMockGesture();
+      const now = vi.spyOn(performance, 'now');
+
+      now.mockReturnValue(1000);
+      sendLandmarks(worker, [createIndexPinchLandmarks(0.4)]);
+      now.mockReturnValue(1350);
+      sendLandmarks(worker, [createIndexPinchLandmarks(0.4)]);
+      expect(pointerDown).toHaveBeenCalledOnce();
+
+      const downEvent = pointerDown.mock.calls[0][0] as PointerEvent;
+      const initialRect = card.getBoundingClientRect();
+      const relativeX = (downEvent.clientX - initialRect.left) / initialRect.width;
+      const relativeY = (downEvent.clientY - initialRect.top) / initialRect.height;
+
+      now.mockReturnValue(1400);
+      sendLandmarks(worker, [createIndexPinchLandmarks(0.5)]);
+
+      const rect = card.getBoundingClientRect();
+      expect(Number(card.style.transform.match(/translate3d\(([-\d.]+)px/)?.[1])).toBeGreaterThan(
+        0,
+      );
+      expect(gestureStore.cursorX).toBeCloseTo(rect.left + rect.width * relativeX);
+      expect(gestureStore.cursorY).toBeCloseTo(rect.top + rect.height * relativeY);
+    } finally {
+      action.destroy();
+      if (originalDescriptor) {
+        Object.defineProperty(document, 'elementFromPoint', originalDescriptor);
+      } else {
+        Reflect.deleteProperty(document, 'elementFromPoint');
+      }
+      card.remove();
+    }
+  });
+
   it('resizes only when both hands drag the same resizable card', () => {
     const card = document.createElement('div');
     card.dataset.draggable = '';
@@ -522,6 +641,7 @@ describe('gesture store mouse activity tracking', () => {
 
       expect(phases.map(({ phase }) => phase)).toContain('start');
       expect(pointerDown).not.toHaveBeenCalled();
+      const cursorAnchor = { x: gestureStore.cursorX, y: gestureStore.cursorY };
 
       now.mockReturnValue(400);
       sendHandedLandmarks(
@@ -530,6 +650,8 @@ describe('gesture store mouse activity tracking', () => {
         ['Right', 'Left'],
       );
       expect(phases.some(({ phase, scale }) => phase === 'move' && (scale ?? 0) > 1)).toBe(true);
+      expect(gestureStore.cursorX).toBe(cursorAnchor.x);
+      expect(gestureStore.cursorY).toBe(cursorAnchor.y);
 
       now.mockReturnValue(420);
       sendHandedLandmarks(worker, [createIndexPinchLandmarks(0.25)], ['Left']);
@@ -544,7 +666,7 @@ describe('gesture store mouse activity tracking', () => {
     }
   });
 
-  it('starts resize from a ring pinch on a resizable handle and ends on release', () => {
+  it('starts resize from a ring pinch and keeps the cursor fixed until the hand opens', () => {
     const windowElement = document.createElement('div');
     windowElement.dataset.gestureResizable = '';
     const handle = document.createElement('button');
@@ -576,15 +698,18 @@ describe('gesture store mouse activity tracking', () => {
 
       expect(pointerDown).toHaveBeenCalledOnce();
       expect((pointerDown.mock.calls[0][0] as PointerEvent).pointerType).toBe('gesture-resize');
+      const cursorAnchor = { x: gestureStore.cursorX, y: gestureStore.cursorY };
 
       now.mockReturnValue(1400);
       sendLandmarks(worker, [createRingPinchLandmarks(0.45)]);
       expect(pointerMove).toHaveBeenCalled();
+      expect(gestureStore.cursorX).toBe(cursorAnchor.x);
+      expect(gestureStore.cursorY).toBe(cursorAnchor.y);
 
       now.mockReturnValue(1410);
-      sendLandmarks(worker, [createHandLandmarks(0.4)]);
+      sendLandmarks(worker, [createOpenHandLandmarks(0.4)]);
       now.mockReturnValue(1460);
-      sendLandmarks(worker, [createHandLandmarks(0.4)]);
+      sendLandmarks(worker, [createOpenHandLandmarks(0.4)]);
       expect(pointerUp).toHaveBeenCalledOnce();
     } finally {
       if (originalDescriptor) {
@@ -596,10 +721,20 @@ describe('gesture store mouse activity tracking', () => {
     }
   });
 
-  it('shrinks a draggable element during a fist grab and restores scale on open hand', () => {
+  it('shrinks a draggable element during a fist grab and restores its size on open hand', () => {
     const card = document.createElement('div');
     card.dataset.draggable = '';
     card.style.transform = 'translate3d(0px, 100px, 0)';
+    card.style.width = '200px';
+    card.style.height = '100px';
+    vi.spyOn(card, 'getBoundingClientRect').mockImplementation(() => {
+      const transform = card.style.transform.match(/translate3d\(([-\d.]+)px,\s*([-\d.]+)px/);
+      const x = transform ? parseFloat(transform[1]) : 0;
+      const y = transform ? parseFloat(transform[2]) : 0;
+      const width = Number.parseFloat(card.style.width);
+      const height = Number.parseFloat(card.style.height);
+      return new DOMRect(100 + x, 100 + y, width, height);
+    });
     const button = document.createElement('button');
     card.append(button);
     document.body.append(card);
@@ -631,25 +766,152 @@ describe('gesture store mouse activity tracking', () => {
       now.mockReturnValue(1000);
       sendLandmarks(worker, [createFistLandmarks()]);
       expect(pointerDown).toHaveBeenCalledOnce();
-      expect((pointerDown.mock.calls[0][0] as PointerEvent).pointerType).toBe('gesture-grab');
-      expect(card.style.getPropertyValue('scale')).toBe('0.55');
+      const downEvent = pointerDown.mock.calls[0][0] as PointerEvent;
+      expect(downEvent.pointerType).toBe('gesture-grab');
+      expect(downEvent.clientX).toBe(200);
+      expect(downEvent.clientY).toBe(250);
+      expect(gestureStore.cursorX).toBe(200);
+      expect(gestureStore.cursorY).toBe(250);
+      expect(card.style.width).toBe('110px');
+      expect(card.style.height).toBe('55px');
+      expect(card.getBoundingClientRect().width).toBe(110);
+      expect(card.getBoundingClientRect().height).toBe(55);
 
       now.mockReturnValue(1050);
       sendLandmarks(worker, [createFistLandmarks(0.6)]);
       expect(pointerMove).toHaveBeenCalled();
+      const moveEvent = pointerMove.mock.calls[
+        pointerMove.mock.calls.length - 1
+      ][0] as PointerEvent;
+      const rect = card.getBoundingClientRect();
+      expect(gestureStore.cursorX).toBeCloseTo(rect.left + rect.width / 2);
+      expect(gestureStore.cursorY).toBeCloseTo(rect.top + rect.height / 2);
+      expect(moveEvent.clientX).toBeCloseTo(rect.left + rect.width / 2);
+      expect(moveEvent.clientY).toBeCloseTo(rect.top + rect.height / 2);
 
       now.mockReturnValue(1100);
       sendLandmarks(worker, [createOpenHandLandmarks(0.6)]);
       expect(pointerUp).toHaveBeenCalledOnce();
-      expect(card.style.getPropertyValue('scale')).toBe('');
+      expect(card.style.width).toBe('200px');
+      expect(card.style.height).toBe('100px');
       expect(card.style.transform).not.toBe('translate3d(0px, 100px, 0)');
 
       now.mockReturnValue(1150);
       sendLandmarks(worker, [createFistLandmarks(0.6)]);
-      expect(card.style.getPropertyValue('scale')).toBe('0.55');
+      expect(card.style.width).toBe('110px');
       gestureStore.stopGesture();
       expect(pointerUp).toHaveBeenCalledTimes(2);
-      expect(card.style.getPropertyValue('scale')).toBe('');
+      expect(card.style.width).toBe('200px');
+      expect(card.style.height).toBe('100px');
+    } finally {
+      action.destroy();
+      if (originalDescriptor) {
+        Object.defineProperty(document, 'elementFromPoint', originalDescriptor);
+      } else {
+        Reflect.deleteProperty(document, 'elementFromPoint');
+      }
+      card.remove();
+    }
+  });
+
+  it('hands a fist-grab to the other open hand until it closes and opens again', () => {
+    const card = document.createElement('div');
+    card.dataset.draggable = '';
+    card.style.transform = 'translate3d(0px, 100px, 0)';
+    card.style.width = '200px';
+    card.style.height = '100px';
+    vi.spyOn(card, 'getBoundingClientRect').mockImplementation(() => {
+      const transform = card.style.transform.match(/translate3d\(([-\d.]+)px,\s*([-\d.]+)px/);
+      const x = transform ? parseFloat(transform[1]) : 0;
+      const y = transform ? parseFloat(transform[2]) : 0;
+      return new DOMRect(
+        100 + x,
+        100 + y,
+        Number.parseFloat(card.style.width),
+        Number.parseFloat(card.style.height),
+      );
+    });
+    const button = document.createElement('button');
+    card.append(button);
+    document.body.append(card);
+
+    const pointerDown = vi.fn();
+    const pointerMove = vi.fn();
+    const pointerUp = vi.fn();
+    button.addEventListener('pointerdown', pointerDown);
+    button.addEventListener('pointermove', pointerMove);
+    button.addEventListener('pointerup', pointerUp);
+
+    const action = draggable(card, {
+      bounds: { minX: -500, maxX: 500, minY: 0, maxY: 500 },
+    });
+    const originalDescriptor = Object.getOwnPropertyDescriptor(document, 'elementFromPoint');
+    Object.defineProperty(document, 'elementFromPoint', {
+      configurable: true,
+      value: () => button,
+    });
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+      callback(0);
+      return 0;
+    });
+
+    try {
+      const worker = startMockGesture();
+      const now = vi.spyOn(performance, 'now');
+
+      now.mockReturnValue(1000);
+      sendHandedLandmarks(worker, [createFistLandmarks(0.35)], ['Left']);
+      expect(pointerDown).toHaveBeenCalledOnce();
+      expect(card.style.width).toBe('110px');
+
+      now.mockReturnValue(1050);
+      sendHandedLandmarks(
+        worker,
+        [createFistLandmarks(0.35), createOpenHandLandmarks(0.75)],
+        ['Left', 'Right'],
+      );
+      expect(pointerMove).toHaveBeenCalled();
+      const handedOffTransform = card.style.transform;
+      const handoffMove = pointerMove.mock.calls[
+        pointerMove.mock.calls.length - 1
+      ][0] as PointerEvent;
+      const margins = gestureStore.activeRegion;
+      const expectedReceiverX =
+        ((0.75 - margins.left) / (1 - margins.left - margins.right)) * window.innerWidth;
+      expect(handoffMove.clientX).toBeCloseTo(expectedReceiverX);
+      let rect = card.getBoundingClientRect();
+      expect(gestureStore.cursorX).toBeCloseTo(rect.left + rect.width / 2);
+      expect(gestureStore.cursorY).toBeCloseTo(rect.top + rect.height / 2);
+
+      now.mockReturnValue(1100);
+      sendHandedLandmarks(
+        worker,
+        [createFistLandmarks(0.6), createOpenHandLandmarks(0.75)],
+        ['Left', 'Right'],
+      );
+      expect(card.style.transform).toBe(handedOffTransform);
+      expect(card.style.width).toBe('110px');
+      rect = card.getBoundingClientRect();
+      expect(gestureStore.cursorX).toBeCloseTo(rect.left + rect.width / 2);
+      expect(gestureStore.cursorY).toBeCloseTo(rect.top + rect.height / 2);
+
+      now.mockReturnValue(1150);
+      sendHandedLandmarks(
+        worker,
+        [createFistLandmarks(0.6), createFistLandmarks(0.75)],
+        ['Left', 'Right'],
+      );
+      expect(card.style.width).toBe('110px');
+
+      now.mockReturnValue(1200);
+      sendHandedLandmarks(
+        worker,
+        [createFistLandmarks(0.6), createOpenHandLandmarks(0.75)],
+        ['Left', 'Right'],
+      );
+      expect(pointerUp).toHaveBeenCalledOnce();
+      expect(card.style.width).toBe('200px');
+      expect(card.style.height).toBe('100px');
     } finally {
       action.destroy();
       if (originalDescriptor) {

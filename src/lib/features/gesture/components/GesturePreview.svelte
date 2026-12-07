@@ -547,9 +547,9 @@
     width: 100vw;
     height: 100vh;
     object-fit: cover;
+    transform: scaleX(-1);
     z-index: -5;
     opacity: 0.12;
-    transform: scaleX(-1);
     pointer-events: none;
     filter: grayscale(40%) contrast(115%) brightness(95%);
     transition: opacity 0.5s ease;

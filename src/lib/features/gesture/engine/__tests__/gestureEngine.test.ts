@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { NormalizedLandmark } from '@mediapipe/tasks-vision';
 import { GESTURE_CONFIG } from '../../config/gestureConfig';
-import { detectPrimaryHandGestures } from '../gestureEngine';
+import { areIndexFingerTipsTouching, detectPrimaryHandGestures } from '../gestureEngine';
 
 function createHand(
   indexDistance: number,
@@ -24,6 +24,38 @@ function createHand(
   landmarks[8] = { x: 0.2 + indexDistance * handScale, y: 0.1, z: 0, visibility: 1 };
   landmarks[12] = { x: 0.2 + middleDistance * handScale, y: 0.1, z: 0, visibility: 1 };
   landmarks[16] = { x: 0.2 + ringDistance * handScale, y: 0.1, z: 0, visibility: 1 };
+  return landmarks;
+}
+
+function createIndexPointingHand(): NormalizedLandmark[] {
+  const landmarks = createHand(0.5, 0.6);
+  const wrist = landmarks[0];
+  for (const index of [5, 9, 13, 17]) {
+    landmarks[index] = { ...wrist, y: wrist.y + 0.1 };
+  }
+  for (const index of [8]) {
+    landmarks[index] = { ...wrist, y: wrist.y - 0.2 };
+  }
+  for (const index of [12, 16, 20]) {
+    landmarks[index] = { ...wrist, y: wrist.y + 0.02 };
+  }
+  landmarks[2] = { ...wrist, y: wrist.y + 0.1 };
+  landmarks[4] = { ...wrist, y: wrist.y + 0.05 };
+  return landmarks;
+}
+
+function createClosedFist(): NormalizedLandmark[] {
+  const landmarks: NormalizedLandmark[] = Array.from(
+    { length: GESTURE_CONFIG.hand.landmarkCount },
+    () => ({ x: 0.4, y: 0.5, z: 0, visibility: 1 }),
+  );
+  landmarks[0] = { x: 0.4, y: 0.5, z: 0, visibility: 1 };
+  for (const index of [2, 5, 9, 13, 17]) {
+    landmarks[index] = { x: 0.4, y: 0.4, z: 0, visibility: 1 };
+  }
+  for (const index of [4, 8, 12, 16, 20]) {
+    landmarks[index] = { x: 0.4, y: 0.45, z: 0, visibility: 1 };
+  }
   return landmarks;
 }
 
@@ -50,8 +82,35 @@ describe('detectPrimaryHandGestures characterization', () => {
       ),
     ]);
 
-    expect(result.handPosition.x).toBeCloseTo(0.8);
+    expect(result.handPosition.x).toBeCloseTo(0.2);
     expect(result.handPosition.y).toBeCloseTo(0.6);
+  });
+
+  it('detects an extended index finger', () => {
+    const result = detectPrimaryHandGestures([createIndexPointingHand()]);
+
+    expect(result.isIndexFingerExtended).toBe(true);
+    expect(result.isOpenHand).toBe(false);
+    expect(result.isFist).toBe(false);
+  });
+
+  it('does not require the thumb to be folded for a fist', () => {
+    const closedFist = createClosedFist();
+    const thumbUp = createClosedFist();
+    thumbUp[4] = { x: 0.4, y: 0.1, z: 0, visibility: 1 };
+
+    expect(detectPrimaryHandGestures([closedFist]).isFist).toBe(true);
+    expect(detectPrimaryHandGestures([thumbUp]).isFist).toBe(true);
+  });
+
+  it('detects index fingertips touching within the gesture tolerance', () => {
+    const first = createIndexPointingHand();
+    const second = createIndexPointingHand();
+    second[8] = { ...first[8], x: first[8].x + 0.04 };
+    expect(areIndexFingerTipsTouching(first, second)).toBe(true);
+
+    second[8] = { ...first[8], x: first[8].x + 0.06 };
+    expect(areIndexFingerTipsTouching(first, second)).toBe(false);
   });
 
   it('does not start an index pinch at exactly the start threshold', () => {

@@ -74,6 +74,16 @@ export function draggable(
   function onPointerDown(e: PointerEvent) {
     if (e.button !== 0) return;
     if (activePointerId !== null) return;
+    const target = e.target;
+    const resizeHandle = target instanceof Element ? target.closest('[data-resize-handle]') : null;
+    if (
+      e.pointerType !== 'gesture' &&
+      e.pointerType !== 'gesture-grab' &&
+      resizeHandle &&
+      node.contains(resizeHandle)
+    ) {
+      return;
+    }
 
     if (options?.handle) {
       // ── Handle mode ──────────────────────────────────────────────────────────
@@ -101,9 +111,16 @@ export function draggable(
   function applyBounds(x: number, y: number): { x: number; y: number } {
     if (!options?.bounds) return { x, y };
     const effectiveMinY = Math.max(options.bounds.minY ?? 0, getTopBoundary());
+    const fistGrabRect = node.dataset.fistGrabbed === 'true' ? node.getBoundingClientRect() : null;
+    const maxX = fistGrabRect
+      ? Math.max(options.bounds.minX, window.innerWidth - fistGrabRect.width)
+      : options.bounds.maxX;
+    const maxY = fistGrabRect
+      ? Math.max(effectiveMinY, window.innerHeight - fistGrabRect.height)
+      : options.bounds.maxY;
     return {
-      x: Math.max(options.bounds.minX, Math.min(x, options.bounds.maxX)),
-      y: Math.max(effectiveMinY, Math.min(y, options.bounds.maxY)),
+      x: Math.max(options.bounds.minX, Math.min(x, maxX)),
+      y: Math.max(effectiveMinY, Math.min(y, maxY)),
     };
   }
 

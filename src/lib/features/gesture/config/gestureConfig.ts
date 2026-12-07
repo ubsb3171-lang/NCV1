@@ -145,8 +145,10 @@ export const GESTURE_CONFIG = {
   magnet: {
     /** Placeholder – tune by hand. Enable/disable the magnet feature. */
     enabled: true,
-    /** Placeholder – tune by hand. Distance (px) from raw cursor to nearest button EDGE that triggers snap. 0 = inside only; 4 = tiny contact fringe. */
+    /** Capture distance for regular hoverable targets; resize handles use their wider radius below. */
     captureRadiusPx: 2,
+    /** Larger capture fringe for resize handles. */
+    resizeCaptureRadiusPx: 10,
     /** Placeholder – tune by hand. Distance (px) from raw cursor to nearest button EDGE before the lock releases (small sticky zone just outside the button). */
     releaseRadiusPx: 24,
   },

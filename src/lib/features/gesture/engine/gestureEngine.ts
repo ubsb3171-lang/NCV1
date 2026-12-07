@@ -5,6 +5,8 @@
 import type { NormalizedLandmark } from '@mediapipe/tasks-vision';
 import { GESTURE_CONFIG } from '../config/gestureConfig';
 
+const INDEX_TIP_TOUCH_DISTANCE = 0.05;
+
 /**
  * Semantic result produced by the gesture engine.
  *
@@ -24,6 +26,7 @@ export interface GestureDetectionResult {
   pinchingFinger: 'index' | 'middle' | 'ring' | null;
   pinchDistances: { index: number; middle: number; ring?: number } | null;
   isFist: boolean;
+  isIndexFingerExtended: boolean;
 
   /**
    * Normalized palm position.
@@ -95,6 +98,7 @@ export function detectPrimaryHandGestures(
     pinchingFinger: null,
     pinchDistances: null,
     isFist: false,
+    isIndexFingerExtended: false,
     handPosition: {
       x: 0,
       y: 0,
@@ -141,15 +145,10 @@ export function detectPrimaryHandGestures(
     },
   ];
 
-  let extendedCount = 0;
-
-  for (const finger of fingers) {
-    if (
-      isFingerExtended(primary, finger.mcp, finger.tip, GESTURE_CONFIG.openHand.extensionThreshold)
-    ) {
-      extendedCount += 1;
-    }
-  }
+  const extendedFingers = fingers.map((finger) =>
+    isFingerExtended(primary, finger.mcp, finger.tip, GESTURE_CONFIG.openHand.extensionThreshold),
+  );
+  const extendedCount = extendedFingers.filter(Boolean).length;
 
   const isOpenHand = extendedCount >= GESTURE_CONFIG.openHand.minExtendedFingers;
 
@@ -214,7 +213,7 @@ export function detectPrimaryHandGestures(
   const wrist = primary[0];
   const middleMcp = primary[9];
 
-  const palmX = 1 - (wrist.x + middleMcp.x) / 2;
+  const palmX = (wrist.x + middleMcp.x) / 2;
   const palmY = (wrist.y + middleMcp.y) / 2;
 
   const handPosition = {
@@ -229,6 +228,17 @@ export function detectPrimaryHandGestures(
     pinchingFinger,
     pinchDistances: { index: indexDistance, middle: middleDistance, ring: ringDistance },
     isFist,
+    isIndexFingerExtended: extendedFingers[0],
     handPosition,
   };
+}
+
+export function areIndexFingerTipsTouching(
+  firstHand: NormalizedLandmark[],
+  secondHand: NormalizedLandmark[],
+): boolean {
+  const firstTip = firstHand[8];
+  const secondTip = secondHand[8];
+  if (!firstTip || !secondTip) return false;
+  return Math.hypot(firstTip.x - secondTip.x, firstTip.y - secondTip.y) <= INDEX_TIP_TOUCH_DISTANCE;
 }

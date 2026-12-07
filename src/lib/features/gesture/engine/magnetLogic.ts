@@ -7,6 +7,8 @@ import type { MagnetTarget } from '../utils/magnetRegistry';
 export interface MagnetConfig {
   /** Placeholder – tune by hand. Radius (px) within which the cursor snaps to a target. */
   captureRadiusPx: number;
+  /** Optional wider capture radius for resize handles. */
+  resizeCaptureRadiusPx?: number;
   /** Placeholder – tune by hand. Radius (px) of raw cursor from the locked target's nearest edge before the lock releases. */
   releaseRadiusPx: number;
   /** Whether the magnet feature is enabled at all. */
@@ -72,17 +74,19 @@ export class MagnetLogic {
     // ── Capture check ──────────────────────────────────────
     // Capture uses edge-distance (distToRect): the cursor must actually enter
     // (or nearly enter) the button's bounding box before snapping.
-    // captureRadiusPx is a small fringe (≈4 px) so it only triggers on contact.
+    // Resize handles use a wider fringe so their narrow hit areas are easier to catch.
     if (this.lockedEl === null) {
-      let bestDist = cfg.captureRadiusPx;
+      let bestDist = Infinity;
       let bestTarget: MagnetTarget | null = null;
 
       for (const t of targets) {
         // Gap: skip data-magnet-off elements
         if (t.el.closest('[data-magnet-off]')) continue;
-        // Edge-distance: 0 when cursor is inside the rect
+        const captureRadius = t.el.matches('[data-resize-handle]')
+          ? (cfg.resizeCaptureRadiusPx ?? cfg.captureRadiusPx)
+          : cfg.captureRadiusPx;
         const d = distToRect(rawX, rawY, t.rect);
-        if (d < bestDist) {
+        if (d < captureRadius && d < bestDist) {
           bestDist = d;
           bestTarget = t;
         }
