@@ -42,19 +42,6 @@ export function draggable(
     return match ? { x: parseFloat(match[1]), y: parseFloat(match[2]) } : { x: 0, y: 0 };
   }
 
-  /** Shared interactive-element guard used by both handle and no-handle modes. */
-  function isInteractive(tgt: HTMLElement): boolean {
-    return (
-      ['INPUT', 'TEXTAREA', 'BUTTON', 'A', 'SELECT'].includes(tgt.tagName) ||
-      !!tgt.closest('button') ||
-      !!tgt.closest('a') ||
-      // Elements (or their ancestors) can opt out of dragging with data-no-drag.
-      // Use this on scrollable content areas (e.g. chat feed) so scroll/text
-      // interaction still works while the rest of the card is freely draggable.
-      !!tgt.closest('[data-no-drag]')
-    );
-  }
-
   /**
    * Commits to dragging: records current transform, calls onStart, re-applies
    * transform to cancel any Svelte $effect overwrite, and adds the dragging class.
@@ -87,9 +74,6 @@ export function draggable(
   function onPointerDown(e: PointerEvent) {
     if (e.button !== 0) return;
     if (activePointerId !== null) return;
-
-    const tgt = e.target as HTMLElement;
-    if (e.pointerType !== 'gesture' && isInteractive(tgt)) return;
 
     if (options?.handle) {
       // ── Handle mode ──────────────────────────────────────────────────────────

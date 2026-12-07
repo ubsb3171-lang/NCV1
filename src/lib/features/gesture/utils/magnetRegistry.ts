@@ -10,45 +10,58 @@ export interface MagnetTarget {
 let _targets: MagnetTarget[] = [];
 let _observer: ResizeObserver | null = null;
 let _mutationObserver: MutationObserver | null = null;
+let _isInitialized = false;
 
 function refreshAll() {
-  _targets = Array.from(document.querySelectorAll<HTMLElement>('.gesture-hoverable')).map(
-    (el) => ({ el, rect: el.getBoundingClientRect() }),
-  );
+  _targets = Array.from(document.querySelectorAll<HTMLElement>('.gesture-hoverable')).map((el) => ({
+    el,
+    rect: el.getBoundingClientRect(),
+  }));
 }
 
 /** Call once when the gesture engine starts. */
 export function magnetRegistryInit(): void {
-  if (_observer) return;
-  if (typeof ResizeObserver === 'undefined') return; // jsdom / test env
+  if (_isInitialized || typeof document === 'undefined') return;
+  _isInitialized = true;
 
   refreshAll();
 
-  // Re-cache when any gesture-hoverable element resizes.
-  _observer = new ResizeObserver(() => refreshAll());
-
-  // Re-scan when elements are added/removed from the DOM.
-  _mutationObserver = new MutationObserver(() => {
-    refreshAll();
-    // Watch newly added .gesture-hoverable elements.
+  if (typeof ResizeObserver !== 'undefined') {
+    _observer = new ResizeObserver(() => refreshAll());
     for (const el of document.querySelectorAll<HTMLElement>('.gesture-hoverable')) {
       _observer?.observe(el);
     }
-  });
-
-  for (const el of document.querySelectorAll<HTMLElement>('.gesture-hoverable')) {
-    _observer.observe(el);
   }
 
-  _mutationObserver.observe(document.body, { childList: true, subtree: true });
+  if (typeof MutationObserver !== 'undefined') {
+    _mutationObserver = new MutationObserver(() => {
+      refreshAll();
+      for (const el of document.querySelectorAll<HTMLElement>('.gesture-hoverable')) {
+        _observer?.observe(el);
+      }
+    });
+
+    _mutationObserver.observe(document.body, { childList: true, subtree: true });
+  }
+
+  window.addEventListener('pointerup', refreshAll);
+  window.addEventListener('pointercancel', refreshAll);
+  window.addEventListener('resize', refreshAll);
+  document.addEventListener('scroll', refreshAll, true);
 }
 
 /** Call once when the gesture engine stops. */
 export function magnetRegistryDispose(): void {
+  if (!_isInitialized) return;
+  _isInitialized = false;
   _observer?.disconnect();
   _observer = null;
   _mutationObserver?.disconnect();
   _mutationObserver = null;
+  window.removeEventListener('pointerup', refreshAll);
+  window.removeEventListener('pointercancel', refreshAll);
+  window.removeEventListener('resize', refreshAll);
+  document.removeEventListener('scroll', refreshAll, true);
   _targets = [];
 }
 

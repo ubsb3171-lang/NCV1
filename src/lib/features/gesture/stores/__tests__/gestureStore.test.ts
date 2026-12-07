@@ -103,6 +103,32 @@ describe('gesture store mouse activity tracking', () => {
     return landmarks;
   }
 
+  function createFistLandmarks(palmX = 0.4) {
+    const landmarks = createHandLandmarks(palmX);
+    const wristX = landmarks[0].x;
+    for (const index of [5, 9, 13, 17]) {
+      landmarks[index] = { x: wristX, y: 0.4, z: 0 };
+    }
+    for (const index of [8, 12, 16, 20]) {
+      landmarks[index] = { x: wristX, y: 0.45, z: 0 };
+    }
+    landmarks[4] = { x: wristX, y: 0.35, z: 0 };
+    return landmarks;
+  }
+
+  function createOpenHandLandmarks(palmX = 0.4) {
+    const landmarks = createHandLandmarks(palmX);
+    const wristX = landmarks[0].x;
+    for (const index of [5, 9, 13, 17]) {
+      landmarks[index] = { x: wristX, y: 0.4, z: 0 };
+    }
+    for (const index of [8, 12, 16, 20]) {
+      landmarks[index] = { x: wristX, y: 0.25, z: 0 };
+    }
+    landmarks[4] = { x: wristX, y: 0.65, z: 0 };
+    return landmarks;
+  }
+
   function sendLandmarks(
     worker: MockWorker,
     landmarks: Array<Array<{ x: number; y: number; z: number }>>,
@@ -567,6 +593,71 @@ describe('gesture store mouse activity tracking', () => {
         Reflect.deleteProperty(document, 'elementFromPoint');
       }
       windowElement.remove();
+    }
+  });
+
+  it('shrinks a draggable element during a fist grab and restores scale on open hand', () => {
+    const card = document.createElement('div');
+    card.dataset.draggable = '';
+    card.style.transform = 'translate3d(0px, 100px, 0)';
+    const button = document.createElement('button');
+    card.append(button);
+    document.body.append(card);
+
+    const pointerDown = vi.fn();
+    const pointerMove = vi.fn();
+    const pointerUp = vi.fn();
+    button.addEventListener('pointerdown', pointerDown);
+    button.addEventListener('pointermove', pointerMove);
+    button.addEventListener('pointerup', pointerUp);
+
+    const action = draggable(card, {
+      bounds: { minX: -500, maxX: 500, minY: 0, maxY: 500 },
+    });
+    const originalDescriptor = Object.getOwnPropertyDescriptor(document, 'elementFromPoint');
+    Object.defineProperty(document, 'elementFromPoint', {
+      configurable: true,
+      value: () => button,
+    });
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+      callback(0);
+      return 0;
+    });
+
+    try {
+      const worker = startMockGesture();
+      const now = vi.spyOn(performance, 'now');
+
+      now.mockReturnValue(1000);
+      sendLandmarks(worker, [createFistLandmarks()]);
+      expect(pointerDown).toHaveBeenCalledOnce();
+      expect((pointerDown.mock.calls[0][0] as PointerEvent).pointerType).toBe('gesture-grab');
+      expect(card.style.getPropertyValue('scale')).toBe('0.55');
+
+      now.mockReturnValue(1050);
+      sendLandmarks(worker, [createFistLandmarks(0.6)]);
+      expect(pointerMove).toHaveBeenCalled();
+
+      now.mockReturnValue(1100);
+      sendLandmarks(worker, [createOpenHandLandmarks(0.6)]);
+      expect(pointerUp).toHaveBeenCalledOnce();
+      expect(card.style.getPropertyValue('scale')).toBe('');
+      expect(card.style.transform).not.toBe('translate3d(0px, 100px, 0)');
+
+      now.mockReturnValue(1150);
+      sendLandmarks(worker, [createFistLandmarks(0.6)]);
+      expect(card.style.getPropertyValue('scale')).toBe('0.55');
+      gestureStore.stopGesture();
+      expect(pointerUp).toHaveBeenCalledTimes(2);
+      expect(card.style.getPropertyValue('scale')).toBe('');
+    } finally {
+      action.destroy();
+      if (originalDescriptor) {
+        Object.defineProperty(document, 'elementFromPoint', originalDescriptor);
+      } else {
+        Reflect.deleteProperty(document, 'elementFromPoint');
+      }
+      card.remove();
     }
   });
 

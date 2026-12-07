@@ -94,6 +94,31 @@ describe('GestureStateMachine', () => {
     expect(actions.some(({ type }) => type === 'DRAG_START')).toBe(false);
   });
 
+  it('grabs on a fist, follows it, and releases only when the hand opens', () => {
+    const actions: GestureActionEvent[] = [];
+    const machine = new GestureStateMachine((action) => actions.push(action));
+    const fist = (x: number) =>
+      detection({
+        isFist: true,
+        handPosition: { x, y: 0.5 },
+        pinchDistances: { index: 1, middle: 1, ring: 0.1 },
+      });
+
+    machine.update(fist(0.4), 1000);
+    machine.update(fist(0.5), 1020);
+    machine.update(detection({ handPosition: { x: 0.6, y: 0.5 } }), 1030);
+
+    expect(machine.getState()).toBe('GRABBING');
+    expect(actions.filter(({ type }) => type === 'GRAB_START')).toHaveLength(1);
+    expect(actions.filter(({ type }) => type === 'GRAB_MOVE')).toHaveLength(2);
+    expect(actions.some(({ type }) => type === 'RESIZE_START')).toBe(false);
+
+    machine.update(detection({ isOpenHand: true }), 1040);
+
+    expect(machine.getState()).toBe('DWELL_PENDING');
+    expect(actions.filter(({ type }) => type === 'GRAB_END')).toHaveLength(1);
+  });
+
   it('emits exactly one click for a middle pinch held for three seconds at 30 fps', () => {
     const actions: GestureActionEvent[] = [];
     const machine = new GestureStateMachine((action) => actions.push(action));

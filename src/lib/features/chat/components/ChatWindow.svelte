@@ -88,10 +88,7 @@
   let isDocked = $derived(dockState.dockedWindows.includes(title));
   let dockIndex = $derived(dockState.dockedWindows.indexOf(title));
 
-  // Full-card drag: no handle — the entire card is draggable.
-  // Interactive zones (chat feed, inputs, buttons) opt out via data-no-drag
-  // in the template, and the draggable action uses a movement threshold (5px)
-  // so small clicks don't start an accidental drag.
+  // Full-card drag uses a movement threshold so clicks remain usable.
 
   function updateBounds() {
     if (typeof window === 'undefined') return;
@@ -105,7 +102,7 @@
   }
 
   function handleResizeStart(direction: ResizeDirection, event: PointerEvent) {
-    if (event.pointerType === 'gesture') return;
+    if (event.pointerType === 'gesture' || event.pointerType === 'gesture-grab') return;
     if (event.button !== 0 || isDocked) return;
     event.preventDefault();
     event.stopPropagation();
@@ -356,7 +353,7 @@
     {#each RESIZE_HANDLES as handle (handle.direction)}
       <button
         type="button"
-        class="resize-handle resize-{handle.direction}"
+        class="resize-handle resize-{handle.direction} gesture-hoverable"
         data-resize-handle={handle.direction}
         aria-label={handle.label}
         tabindex="-1"
@@ -512,9 +509,9 @@
 
   .resize-n,
   .resize-s {
-    left: 48px;
-    right: 48px;
-    height: 32px;
+    left: 24px;
+    right: 24px;
+    height: 16px;
   }
 
   .resize-n {
@@ -527,9 +524,9 @@
 
   .resize-e,
   .resize-w {
-    top: 48px;
-    bottom: 48px;
-    width: 32px;
+    top: 24px;
+    bottom: 24px;
+    width: 16px;
   }
 
   .resize-e {
@@ -544,8 +541,8 @@
   .resize-nw,
   .resize-se,
   .resize-sw {
-    width: 48px;
-    height: 48px;
+    width: 24px;
+    height: 24px;
   }
 
   .resize-ne {

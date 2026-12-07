@@ -253,7 +253,8 @@ let videoElement: HTMLVideoElement | null = null;
 let isProcessing = false;
 const dragTargets = new Map<number, Element>();
 const dragPositions = new Map<number, { x: number; y: number }>();
-const dragPointerTypes = new Map<number, 'gesture' | 'gesture-resize'>();
+const dragPointerTypes = new Map<number, 'gesture' | 'gesture-resize' | 'gesture-grab'>();
+const fistGrabTargets = new Map<number, { target: HTMLElement; previousScale: string }>();
 let pointerSide: HandSide | null = null;
 let secondaryHandPosition: { x: number; y: number } | null = null;
 let bimanualCandidateTarget: HTMLElement | null = null;
@@ -301,7 +302,7 @@ function dispatchSyntheticEvents(
   y: number,
   pointerId: number,
   targetOverride?: Element | null,
-  gesturePointerType: 'gesture' | 'gesture-resize' = 'gesture',
+  gesturePointerType: 'gesture' | 'gesture-resize' | 'gesture-grab' = 'gesture',
 ) {
   const isDown = type === 'down';
   const isUp = type === 'up';
@@ -379,8 +380,19 @@ function endPointerDrag(pointerId: number) {
   }
 }
 
+function endFistGrab(pointerId: number) {
+  const grab = fistGrabTargets.get(pointerId);
+  if (!grab) return;
+
+  endPointerDrag(pointerId);
+  if (grab.previousScale) grab.target.style.setProperty('scale', grab.previousScale);
+  else grab.target.style.removeProperty('scale');
+  fistGrabTargets.delete(pointerId);
+}
+
 function forceEndDockDrag() {
   handLossGrace.cancel();
+  for (const pointerId of Array.from(fistGrabTargets.keys())) endFistGrab(pointerId);
   const activePointerIds = Array.from(dragTargets.keys());
   for (const pointerId of activePointerIds) endPointerDrag(pointerId);
   endBimanualResize();
@@ -637,8 +649,49 @@ function beginSecondaryDrag(side: HandSide) {
   }
 }
 
+function beginFistGrab(side: HandSide) {
+  const pointerId = pointerIdForSide(side);
+  if (
+    side !== pointerSide ||
+    !isHandDetected ||
+    isMouseActive ||
+    cursorSource !== 'gesture' ||
+    gestureWebTabOwnsInput ||
+    dragTargets.has(pointerId)
+  ) {
+    return;
+  }
+
+  const hit = draggableHitAtPoint(cursorX, cursorY);
+  if (!hit) return;
+
+  const previousScale = hit.target.style.getPropertyValue('scale');
+  hit.target.style.setProperty('scale', '0.55');
+  fistGrabTargets.set(pointerId, { target: hit.target, previousScale });
+  dispatchSyntheticEvents('down', cursorX, cursorY, pointerId, hit.hit, 'gesture-grab');
+
+  if (!dragTargets.has(pointerId)) {
+    if (previousScale) hit.target.style.setProperty('scale', previousScale);
+    else hit.target.style.removeProperty('scale');
+    fistGrabTargets.delete(pointerId);
+  }
+}
+
 // ─── State Machine Callback ──────────────────────────────
 function onGestureAction(action: GestureActionEvent, side: HandSide) {
+  if (action.type === 'GRAB_START') {
+    beginFistGrab(side);
+    return;
+  }
+
+  if (action.type === 'GRAB_MOVE') return;
+
+  if (action.type === 'GRAB_END') {
+    const pointerId = pointerIdForSide(side);
+    if (fistGrabTargets.has(pointerId)) endFistGrab(pointerId);
+    return;
+  }
+
   if (action.type === 'RESIZE_START') {
     if (isHandDetected && cursorSource === 'gesture' && !isMouseActive && !gestureWebTabOwnsInput) {
       const handle = resizeHandleAtPointer();
@@ -1308,6 +1361,7 @@ export function stopGesture() {
   dragTargets.clear();
   dragPositions.clear();
   dragPointerTypes.clear();
+  fistGrabTargets.clear();
   pointerSide = null;
   secondaryHandPosition = null;
   bimanualCandidateTarget = null;

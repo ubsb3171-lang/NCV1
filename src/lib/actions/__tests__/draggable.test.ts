@@ -229,7 +229,7 @@ describe('draggable – titlebar clamp', () => {
   // -------------------------------------------------------------------------
   // Test 7 – No drag starts on button click
   // -------------------------------------------------------------------------
-  it('does not start dragging when clicking a button inside the element', () => {
+  it('does not move the card for a button press with no pointer movement', () => {
     const el = document.createElement('div');
     el.style.transform = 'translate3d(0px, 100px, 0)';
     document.body.appendChild(el);
@@ -241,25 +241,37 @@ describe('draggable – titlebar clamp', () => {
       bounds: { minX: -500, maxX: 500, minY: 0, maxY: 500 },
     });
 
-    // Fire pointerdown on the button
-    btn.dispatchEvent(
-      new PointerEvent('pointerdown', {
-        bubbles: true,
-        button: 0,
-        clientX: 50,
-        clientY: 100,
-        pointerId: 1,
-      }),
-    );
-    pointermove(50, 10);
+    pointerdown(btn, 50, 100);
+    pointerup(50, 100);
 
-    // Transform should be unchanged — no drag started
-    const pos = getTranslate(el);
-    // y stays at 100 (initial)
-    expect(pos?.y).toBe(100);
+    expect(getTranslate(el)?.y).toBe(100);
 
     action.destroy();
     btn.remove();
+    el.remove();
+  });
+
+  it('allows mouse dragging from a button or data-no-drag area after the threshold', () => {
+    const el = document.createElement('div');
+    el.style.transform = 'translate3d(0px, 100px, 0)';
+    document.body.appendChild(el);
+    const noDragArea = document.createElement('div');
+    noDragArea.dataset.noDrag = '';
+    const button = document.createElement('button');
+    noDragArea.appendChild(button);
+    el.appendChild(noDragArea);
+
+    const action = draggable(el, {
+      bounds: { minX: -500, maxX: 500, minY: 0, maxY: 500 },
+    });
+
+    pointerdown(button, 50, 100);
+    pointermove(70, 100);
+
+    expect(getTranslate(el)?.x).toBe(20);
+
+    pointerup(70, 100);
+    action.destroy();
     el.remove();
   });
 

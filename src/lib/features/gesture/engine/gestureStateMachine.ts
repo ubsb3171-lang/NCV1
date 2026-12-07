@@ -19,6 +19,7 @@ export type InteractionState =
   | 'PINCH_RING'
   | 'DRAGGING'
   | 'RESIZING'
+  | 'GRABBING'
   | 'COOLDOWN';
 
 export type GestureActionEvent =
@@ -54,6 +55,17 @@ export type GestureActionEvent =
     }
   | {
       type: 'RESIZE_END';
+    }
+  | {
+      type: 'GRAB_START';
+    }
+  | {
+      type: 'GRAB_MOVE';
+      dx: number;
+      dy: number;
+    }
+  | {
+      type: 'GRAB_END';
     };
 
 type ActionCallback = (event: GestureActionEvent) => void;
@@ -145,6 +157,8 @@ export class GestureStateMachine {
         });
       } else if (this.state === 'RESIZING') {
         this.onAction({ type: 'RESIZE_END' });
+      } else if (this.state === 'GRABBING') {
+        this.onAction({ type: 'GRAB_END' });
       }
 
       this.reset();
@@ -153,14 +167,17 @@ export class GestureStateMachine {
 
     const position = detection.handPosition;
     this.addClickCursorSample(cursorPositionPx, now);
-    const pinchingFinger = detection.pinchDistances
-      ? this.pinchState.update(
-          detection.pinchDistances.index,
-          detection.pinchDistances.middle,
-          now,
-          detection.pinchDistances.ring,
-        )
-      : detection.pinchingFinger;
+    const pinchingFinger = detection.isFist
+      ? null
+      : detection.pinchDistances
+        ? this.pinchState.update(
+            detection.pinchDistances.index,
+            detection.pinchDistances.middle,
+            now,
+            detection.pinchDistances.ring,
+          )
+        : detection.pinchingFinger;
+    if (detection.isFist) this.pinchState.reset();
     const currentDetection = detection.pinchDistances
       ? { ...detection, isPinching: pinchingFinger !== null, pinchingFinger }
       : detection;
@@ -171,6 +188,30 @@ export class GestureStateMachine {
       x: position.x,
       y: position.y,
     });
+
+    if (this.state === 'GRABBING') {
+      if (detection.isOpenHand) {
+        this.onAction({ type: 'GRAB_END' });
+        this.transitionTo('HOVER');
+        this.startDwell(position, now);
+        return;
+      }
+
+      const dx = position.x - this.lastPosition.x;
+      const dy = position.y - this.lastPosition.y;
+      this.lastPosition = { ...position };
+      this.onAction({ type: 'GRAB_MOVE', dx, dy });
+      return;
+    }
+
+    if (detection.isFist) {
+      if (this.state === 'DRAGGING') this.onAction({ type: 'DRAG_END' });
+      if (this.state === 'RESIZING') this.onAction({ type: 'RESIZE_END' });
+      this.transitionTo('GRABBING');
+      this.lastPosition = { ...position };
+      this.onAction({ type: 'GRAB_START' });
+      return;
+    }
 
     // ---------------------------------------------------------------
     // Pinch
