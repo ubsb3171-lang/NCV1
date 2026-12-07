@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { draggable } from '$lib/actions/draggable';
 import { gestureStore } from '../gestureStore.svelte';
 
 const originalElementFromPoint = document.elementFromPoint;
@@ -85,8 +86,8 @@ describe('gesture store mouse activity tracking', () => {
     return landmarks;
   }
 
-  function createIndexPinchLandmarks() {
-    const landmarks = createHandLandmarks(0.4);
+  function createIndexPinchLandmarks(palmX = 0.4) {
+    const landmarks = createHandLandmarks(palmX);
     const wristX = landmarks[0].x;
     landmarks[4] = { x: wristX, y: 0.35, z: 0 };
     landmarks[8] = { x: wristX, y: 0.35, z: 0 };
@@ -100,6 +101,22 @@ describe('gesture store mouse activity tracking', () => {
   ) {
     worker.onmessage?.({
       data: { type: 'results', results: { landmarks } },
+    } as MessageEvent);
+  }
+
+  function sendHandedLandmarks(
+    worker: MockWorker,
+    hands: Array<Array<{ x: number; y: number; z: number }>>,
+    labels: string[],
+  ) {
+    worker.onmessage?.({
+      data: {
+        type: 'results',
+        results: {
+          landmarks: hands,
+          handedness: labels.map((categoryName) => [{ categoryName }]),
+        },
+      },
     } as MessageEvent);
   }
 
@@ -280,6 +297,216 @@ describe('gesture store mouse activity tracking', () => {
     sendLandmarks(worker, [createHandLandmarks(0.9)]);
     expect(gestureStore.lastGesturePos.x).toBeGreaterThan(nextFrame.x);
     expect(gestureStore.lastGesturePos.x).toBeGreaterThan(window.innerWidth * 0.85);
+  });
+
+  it('uses the physical right hand for the cursor and lets the left hand click it', () => {
+    const button = document.createElement('button');
+    const click = vi.fn();
+    button.addEventListener('click', click);
+    document.body.append(button);
+    const originalDescriptor = Object.getOwnPropertyDescriptor(document, 'elementFromPoint');
+    Object.defineProperty(document, 'elementFromPoint', {
+      configurable: true,
+      value: () => button,
+    });
+
+    try {
+      const worker = startMockGesture();
+      const now = vi.spyOn(performance, 'now');
+      const rightHand = createHandLandmarks(0.35);
+      const leftHand = createMiddlePinchLandmarks(0.8);
+
+      for (let timestamp = 0; timestamp <= 200; timestamp += 20) {
+        now.mockReturnValue(timestamp);
+        // The camera frames are unmirrored, so MediaPipe's labels are opposite
+        // to the physical hands. The physical left hand is listed first here.
+        sendHandedLandmarks(worker, [leftHand, rightHand], ['Right', 'Left']);
+      }
+
+      expect(gestureStore.cursorSource).toBe('gesture');
+      expect(gestureStore.lastGesturePos.x).toBeLessThan(window.innerWidth * 0.6);
+      expect(click).toHaveBeenCalledOnce();
+    } finally {
+      if (originalDescriptor) {
+        Object.defineProperty(document, 'elementFromPoint', originalDescriptor);
+      } else {
+        Reflect.deleteProperty(document, 'elementFromPoint');
+      }
+      button.remove();
+    }
+  });
+
+  it('drags two different elements independently with both hands', () => {
+    const first = document.createElement('div');
+    const second = document.createElement('div');
+    first.dataset.draggable = '';
+    second.dataset.draggable = '';
+    first.style.transform = 'translate3d(0px, 100px, 0)';
+    second.style.transform = 'translate3d(100px, 100px, 0)';
+    document.body.append(first, second);
+
+    const firstDown = vi.fn();
+    const secondDown = vi.fn();
+    first.addEventListener('pointerdown', firstDown);
+    second.addEventListener('pointerdown', secondDown);
+    const firstAction = draggable(first, {
+      bounds: { minX: -500, maxX: 500, minY: 0, maxY: 500 },
+    });
+    const secondAction = draggable(second, {
+      bounds: { minX: -500, maxX: 500, minY: 0, maxY: 500 },
+    });
+
+    const originalDescriptor = Object.getOwnPropertyDescriptor(document, 'elementFromPoint');
+    Object.defineProperty(document, 'elementFromPoint', {
+      configurable: true,
+      value: (x: number) => (x < window.innerWidth / 2 ? first : second),
+    });
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+      callback(0);
+      return 0;
+    });
+
+    try {
+      const worker = startMockGesture();
+      const now = vi.spyOn(performance, 'now');
+
+      now.mockReturnValue(0);
+      sendHandedLandmarks(
+        worker,
+        [createIndexPinchLandmarks(0.75), createIndexPinchLandmarks(0.25)],
+        ['Right', 'Left'],
+      );
+      now.mockReturnValue(350);
+      sendHandedLandmarks(
+        worker,
+        [createIndexPinchLandmarks(0.75), createIndexPinchLandmarks(0.25)],
+        ['Right', 'Left'],
+      );
+
+      expect(firstDown).toHaveBeenCalledOnce();
+      expect(secondDown).toHaveBeenCalledOnce();
+      expect((firstDown.mock.calls[0][0] as PointerEvent).pointerId).toBe(1);
+      expect((secondDown.mock.calls[0][0] as PointerEvent).pointerId).toBe(2);
+
+      now.mockReturnValue(400);
+      sendHandedLandmarks(
+        worker,
+        [createIndexPinchLandmarks(0.65), createIndexPinchLandmarks(0.35)],
+        ['Right', 'Left'],
+      );
+      expect(Number(first.style.transform.match(/translate3d\(([-\d.]+)px/)?.[1])).toBeGreaterThan(
+        0,
+      );
+      expect(Number(second.style.transform.match(/translate3d\(([-\d.]+)px/)?.[1])).toBeLessThan(
+        100,
+      );
+    } finally {
+      firstAction.destroy();
+      secondAction.destroy();
+      if (originalDescriptor) {
+        Object.defineProperty(document, 'elementFromPoint', originalDescriptor);
+      } else {
+        Reflect.deleteProperty(document, 'elementFromPoint');
+      }
+      first.remove();
+      second.remove();
+    }
+  });
+
+  it('hands a right-hovered draggable card over to the left hand', () => {
+    const card = document.createElement('div');
+    card.dataset.draggable = '';
+    card.style.transform = 'translate3d(0px, 100px, 0)';
+    document.body.append(card);
+    const action = draggable(card, {
+      bounds: { minX: -500, maxX: 500, minY: 0, maxY: 500 },
+    });
+
+    const originalDescriptor = Object.getOwnPropertyDescriptor(document, 'elementFromPoint');
+    Object.defineProperty(document, 'elementFromPoint', {
+      configurable: true,
+      value: () => card,
+    });
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+      callback(0);
+      return 0;
+    });
+
+    try {
+      const worker = startMockGesture();
+      const now = vi.spyOn(performance, 'now');
+      const rightHand = createHandLandmarks(0.35);
+
+      now.mockReturnValue(0);
+      sendHandedLandmarks(worker, [createIndexPinchLandmarks(0.65), rightHand], ['Right', 'Left']);
+      now.mockReturnValue(350);
+      sendHandedLandmarks(worker, [createIndexPinchLandmarks(0.65), rightHand], ['Right', 'Left']);
+      now.mockReturnValue(400);
+      sendHandedLandmarks(worker, [createIndexPinchLandmarks(0.75), rightHand], ['Right', 'Left']);
+
+      const x = Number(card.style.transform.match(/translate3d\(([-\d.]+)px/)?.[1]);
+      expect(x).toBeGreaterThan(0);
+    } finally {
+      action.destroy();
+      if (originalDescriptor) {
+        Object.defineProperty(document, 'elementFromPoint', originalDescriptor);
+      } else {
+        Reflect.deleteProperty(document, 'elementFromPoint');
+      }
+      card.remove();
+    }
+  });
+
+  it('resizes only when both hands drag the same resizable card', () => {
+    const card = document.createElement('div');
+    card.dataset.draggable = '';
+    card.dataset.gestureResizable = '';
+    document.body.append(card);
+    const phases: Array<{ phase: string; scale?: number }> = [];
+    card.addEventListener('nova-gesture-resize', (event) => {
+      phases.push((event as CustomEvent<{ phase: string; scale?: number }>).detail);
+    });
+    const pointerDown = vi.fn();
+    card.addEventListener('pointerdown', pointerDown);
+
+    const originalDescriptor = Object.getOwnPropertyDescriptor(document, 'elementFromPoint');
+    Object.defineProperty(document, 'elementFromPoint', {
+      configurable: true,
+      value: () => card,
+    });
+
+    try {
+      const worker = startMockGesture();
+      const now = vi.spyOn(performance, 'now');
+      const handsAtCenter = [createIndexPinchLandmarks(0.65), createIndexPinchLandmarks(0.35)];
+
+      now.mockReturnValue(0);
+      sendHandedLandmarks(worker, handsAtCenter, ['Right', 'Left']);
+      now.mockReturnValue(350);
+      sendHandedLandmarks(worker, handsAtCenter, ['Right', 'Left']);
+
+      expect(phases.map(({ phase }) => phase)).toContain('start');
+      expect(pointerDown).not.toHaveBeenCalled();
+
+      now.mockReturnValue(400);
+      sendHandedLandmarks(
+        worker,
+        [createIndexPinchLandmarks(0.75), createIndexPinchLandmarks(0.25)],
+        ['Right', 'Left'],
+      );
+      expect(phases.some(({ phase, scale }) => phase === 'move' && (scale ?? 0) > 1)).toBe(true);
+
+      now.mockReturnValue(420);
+      sendHandedLandmarks(worker, [createIndexPinchLandmarks(0.25)], ['Left']);
+      expect(phases.map(({ phase }) => phase)).toContain('end');
+    } finally {
+      if (originalDescriptor) {
+        Object.defineProperty(document, 'elementFromPoint', originalDescriptor);
+      } else {
+        Reflect.deleteProperty(document, 'elementFromPoint');
+      }
+      card.remove();
+    }
   });
 
   it('suppresses pinch clicks while the reacquisition offset is still over 12px', () => {

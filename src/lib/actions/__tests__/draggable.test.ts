@@ -287,4 +287,37 @@ describe('draggable – titlebar clamp', () => {
     action.destroy();
     el.remove();
   });
+
+  it('routes concurrent pointer moves only to the drag owned by that pointer', () => {
+    const first = document.createElement('div');
+    const second = document.createElement('div');
+    first.style.transform = 'translate3d(0px, 100px, 0)';
+    second.style.transform = 'translate3d(100px, 100px, 0)';
+    document.body.append(first, second);
+
+    const firstAction = draggable(first, {
+      bounds: { minX: -500, maxX: 500, minY: 0, maxY: 500 },
+    });
+    const secondAction = draggable(second, {
+      bounds: { minX: -500, maxX: 500, minY: 0, maxY: 500 },
+    });
+
+    pointerdown(first, 50, 100, 1);
+    pointerdown(second, 150, 100, 2);
+    pointermove(70, 100, 1);
+
+    expect(getTranslate(first)?.x).toBe(20);
+    expect(getTranslate(second)?.x).toBe(100);
+
+    pointermove(180, 100, 2);
+    expect(getTranslate(first)?.x).toBe(20);
+    expect(getTranslate(second)?.x).toBe(130);
+
+    pointerup(70, 100, 1);
+    pointerup(180, 100, 2);
+    firstAction.destroy();
+    secondAction.destroy();
+    first.remove();
+    second.remove();
+  });
 });

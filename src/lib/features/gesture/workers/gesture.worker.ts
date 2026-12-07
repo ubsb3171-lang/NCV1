@@ -115,12 +115,7 @@ async function initializeHandLandmarker(): Promise<void> {
     console.log(`Worker: Model binary loaded successfully (${modelBuffer.byteLength} bytes).`);
 
     /**
-     * Nova needs two-hand support for future gestures such as:
-     * - Double Pinch
-     * - Double Fist
-     * - Two-hand interactions
-     *
-     * We still keep gesture interpretation outside this worker.
+     * Keep both hands available; gesture interpretation stays outside this worker.
      *
      * GPU delegate is preferred for lower latency (~10-20ms vs 40-80ms CPU).
      * Falls back to CPU if GPU is unavailable (e.g. no WebGL in worker).
@@ -132,10 +127,7 @@ async function initializeHandLandmarker(): Promise<void> {
           delegate: 'GPU',
         },
         runningMode: 'VIDEO',
-        // Gap 6 fix: engine only consumes landmarksArray[0].
-        // Keep at 1 until two-hand gestures (double-pinch, two-hand zoom) are implemented.
-        // To re-enable: bump back to 2 and update gestureEngine.ts to handle both hands.
-        numHands: 1,
+        numHands: 2,
         minHandDetectionConfidence: 0.5,
         minHandPresenceConfidence: 0.5,
         minTrackingConfidence: 0.5,
@@ -149,7 +141,7 @@ async function initializeHandLandmarker(): Promise<void> {
           delegate: 'CPU',
         },
         runningMode: 'VIDEO',
-        numHands: 1,
+        numHands: 2,
         minHandDetectionConfidence: 0.5,
         minHandPresenceConfidence: 0.5,
         minTrackingConfidence: 0.5,

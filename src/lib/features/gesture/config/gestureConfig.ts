@@ -52,9 +52,7 @@ export const GESTURE_CONFIG = {
   hand: {
     minDetectionConfidence: 0.5,
     landmarkCount: 21,
-    // Gap 6 fix: engine only processes primary hand (index 0).
-    // Increment to 2 when two-hand gesture support is added.
-    maxHands: 1,
+    maxHands: 2,
   },
 
   pinch: pinchConfig,

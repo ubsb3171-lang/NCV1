@@ -67,6 +67,7 @@
     width: number;
     height: number;
   } | null = null;
+  let gestureResizeStart: { width: number; height: number } | null = null;
   // Per-window z-index — bumped on every focus so last-touched is always on top
   let myZ = $state(990);
   // Plain (non-reactive) flag so the transform $effect cannot observe it and
@@ -177,6 +178,41 @@
     updateBounds();
   }
 
+  function handleGestureResize(event: Event) {
+    const detail = (event as CustomEvent<{ phase: 'start' | 'move' | 'end'; scale?: number }>)
+      .detail;
+    if (detail.phase === 'start') {
+      if (isDocked) return;
+      gestureResizeStart = { ...size };
+      isResizing = true;
+      _isTransformLockedRef.value = true;
+      return;
+    }
+
+    if (detail.phase === 'end') {
+      gestureResizeStart = null;
+      isResizing = false;
+      _isTransformLockedRef.value = false;
+      updateBounds();
+      return;
+    }
+
+    if (!gestureResizeStart || typeof detail.scale !== 'number' || !Number.isFinite(detail.scale)) {
+      return;
+    }
+    const scale = detail.scale;
+    const maxWidth = Math.max(MIN_WINDOW_WIDTH, Math.min(MAX_WINDOW_WIDTH, window.innerWidth - x));
+    const maxHeight = Math.max(
+      MIN_WINDOW_HEIGHT,
+      Math.min(MAX_WINDOW_HEIGHT, window.innerHeight - y),
+    );
+    size = {
+      width: Math.min(maxWidth, Math.max(MIN_WINDOW_WIDTH, gestureResizeStart.width * scale)),
+      height: Math.min(maxHeight, Math.max(MIN_WINDOW_HEIGHT, gestureResizeStart.height * scale)),
+    };
+    updateBounds();
+  }
+
   onMount(() => {
     function handleWindowResize() {
       size = {
@@ -201,11 +237,13 @@
     window.addEventListener('pointermove', handleResizeMove);
     window.addEventListener('pointerup', handleResizeEnd);
     window.addEventListener('pointercancel', handleResizeEnd);
+    windowEl?.addEventListener('nova-gesture-resize', handleGestureResize);
     return () => {
       window.removeEventListener('resize', handleWindowResize);
       window.removeEventListener('pointermove', handleResizeMove);
       window.removeEventListener('pointerup', handleResizeEnd);
       window.removeEventListener('pointercancel', handleResizeEnd);
+      windowEl?.removeEventListener('nova-gesture-resize', handleGestureResize);
     };
   });
 
@@ -277,6 +315,7 @@
     style:top="0px"
     style:width="{size.width}px"
     style:height="{size.height}px"
+    data-gesture-resizable={!isDocked ? '' : undefined}
     style:z-index={isDocked ? 900 + dockIndex : myZ}
     use:draggable={{
       bounds: dragBounds,

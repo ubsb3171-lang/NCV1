@@ -30,6 +30,7 @@ export function draggable(
   let currentX = 0,
     currentY = 0;
   let isDragging = false;
+  let activePointerId: number | null = null;
   /** True after pointerdown but before the movement threshold is crossed (no-handle mode). */
   let isPending = false;
   let rafId: number | null = null;
@@ -85,6 +86,7 @@ export function draggable(
 
   function onPointerDown(e: PointerEvent) {
     if (e.button !== 0) return;
+    if (activePointerId !== null) return;
 
     const tgt = e.target as HTMLElement;
     if (isInteractive(tgt)) return;
@@ -98,6 +100,7 @@ export function draggable(
       if (!isHandle) return;
 
       e.preventDefault();
+      activePointerId = e.pointerId;
       commitDrag(e.clientX, e.clientY);
     } else {
       // ── Full-card mode ───────────────────────────────────────────────────────
@@ -106,6 +109,7 @@ export function draggable(
       // The drag only commits once the pointer crosses the movement threshold.
       startX = e.clientX;
       startY = e.clientY;
+      activePointerId = e.pointerId;
       isPending = true;
     }
   }
@@ -125,6 +129,7 @@ export function draggable(
   }
 
   function onPointerMove(e: PointerEvent) {
+    if (activePointerId !== e.pointerId) return;
     if (isPending) {
       // Check if the pointer has moved far enough to commit to a drag.
       const dx = e.clientX - startX;
@@ -157,9 +162,11 @@ export function draggable(
   }
 
   function onPointerUp(e: PointerEvent) {
+    if (activePointerId !== e.pointerId) return;
     if (isPending) {
       // Pointer went down and up without crossing threshold — it was a click.
       isPending = false;
+      activePointerId = null;
       return;
     }
     if (!isDragging) return;
@@ -174,6 +181,7 @@ export function draggable(
     options?.onEnd?.(x, y, e);
     node.classList.remove('dragging');
     isDragging = false;
+    activePointerId = null;
   }
 
   // Window-level move/up listeners track fast drags where cursor leaves the node.
