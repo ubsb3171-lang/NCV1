@@ -2,7 +2,7 @@
   import { onDestroy } from 'svelte';
   import { chatService } from '$lib/features/chat/services/chatService';
   import type { ConversationTurn } from '$lib/features/chat/services/geminiService';
-  import { transcribePcm } from '../services/sttService';
+  import { resetCloudStt, speechToText } from '../services/speechToText';
   import { tts } from '../services/ttsService';
   import { VoiceActivityDetector } from '../services/voiceActivity';
   import ChatWindow from '$lib/features/chat/components/ChatWindow.svelte';
@@ -57,6 +57,7 @@
 
   async function startCall(resetConversation = true) {
     const generation = ++callGeneration;
+    resetCloudStt();
     phase = 'connecting';
     errorMessage = '';
     audioLevel = 0;
@@ -137,7 +138,8 @@
   async function processUtterance(samples: Float32Array, sampleRate: number, generation: number) {
     phase = 'transcribing';
     try {
-      const transcript = (await transcribePcm(samples, sampleRate)).trim();
+      const { text, note } = await speechToText(samples, sampleRate);
+      const transcript = text.trim();
       if (!isCurrentCall(generation)) return;
       if (!transcript) {
         phase = 'listening';
@@ -148,7 +150,7 @@
       const assistantIndex = messages.length - 1;
       let answer = '';
       phase = 'thinking';
-      errorMessage = '';
+      errorMessage = note;
 
       await chatService.sendMessageStream(
         transcript,

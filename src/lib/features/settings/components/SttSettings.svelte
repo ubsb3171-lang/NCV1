@@ -33,8 +33,7 @@
     </p>
   {:else}
     <p class="mode-note">
-      Your audio would be sent to Gemini, which would also write the reply.
-      <strong>Not connected yet — calls still use Local.</strong>
+      Your audio is sent to Gemini to be turned into text. On desktop, Local takes over if that fails.
     </p>
   {/if}
 </div>

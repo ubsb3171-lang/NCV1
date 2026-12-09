@@ -1,0 +1,33 @@
+import { GoogleGenAI } from '@google/genai';
+import { getApiKey, GEMINI_MODEL } from '$lib/features/chat/services/geminiService';
+import { voiceSettings } from '$lib/features/settings/stores/voiceSettingsStore.svelte';
+import { createCloudStt } from './cloudStt';
+import { transcribePcm } from './sttService';
+
+const cloud = createCloudStt({
+  models: [GEMINI_MODEL, 'gemini-3.1-flash-lite', 'gemini-2.5-flash'],
+  timeoutMs: 15000,
+  local: transcribePcm,
+  generate: async (request) => {
+    const apiKey = await getApiKey();
+    if (!apiKey) throw Object.assign(new Error('API Key is missing'), { status: 401 });
+    const ai = new GoogleGenAI({ apiKey });
+    return ai.models.generateContent(request as Parameters<typeof ai.models.generateContent>[0]);
+  },
+});
+
+export const resetCloudStt = () => cloud.reset();
+
+export async function speechToText(pcm: Float32Array, rate: number) {
+  if (voiceSettings.sttMode === 'local') {
+    if (!('__TAURI_INTERNALS__' in window)) {
+      throw new Error('Web မှာ အသံသုံးရန် Settings → Phone → STT မှာ Cloud ကို ရွေးပါ');
+    }
+    return { text: await transcribePcm(pcm, rate), note: '' };
+  }
+  const result = await cloud.transcribe(pcm, rate);
+  const note = result.error
+    ? `Cloud STT မရလို့ Local သုံးထားပါသည် (${result.error.kind}): ${result.error.raw}`
+    : '';
+  return { text: result.text, note };
+}
