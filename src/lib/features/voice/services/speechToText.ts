@@ -1,11 +1,12 @@
 import { GoogleGenAI } from '@google/genai';
-import { getApiKey, GEMINI_MODEL } from '$lib/features/chat/services/geminiService';
+import { GEMINI_MODELS } from '$lib/features/chat/services/geminiModels';
+import { getApiKey } from '$lib/features/chat/services/geminiService';
 import { voiceSettings } from '$lib/features/settings/stores/voiceSettingsStore.svelte';
 import { createCloudStt } from './cloudStt';
 import { transcribePcm } from './sttService';
 
 const cloud = createCloudStt({
-  models: [GEMINI_MODEL, 'gemini-3.1-flash-lite', 'gemini-2.5-flash'],
+  models: GEMINI_MODELS,
   timeoutMs: 15000,
   local: transcribePcm,
   generate: async (request) => {

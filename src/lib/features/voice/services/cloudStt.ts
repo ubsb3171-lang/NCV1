@@ -28,7 +28,7 @@ export interface SttResult { text: string; source: 'cloud' | 'local' | 'skipped'
 
 export function createCloudStt(deps: {
   generate: Generate;
-  models: string[];
+  models: readonly string[];
   local: (pcm: Float32Array, rate: number) => Promise<string>;
   timeoutMs?: number;
 }) {
@@ -48,11 +48,11 @@ export function createCloudStt(deps: {
     if (blocked || seconds > 18) return useLocal(blocked);
 
     const contents = [{ text: PROMPT }, { inlineData: { mimeType: 'audio/wav', data: pcmToWavBase64(pcm, rate) } }];
-    const signal = AbortSignal.timeout(deps.timeoutMs ?? 8000); // chain တစ်ခုလုံးအတွက်
     let last: ClassifiedError | undefined;
     for (const model of deps.models) {
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
+          const signal = AbortSignal.timeout(deps.timeoutMs ?? 8000);
           const text = (await deps.generate({ model, contents, config: { abortSignal: signal } })).text?.trim();
           return { text: text ?? '', source: 'cloud' };
         } catch (e) {

@@ -32,6 +32,7 @@ vi.mock('@tauri-apps/api/core', () => ({
 
 import { GoogleGenAI } from '@google/genai';
 import { GEMINI_MODEL, generateContent, generateContentStream, testApiKey } from '../geminiService';
+import { GEMINI_MODELS } from '../geminiModels';
 
 describe('geminiService', () => {
   const originalFetch = globalThis.fetch;
@@ -54,6 +55,7 @@ describe('geminiService', () => {
   });
 
   it('sends prior turns in Gemini role format and streams the current reply', async () => {
+    expect(GEMINI_MODEL).toBe(GEMINI_MODELS[0]);
     const chunks: string[] = [];
     const history = [
       { role: 'user' as const, text: 'First question' },
@@ -195,7 +197,7 @@ describe('geminiService', () => {
     expect(chunks).toEqual(['Partial']);
   });
 
-  it('moves to the next model on quota or model-unavailable errors and remembers the working model', async () => {
+  it('tries models in order for quota, missing, and 503 errors, restarting at primary each request', async () => {
     generateContentMock
       .mockRejectedValueOnce(
         Object.assign(new Error('RESOURCE_EXHAUSTED: quota exceeded'), { status: 429 }),
@@ -205,15 +207,11 @@ describe('geminiService', () => {
 
     await expect(generateContent('Ping')).resolves.toBe('Fallback answer');
     expect(generateContentMock.mock.calls.map(([request]) => request.model)).toEqual([
-      GEMINI_MODEL,
-      'gemini-3.1-flash-lite',
-      'gemini-2.5-flash-lite',
+      ...GEMINI_MODELS,
     ]);
 
     generateContentStreamMock
-      .mockRejectedValueOnce(
-        Object.assign(new Error('RESOURCE_EXHAUSTED: quota exceeded'), { status: 429 }),
-      )
+      .mockRejectedValueOnce(Object.assign(new Error('Service overloaded (503)'), { status: 503 }))
       .mockResolvedValueOnce(
         (async function* () {
           yield { text: 'Stream fallback' };
@@ -225,8 +223,8 @@ describe('geminiService', () => {
       'Stream fallback',
     );
     expect(generateContentStreamMock.mock.calls.map(([request]) => request.model)).toEqual([
-      'gemini-2.5-flash-lite',
-      'gemini-2.5-flash',
+      GEMINI_MODELS[0],
+      GEMINI_MODELS[1],
     ]);
     expect(chunks).toEqual(['Stream fallback']);
   });

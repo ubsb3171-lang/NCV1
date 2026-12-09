@@ -10,6 +10,7 @@
 
 import { GoogleGenAI, type Content } from '@google/genai';
 import { logger } from '$lib/utils/logger';
+import { GEMINI_MODELS } from './geminiModels';
 
 // Gemini REST API version used for direct REST calls (key validation, model listing, fallback).
 const GEMINI_API_VERSION = 'v1beta';
@@ -76,20 +77,7 @@ export async function deleteApiKey(): Promise<void> {
 
 // ─── Gemini API ────────────────────────────────────────────────────────────
 
-/**
- * The default stable Flash model for conversational responses.
- */
-export const GEMINI_MODEL = 'gemini-3.8-flash';
-const GEMINI_MODELS = [
-  GEMINI_MODEL,
-  'gemini-3.1-flash-lite',
-  'gemini-2.5-flash-lite',
-  'gemini-2.5-flash',
-  'gemini-3.1-pro-preview',
-  'gemini-2.5-pro',
-] as const;
-type GeminiModel = (typeof GEMINI_MODELS)[number];
-let preferredGeminiModel: GeminiModel = GEMINI_MODEL;
+export const GEMINI_MODEL = GEMINI_MODELS[0];
 
 export interface ConversationTurn {
   role: 'user' | 'assistant';
@@ -173,27 +161,21 @@ function shouldTryNextModel(err: unknown): boolean {
   return (
     status === 404 ||
     status === 429 ||
+    status === 503 ||
     statusText === '404' ||
     statusText === '429' ||
+    statusText === '503' ||
+    statusText === 'unavailable' ||
     statusText === 'not_found' ||
     statusText === 'resource_exhausted' ||
     isModelNotFoundError(message) ||
     /(?:http\s*)?429\b/.test(message) ||
+    /\b503\b|"unavailable"|overloaded|high demand/.test(message) ||
     message.includes('resource_exhausted') ||
     message.includes('quota') ||
     message.includes('rate limit') ||
     message.includes('too many requests')
   );
-}
-
-function getModelAttemptOrder(): GeminiModel[] {
-  const preferredIndex = GEMINI_MODELS.indexOf(preferredGeminiModel);
-  const index = preferredIndex < 0 ? 0 : preferredIndex;
-  return [...GEMINI_MODELS.slice(index), ...GEMINI_MODELS.slice(0, index)];
-}
-
-function rememberWorkingModel(model: GeminiModel): void {
-  preferredGeminiModel = model;
 }
 
 function isFetchNetworkError(err: unknown): boolean {
@@ -417,14 +399,13 @@ export async function generateContent(userMessage: string, systemPrompt?: string
   const ai = getGenAI(apiKey);
   let lastError: unknown;
 
-  for (const model of getModelAttemptOrder()) {
+  for (const model of GEMINI_MODELS) {
     try {
       const response = await ai.models.generateContent({
         model,
         contents: userMessage,
         config: systemPrompt ? { systemInstruction: systemPrompt } : undefined,
       });
-      rememberWorkingModel(model);
       return response.text ?? '';
     } catch (err) {
       let modelError = err;
@@ -443,7 +424,6 @@ export async function generateContent(userMessage: string, systemPrompt?: string
                 buildContents(userMessage),
                 systemPrompt,
               );
-          rememberWorkingModel(model);
           return response;
         } catch (fallbackError) {
           modelError = fallbackError;
@@ -486,7 +466,7 @@ export async function generateContentStream(
   const ai = getGenAI(apiKey);
   let lastError: unknown;
 
-  for (const model of getModelAttemptOrder()) {
+  for (const model of GEMINI_MODELS) {
     let responseText = '';
     const emitChunk = (chunk: string) => {
       responseText += chunk;
@@ -504,7 +484,6 @@ export async function generateContentStream(
         if (chunk.text) emitChunk(chunk.text);
       }
 
-      rememberWorkingModel(model);
       return responseText;
     } catch (err) {
       if (responseText) {
@@ -541,7 +520,6 @@ export async function generateContentStream(
               systemPrompt,
             );
           }
-          rememberWorkingModel(model);
           return response;
         } catch (fallbackError) {
           if (responseText) {

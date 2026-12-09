@@ -21,6 +21,11 @@ describe('cloudStt', () => {
     expect(await make(g).transcribe(pcm)).toMatchObject({ source: 'cloud', text: 'မင်္ဂလာပါ' });
     expect(g.mock.calls[1][0].model).toBe('b');
   });
+  it('creates a new timeout signal for each request', async () => {
+    const g = vi.fn().mockRejectedValueOnce(fail(429)).mockResolvedValue({ text: 'ok' });
+    await make(g).transcribe(pcm);
+    expect(g.mock.calls[0][0].config.abortSignal).not.toBe(g.mock.calls[1][0].config.abortSignal);
+  });
   it('skips silence', async () => {
     expect((await make(vi.fn()).transcribe(new Float32Array(16000))).source).toBe('skipped');
   });
