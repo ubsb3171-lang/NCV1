@@ -2,7 +2,8 @@ import { describe, it, expect, vi } from 'vitest';
 import { createCloudStt, pcmToWavBase64, type Generate } from '../cloudStt';
 
 const pcm = new Float32Array(16000).fill(0.2);
-const make = (generate: Generate) => createCloudStt({ generate, models: ['a', 'b'], local: async () => 'local' });
+const make = (generate: Generate) =>
+  createCloudStt({ generate, models: ['a', 'b'], local: async () => 'local' });
 const fail = (status: number, msg = 'x') => Object.assign(new Error(msg), { status });
 
 describe('cloudStt', () => {
@@ -13,7 +14,8 @@ describe('cloudStt', () => {
     expect((await s.transcribe(pcm)).source).toBe('local');
     await s.transcribe(pcm);
     expect(g).toHaveBeenCalledTimes(1);
-    s.reset(); await s.transcribe(pcm);
+    s.reset();
+    await s.transcribe(pcm);
     expect(g).toHaveBeenCalledTimes(2);
   });
   it('moves to the next model on 429', async () => {
@@ -28,5 +30,28 @@ describe('cloudStt', () => {
   });
   it('skips silence', async () => {
     expect((await make(vi.fn()).transcribe(new Float32Array(16000))).source).toBe('skipped');
+  });
+  it('user abort is skipped: no Local STT, no retry, no model rotation', async () => {
+    const ctrl = new AbortController();
+    const local = vi.fn(async () => 'local');
+    const g = vi.fn().mockImplementation(async () => {
+      ctrl.abort();
+      throw new Error('The operation was aborted');
+    });
+    const s = createCloudStt({ generate: g, models: ['a', 'b'], local });
+    expect(await s.transcribe(pcm, 16000, ctrl.signal)).toEqual({ text: '', source: 'skipped' });
+    expect(g).toHaveBeenCalledTimes(1);
+    expect(local).not.toHaveBeenCalled();
+  });
+  it('an already-aborted signal makes no request', async () => {
+    const ctrl = new AbortController();
+    ctrl.abort();
+    const g = vi.fn();
+    expect((await make(g).transcribe(pcm, 16000, ctrl.signal)).source).toBe('skipped');
+    expect(g).not.toHaveBeenCalled();
+  });
+  it('without a user signal a network error still falls back to Local STT', async () => {
+    const g = vi.fn().mockRejectedValue(new Error('Failed to fetch'));
+    expect((await make(g).transcribe(pcm)).source).toBe('local');
   });
 });

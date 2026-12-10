@@ -5,6 +5,8 @@
   import { resetCloudStt, speechToText } from '../services/speechToText';
   import { tts } from '../services/ttsService';
   import { VoiceActivityDetector } from '../services/voiceActivity';
+  import { createTurnManager } from '../services/turnManager';
+  import { mark, since } from '../services/callMetrics';
   import ChatWindow from '$lib/features/chat/components/ChatWindow.svelte';
   import { uiState } from '$lib/stores/uiStore.svelte';
 
@@ -17,6 +19,12 @@
     levelFactor: 1 + (index % 4),
   }));
   const SAMPLE_RATE = 16_000;
+  /** Phone only: short spoken-style answers. Sent as the 3rd (systemPrompt) argument; Chat is unaffected. */
+  const PHONE_SYSTEM_PROMPT =
+    'You are in a live voice phone call. Reply in the same language the user speaks. ' +
+    'Keep answers short and conversational (one to three sentences) unless asked for detail. ' +
+    'Write plain spoken text only: no Markdown, no bullet lists, no headings, no emoji, no code blocks. ' +
+    'If the user continues or corrects an earlier message that was not answered yet, answer the combined request.';
 
   let phase = $state<CallPhase>('idle');
   let audioLevel = $state(0);
@@ -33,6 +41,7 @@
   let silentGain: GainNode | null = null;
   let detector: VoiceActivityDetector | null = null;
   let callGeneration = 0;
+  const turns = createTurnManager();
   let previousTtsErrorHandler: ((error: unknown) => void) | null = null;
 
   const phaseLabel = $derived(
@@ -136,11 +145,16 @@
   }
 
   async function processUtterance(samples: Float32Array, sampleRate: number, generation: number) {
+    const turn = turns.begin();
+    const isLive = () => isCurrentCall(generation) && turn.isCurrent();
+    mark('utterance_end');
     phase = 'transcribing';
     try {
-      const { text, note } = await speechToText(samples, sampleRate);
+      const { text, note } = await speechToText(samples, sampleRate, turn.signal);
       const transcript = text.trim();
-      if (!isCurrentCall(generation)) return;
+      mark('stt_done');
+      since('utterance_end', 'stt_done');
+      if (!isLive()) return;
       if (!transcript) {
         phase = 'listening';
         return;
@@ -155,22 +169,27 @@
       await chatService.sendMessageStream(
         transcript,
         (chunk) => {
-          if (!isCurrentCall(generation)) return;
+          if (!isLive()) return;
           answer += chunk;
           messages = messages.map((message, index) =>
             index === assistantIndex ? { role: 'assistant', text: answer } : message,
           );
           if (chunk.trim()) {
+            if (phase !== 'speaking') {
+              mark('first_chunk');
+              since('stt_done', 'first_chunk');
+            }
             phase = 'speaking';
             tts.push(chunk);
           }
         },
         history,
+        { systemPrompt: PHONE_SYSTEM_PROMPT, signal: turn.signal },
       );
-      if (!isCurrentCall(generation)) return;
+      if (!isLive()) return;
 
       await tts.flush();
-      if (!isCurrentCall(generation)) return;
+      if (!isLive()) return;
 
       if (answer.trim()) {
         history = [
@@ -185,7 +204,8 @@
       detector?.reset();
       phase = 'listening';
     } catch (error) {
-      if (!isCurrentCall(generation)) return;
+      // A superseded / cancelled turn must stay silent: no error banner, no state change.
+      if (!isLive()) return;
       tts.stop();
       detector?.reset();
       errorMessage = errorText(error);
@@ -220,6 +240,7 @@
 
   function stopCall() {
     callGeneration += 1;
+    turns.cancel();
     tts.stop();
     if (previousTtsErrorHandler) {
       tts.onError = previousTtsErrorHandler;

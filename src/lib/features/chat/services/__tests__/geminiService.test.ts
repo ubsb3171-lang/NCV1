@@ -228,4 +228,60 @@ describe('geminiService', () => {
     ]);
     expect(chunks).toEqual(['Stream fallback']);
   });
+
+  describe('abort signal (optional 5th argument)', () => {
+    it('passes abortSignal in config only when a signal is supplied', async () => {
+      const ctrl = new AbortController();
+      await generateContentStream('hi', () => {}, 'be brief', [], ctrl.signal);
+      expect(generateContentStreamMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          config: { systemInstruction: 'be brief', abortSignal: ctrl.signal },
+        }),
+      );
+    });
+
+    it('throws AbortError without calling Gemini when already aborted', async () => {
+      const ctrl = new AbortController();
+      ctrl.abort();
+      await expect(
+        generateContentStream('hi', () => {}, undefined, [], ctrl.signal),
+      ).rejects.toMatchObject({
+        name: 'AbortError',
+      });
+      expect(generateContentStreamMock).not.toHaveBeenCalled();
+    });
+
+    it('stops mid-stream, drops late chunks, and does not rotate models or fall back', async () => {
+      const ctrl = new AbortController();
+      generateContentStreamMock.mockResolvedValue(
+        (async function* () {
+          yield { text: 'one' };
+          ctrl.abort();
+          yield { text: 'late' };
+        })(),
+      );
+      globalThis.fetch = vi.fn() as unknown as typeof fetch;
+      const chunks: string[] = [];
+      await expect(
+        generateContentStream('hi', (c) => chunks.push(c), undefined, [], ctrl.signal),
+      ).rejects.toMatchObject({ name: 'AbortError' });
+      expect(chunks).toEqual(['one']);
+      expect(generateContentStreamMock).toHaveBeenCalledTimes(1);
+      expect(globalThis.fetch).not.toHaveBeenCalled();
+    });
+
+    it('an abort-caused fetch error does not trigger the REST fallback or the next model', async () => {
+      const ctrl = new AbortController();
+      generateContentStreamMock.mockImplementation(async () => {
+        ctrl.abort();
+        throw new Error('Failed to fetch');
+      });
+      globalThis.fetch = vi.fn() as unknown as typeof fetch;
+      await expect(
+        generateContentStream('hi', () => {}, undefined, [], ctrl.signal),
+      ).rejects.toMatchObject({ name: 'AbortError' });
+      expect(generateContentStreamMock).toHaveBeenCalledTimes(1);
+      expect(globalThis.fetch).not.toHaveBeenCalled();
+    });
+  });
 });

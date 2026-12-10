@@ -1,0 +1,152 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const { invokeMock } = vi.hoisted(() => ({ invokeMock: vi.fn() }));
+vi.mock('@tauri-apps/api/core', () => ({ invoke: invokeMock }));
+
+class FakeSource {
+  buffer: { duration: number } | null = null;
+  onended: (() => void) | null = null;
+  startedAt: number | null = null;
+  stopped = false;
+  connect = vi.fn();
+  start(at: number) {
+    this.startedAt = at;
+  }
+  stop() {
+    this.stopped = true;
+    this.onended?.();
+  }
+}
+
+const sources: FakeSource[] = [];
+const gainNode = {
+  gain: {
+    value: 1,
+    cancelScheduledValues: vi.fn(),
+    setValueAtTime: vi.fn(),
+    linearRampToValueAtTime: vi.fn(),
+  },
+  connect: vi.fn(),
+};
+
+class FakeAudioContext {
+  state = 'running';
+  currentTime = 0;
+  destination = {};
+  resume = async () => {};
+  createBuffer(_c: number, length: number, rate: number) {
+    return { duration: length / rate, copyToChannel: vi.fn() };
+  }
+  createBufferSource() {
+    const s = new FakeSource();
+    sources.push(s);
+    return s;
+  }
+  createGain() {
+    return gainNode;
+  }
+}
+
+/** [u32 sampleRate][u32 skipped][f32 PCM] — 1 second at 10 Hz sample rate for easy math */
+function wav(seconds = 1): ArrayBuffer {
+  const rate = 10;
+  const buf = new ArrayBuffer(8 + rate * seconds * 4);
+  new DataView(buf).setUint32(0, rate, true);
+  return buf;
+}
+
+async function loadTts() {
+  vi.resetModules();
+  (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+  (globalThis as unknown as Record<string, unknown>).AudioContext = FakeAudioContext;
+  return (await import('../ttsService')).tts;
+}
+
+const flushMicrotasks = () => new Promise((r) => setTimeout(r, 0));
+
+describe('ttsService', () => {
+  beforeEach(() => {
+    sources.length = 0;
+    invokeMock.mockReset();
+    invokeMock.mockImplementation(async () => wav());
+    gainNode.gain.linearRampToValueAtTime.mockClear();
+  });
+
+  it('synthesizes the next sentence while the previous one is still playing', async () => {
+    const tts = await loadTts();
+    tts.push('One. Two. Three.');
+    void tts.flush();
+    await flushMicrotasks();
+    // No source has ended (nothing "played" yet) but every sentence is already synthesized + scheduled.
+    expect(invokeMock).toHaveBeenCalledTimes(3);
+    expect(sources).toHaveLength(3);
+    expect(sources.map((s) => s.startedAt)).toEqual([0, 1, 2]);
+    tts.stop();
+  });
+
+  it('flush resolves only after the last scheduled sentence ends', async () => {
+    const tts = await loadTts();
+    tts.push('One. Two.');
+    let done = false;
+    const p = tts.flush().then(() => (done = true));
+    await flushMicrotasks();
+    expect(done).toBe(false);
+    sources[0].onended?.();
+    await flushMicrotasks();
+    expect(done).toBe(false);
+    sources[1].onended?.();
+    await p;
+    expect(done).toBe(true);
+  });
+
+  it('emits start/end events per sentence with the sentence text', async () => {
+    const tts = await loadTts();
+    const events: string[] = [];
+    tts.onSentence = (e) => events.push(`${e.type}:${e.index}:${e.text.trim()}`);
+    tts.push('One. Two.');
+    void tts.flush();
+    await new Promise((r) => setTimeout(r, 20));
+    sources[0].onended?.();
+    sources[1].onended?.();
+    expect(events).toContain('start:0:One.');
+    expect(events).toContain('end:0:One.');
+    expect(events).toContain('end:1:Two.');
+    tts.stop();
+  });
+
+  it('stop() halts every source, resolves a pending flush and emits no more events', async () => {
+    const tts = await loadTts();
+    const onSentence = vi.fn();
+    tts.onSentence = onSentence;
+    tts.push('One. Two.');
+    const p = tts.flush();
+    await flushMicrotasks();
+    tts.stop();
+    await p;
+    expect(sources.every((s) => s.stopped)).toBe(true);
+    expect(onSentence).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'end' }));
+  });
+
+  it('setVolume ramps the master gain and stop() restores full volume', async () => {
+    const tts = await loadTts();
+    tts.push('One.');
+    void tts.flush();
+    await flushMicrotasks();
+    tts.setVolume(0.25, 100);
+    expect(gainNode.gain.linearRampToValueAtTime).toHaveBeenLastCalledWith(0.25, 0.1);
+    tts.stop();
+    expect(gainNode.gain.linearRampToValueAtTime).toHaveBeenLastCalledWith(1, 0);
+  });
+
+  it('reports a desktop-only error in a plain browser', async () => {
+    vi.resetModules();
+    delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+    const { tts } = await import('../ttsService');
+    const onError = vi.fn();
+    tts.onError = onError;
+    tts.push('Hello.');
+    void tts.flush();
+    expect(onError).toHaveBeenCalled();
+    expect(invokeMock).not.toHaveBeenCalled();
+  });
+});

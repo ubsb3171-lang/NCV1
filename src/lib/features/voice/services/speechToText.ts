@@ -19,14 +19,14 @@ const cloud = createCloudStt({
 
 export const resetCloudStt = () => cloud.reset();
 
-export async function speechToText(pcm: Float32Array, rate: number) {
+export async function speechToText(pcm: Float32Array, rate: number, signal?: AbortSignal) {
   if (voiceSettings.sttMode === 'local') {
     if (!('__TAURI_INTERNALS__' in window)) {
       throw new Error('Web မှာ အသံသုံးရန် Settings → Phone → STT မှာ Cloud ကို ရွေးပါ');
     }
     return { text: await transcribePcm(pcm, rate), note: '' };
   }
-  const result = await cloud.transcribe(pcm, rate);
+  const result = await cloud.transcribe(pcm, rate, signal);
   const note = result.error
     ? `Cloud STT မရလို့ Local သုံးထားပါသည် (${result.error.kind}): ${result.error.raw}`
     : '';

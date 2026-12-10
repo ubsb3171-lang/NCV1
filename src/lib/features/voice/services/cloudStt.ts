@@ -1,16 +1,26 @@
 import { classifyGeminiError, type ClassifiedError } from './geminiError';
 
 const RATE = 16000;
-const PROMPT = 'Generate a transcript of the speech. Keep the original language; write Burmese in Burmese script. Return only the transcript.';
+const PROMPT =
+  'Generate a transcript of the speech. Keep the original language; write Burmese in Burmese script. Return only the transcript.';
 
 export function pcmToWavBase64(pcm: Float32Array, rate = RATE): string {
   const view = new DataView(new ArrayBuffer(44 + pcm.length * 2));
-  const tag = (at: number, s: string) => [...s].forEach((c, i) => view.setUint8(at + i, c.charCodeAt(0)));
-  tag(0, 'RIFF'); view.setUint32(4, 36 + pcm.length * 2, true); tag(8, 'WAVE');
-  tag(12, 'fmt '); view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
-  view.setUint32(24, rate, true); view.setUint32(28, rate * 2, true);
-  view.setUint16(32, 2, true); view.setUint16(34, 16, true);
-  tag(36, 'data'); view.setUint32(40, pcm.length * 2, true);
+  const tag = (at: number, s: string) =>
+    [...s].forEach((c, i) => view.setUint8(at + i, c.charCodeAt(0)));
+  tag(0, 'RIFF');
+  view.setUint32(4, 36 + pcm.length * 2, true);
+  tag(8, 'WAVE');
+  tag(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, rate, true);
+  view.setUint32(28, rate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  tag(36, 'data');
+  view.setUint32(40, pcm.length * 2, true);
   pcm.forEach((v, i) => view.setInt16(44 + i * 2, Math.max(-1, Math.min(1, v)) * 0x7fff, true));
   let bin = '';
   new Uint8Array(view.buffer).forEach((b) => (bin += String.fromCharCode(b)));
@@ -24,7 +34,11 @@ export type Generate = (req: {
   config: { abortSignal: AbortSignal };
 }) => Promise<{ text?: string }>;
 
-export interface SttResult { text: string; source: 'cloud' | 'local' | 'skipped'; error?: ClassifiedError }
+export interface SttResult {
+  text: string;
+  source: 'cloud' | 'local' | 'skipped';
+  error?: ClassifiedError;
+}
 
 export function createCloudStt(deps: {
   generate: Generate;
@@ -34,9 +48,38 @@ export function createCloudStt(deps: {
 }) {
   let blocked: ClassifiedError | undefined;
 
-  async function transcribe(pcm: Float32Array, rate = RATE): Promise<SttResult> {
+  // Timeout signal, optionally linked to a caller (user) abort signal. Without `userSignal` this is
+  // exactly AbortSignal.timeout(ms). Manual linking (not AbortSignal.any) for older WebViews.
+  function requestSignal(ms: number, userSignal?: AbortSignal): AbortSignal {
+    if (!userSignal) return AbortSignal.timeout(ms);
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), ms);
+    const onUserAbort = () => {
+      clearTimeout(timer);
+      ctrl.abort();
+    };
+    if (userSignal.aborted) onUserAbort();
+    else userSignal.addEventListener('abort', onUserAbort, { once: true });
+    ctrl.signal.addEventListener(
+      'abort',
+      () => {
+        clearTimeout(timer);
+        userSignal.removeEventListener('abort', onUserAbort);
+      },
+      { once: true },
+    );
+    return ctrl.signal;
+  }
+
+  async function transcribe(
+    pcm: Float32Array,
+    rate = RATE,
+    userSignal?: AbortSignal,
+  ): Promise<SttResult> {
+    if (userSignal?.aborted) return { text: '', source: 'skipped' };
     const seconds = pcm.length / rate;
-    if (seconds < 0.24 || !pcm.some((v) => Math.abs(v) > 0.01)) return { text: '', source: 'skipped' };
+    if (seconds < 0.24 || !pcm.some((v) => Math.abs(v) > 0.01))
+      return { text: '', source: 'skipped' };
     const useLocal = async (error?: ClassifiedError): Promise<SttResult> => {
       try {
         return { text: await deps.local(pcm, rate), source: 'local', error };
@@ -47,15 +90,22 @@ export function createCloudStt(deps: {
     };
     if (blocked || seconds > 18) return useLocal(blocked);
 
-    const contents = [{ text: PROMPT }, { inlineData: { mimeType: 'audio/wav', data: pcmToWavBase64(pcm, rate) } }];
+    const contents = [
+      { text: PROMPT },
+      { inlineData: { mimeType: 'audio/wav', data: pcmToWavBase64(pcm, rate) } },
+    ];
     let last: ClassifiedError | undefined;
     for (const model of deps.models) {
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
-          const signal = AbortSignal.timeout(deps.timeoutMs ?? 8000);
-          const text = (await deps.generate({ model, contents, config: { abortSignal: signal } })).text?.trim();
+          const signal = requestSignal(deps.timeoutMs ?? 8000, userSignal);
+          const text = (
+            await deps.generate({ model, contents, config: { abortSignal: signal } })
+          ).text?.trim();
           return { text: text ?? '', source: 'cloud' };
         } catch (e) {
+          // User abort (barge-in / new utterance): not a network failure — no Local STT, no retry.
+          if (userSignal?.aborted) return { text: '', source: 'skipped' };
           last = classifyGeminiError(e);
           if (last.disableForSession) blocked = last;
           if (!last.tryNextModel) return useLocal(last);
@@ -66,5 +116,10 @@ export function createCloudStt(deps: {
     return useLocal(last);
   }
 
-  return { transcribe, reset: () => { blocked = undefined; } };
+  return {
+    transcribe,
+    reset: () => {
+      blocked = undefined;
+    },
+  };
 }

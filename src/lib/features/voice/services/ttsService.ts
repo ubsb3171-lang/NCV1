@@ -19,16 +19,42 @@ function cutPoint(text: string): number {
   return starts.at(-1) ?? LONG;
 }
 
+export interface TtsSentenceEvent {
+  type: 'start' | 'end';
+  /** ဒီ စကားပြောအတွင်း ဝါကျ အစဉ်နံပါတ် (0 ကစ) */
+  index: number;
+  text: string;
+}
+
 class TtsService {
   /** error ကို UI မှာ ပြချင်ရင် အစားထိုးပါ */
   onError: (error: unknown) => void = (error) => console.error('TTS:', error);
+  /** ဝါကျတစ်ခု စဖတ်/ဖတ်ပြီး event (barge-in မှာ "ကြားလိုက်ရတဲ့ အပိုင်း" သိရန်) */
+  onSentence: ((event: TtsSentenceEvent) => void) | null = null;
 
   private context: AudioContext | null = null;
+  private master: GainNode | null = null;
   private sources = new Set<AudioBufferSourceNode>();
+  private timers = new Set<ReturnType<typeof setTimeout>>();
+  private idleWaiters: Array<() => void> = [];
   private queue: Promise<void> = Promise.resolve();
   private turn = 0;
   private nextStart = 0;
   private pending = '';
+  private sentenceIndex = 0;
+  private volume = 1;
+
+  /** barge-in မှာ အသံကို ခဏ ချ (0..1)။ stop() ဒါမှမဟုတ် စကားပြောအသစ် စရင် 1 ပြန်ဖြစ် */
+  setVolume(value: number, rampMs = 60): void {
+    this.volume = Math.min(1, Math.max(0, value));
+    const context = this.context;
+    const master = this.master;
+    if (!context || !master) return;
+    const now = context.currentTime;
+    master.gain.cancelScheduledValues(now);
+    master.gain.setValueAtTime(master.gain.value, now);
+    master.gain.linearRampToValueAtTime(this.volume, now + rampMs / 1000);
+  }
 
   /** ရှိသမျှ ရပ်ပြီး စာအသစ် ဖတ် */
   speak(text: string): void {
@@ -53,10 +79,12 @@ class TtsService {
   }
 
   /** stream ပြီးရင် ခေါ် (ကျန်စာ ဖတ်) */
-  flush(): Promise<void> {
+  async flush(): Promise<void> {
+    const turn = this.turn;
     this.enqueue(this.pending);
     this.pending = '';
-    return this.queue;
+    await this.queue; // synthesize အားလုံး ပြီး (ဝါကျတိုင်းကို အစီအစဉ်ချပြီးသား)
+    await this.whenIdle(turn); // ဖွင့်လက်စ အသံ ဆုံးတဲ့အထိ စောင့်
   }
 
   /** barge-in / stop ခလုတ် */
@@ -64,9 +92,33 @@ class TtsService {
     this.turn += 1;
     this.pending = '';
     this.queue = Promise.resolve();
-    this.sources.forEach((source) => source.stop());
+    this.timers.forEach((timer) => clearTimeout(timer));
+    this.timers.clear();
+    const stopped = [...this.sources];
     this.sources.clear();
+    stopped.forEach((source) => {
+      source.onended = null;
+      try {
+        source.stop();
+      } catch {
+        // မစရသေးတဲ့ source ကို stop လုပ်ရင် error ပေးနိုင်
+      }
+    });
     this.nextStart = 0;
+    this.sentenceIndex = 0;
+    this.setVolume(1, 0);
+    this.releaseIdleWaiters();
+  }
+
+  private whenIdle(turn: number): Promise<void> {
+    if (turn !== this.turn || this.sources.size === 0) return Promise.resolve();
+    return new Promise<void>((resolve) => this.idleWaiters.push(resolve));
+  }
+
+  private releaseIdleWaiters(): void {
+    const waiters = this.idleWaiters;
+    this.idleWaiters = [];
+    waiters.forEach((resolve) => resolve());
   }
 
   private enqueue(sentence: string): void {
@@ -81,14 +133,15 @@ class TtsService {
       try {
         const { invoke } = await import('@tauri-apps/api/core');
         const data = await invoke<ArrayBuffer>('tts_synthesize', { text: sentence });
-        if (turn === this.turn) await this.play(data, turn);
+        if (turn === this.turn) await this.play(data, turn, sentence);
       } catch (error) {
         if (turn === this.turn) this.onError(error);
       }
     });
   }
 
-  private async play(data: ArrayBuffer, turn: number): Promise<void> {
+  /** buffer ကို အစီအစဉ်ချ (gapless)။ ဖွင့်ပြီးတဲ့အထိ မစောင့်တာကြောင့် နောက်ဝါကျ ကြိုပြီး synthesize လုပ်နိုင် */
+  private async play(data: ArrayBuffer, turn: number, text: string): Promise<void> {
     const sampleRate = new DataView(data).getUint32(0, true);
     const samples = new Float32Array(data, 8);
     if (!samples.length) return;
@@ -99,17 +152,32 @@ class TtsService {
     buffer.copyToChannel(samples, 0);
     const source = context.createBufferSource();
     source.buffer = buffer;
-    source.connect(context.destination);
+    if (!this.master) {
+      this.master = context.createGain();
+      this.master.gain.value = this.volume;
+      this.master.connect(context.destination);
+    }
+    source.connect(this.master);
     this.sources.add(source);
+    const index = this.sentenceIndex++;
     const start = Math.max(context.currentTime, this.nextStart);
     this.nextStart = start + buffer.duration;
-    await new Promise<void>((resolve) => {
-      source.onended = () => {
-        this.sources.delete(source);
-        resolve();
-      };
-      source.start(start);
-    });
+    const emit = (type: 'start' | 'end') => this.onSentence?.({ type, index, text });
+    source.onended = () => {
+      if (turn !== this.turn) return;
+      this.sources.delete(source);
+      emit('end');
+      if (this.sources.size === 0) this.releaseIdleWaiters();
+    };
+    const timer = setTimeout(
+      () => {
+        this.timers.delete(timer);
+        if (turn === this.turn) emit('start');
+      },
+      Math.max(0, (start - context.currentTime) * 1000),
+    );
+    this.timers.add(timer);
+    source.start(start);
   }
 }
 

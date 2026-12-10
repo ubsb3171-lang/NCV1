@@ -11,6 +11,7 @@
 import { GoogleGenAI, type Content } from '@google/genai';
 import { logger } from '$lib/utils/logger';
 import { GEMINI_MODELS } from './geminiModels';
+import { count as countMetric } from '$lib/features/voice/services/callMetrics';
 
 // Gemini REST API version used for direct REST calls (key validation, model listing, fallback).
 const GEMINI_API_VERSION = 'v1beta';
@@ -135,6 +136,18 @@ function extractTextFromRestPayload(payload: GeminiRestResponsePayload): string 
     }
   }
   return out;
+}
+
+/** Error thrown when a caller-supplied AbortSignal cancels a request. */
+function createAbortError(): Error {
+  const err = new Error('The request was aborted.');
+  err.name = 'AbortError';
+  return err;
+}
+
+/** True for errors produced by a caller-initiated abort (never rotate models or fall back). */
+export function isAbortError(err: unknown): boolean {
+  return err instanceof Error && err.name === 'AbortError';
 }
 
 function errorMessageOf(err: unknown): string {
@@ -319,6 +332,7 @@ async function generateContentStreamRestFallback(
   contents: Content[],
   onChunk: (chunk: string) => void,
   systemPrompt?: string,
+  signal?: AbortSignal,
 ): Promise<string> {
   const res = await fetch(
     `${GEMINI_API_BASE}/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(apiKey)}`,
@@ -326,6 +340,8 @@ async function generateContentStreamRestFallback(
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(buildRestRequestBody(contents, systemPrompt)),
+      // Only attach `signal` when one was supplied, so existing callers send the same request as before.
+      ...(signal ? { signal } : {}),
     },
   );
 
@@ -456,7 +472,9 @@ export async function generateContentStream(
   onChunk: (chunk: string) => void,
   systemPrompt?: string,
   history: ConversationTurn[] = [],
+  signal?: AbortSignal,
 ): Promise<string> {
+  if (signal?.aborted) throw createAbortError();
   const contents = buildContents(userMessage, history);
   const apiKey = await getApiKey();
   if (!apiKey) {
@@ -466,9 +484,20 @@ export async function generateContentStream(
   const ai = getGenAI(apiKey);
   let lastError: unknown;
 
+  // `config` stays `undefined` unless a system prompt or abort signal is supplied (unchanged default).
+  const streamConfig =
+    systemPrompt || signal
+      ? {
+          ...(systemPrompt ? { systemInstruction: systemPrompt } : {}),
+          ...(signal ? { abortSignal: signal } : {}),
+        }
+      : undefined;
+
   for (const model of GEMINI_MODELS) {
     let responseText = '';
     const emitChunk = (chunk: string) => {
+      // After an abort, late chunks must never reach the caller.
+      if (signal?.aborted) return;
       responseText += chunk;
       onChunk(chunk);
     };
@@ -477,15 +506,22 @@ export async function generateContentStream(
       const stream = await ai.models.generateContentStream({
         model,
         contents,
-        config: systemPrompt ? { systemInstruction: systemPrompt } : undefined,
+        config: streamConfig,
       });
 
       for await (const chunk of stream) {
+        if (signal?.aborted) throw createAbortError();
         if (chunk.text) emitChunk(chunk.text);
       }
 
+      if (signal?.aborted) throw createAbortError();
       return responseText;
     } catch (err) {
+      // User-initiated abort: stop immediately. No model rotation, no HTTP fallback, no retry.
+      if (signal?.aborted || isAbortError(err)) {
+        throw isAbortError(err) ? err : createAbortError();
+      }
+
       if (responseText) {
         logger.error(
           'Gemini streaming failed after partial output; not retrying to avoid duplicate text:',
@@ -497,6 +533,7 @@ export async function generateContentStream(
       let modelError = err;
       if (isFetchNetworkError(err)) {
         logger.warn(`Gemini SDK stream fetch failed for ${model}; retrying through HTTP fallback`);
+        countMetric('gemini_stream_http_fallback');
         try {
           let response: string;
           if (isTauriRuntime()) {
@@ -511,6 +548,7 @@ export async function generateContentStream(
               systemPrompt: systemPrompt ?? null,
               onChunk: channel,
             });
+            if (signal?.aborted) throw createAbortError();
           } else {
             response = await generateContentStreamRestFallback(
               apiKey,
@@ -518,10 +556,14 @@ export async function generateContentStream(
               contents,
               emitChunk,
               systemPrompt,
+              signal,
             );
           }
           return response;
         } catch (fallbackError) {
+          if (signal?.aborted || isAbortError(fallbackError)) {
+            throw isAbortError(fallbackError) ? fallbackError : createAbortError();
+          }
           if (responseText) {
             logger.error(
               'Gemini streaming fallback failed after partial output; not retrying to avoid duplicate text:',
