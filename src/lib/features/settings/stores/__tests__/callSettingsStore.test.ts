@@ -7,9 +7,9 @@ describe('CallSettingsStore', () => {
     vi.restoreAllMocks();
   });
 
-  it('defaults: barge-in off, automatic detector', () => {
+  it('defaults: barge-in on, automatic detector', () => {
     const s = new CallSettingsStore();
-    expect(s.bargeIn).toBe(false);
+    expect(s.bargeIn).toBe(true);
     expect(s.vadMode).toBe('auto');
   });
 
@@ -26,15 +26,21 @@ describe('CallSettingsStore', () => {
     expect(again.vadMode).toBe('rms');
   });
 
+  it('preserves an explicit off choice', () => {
+    const s = new CallSettingsStore();
+    s.setBargeIn(false);
+    expect(new CallSettingsStore().bargeIn).toBe(false);
+  });
+
   it('ignores corrupt stored values', () => {
     localStorage.setItem(CALL_SETTINGS_STORAGE_KEY, '{nope');
-    expect(new CallSettingsStore().bargeIn).toBe(false);
+    expect(new CallSettingsStore().bargeIn).toBe(true);
     localStorage.setItem(
       CALL_SETTINGS_STORAGE_KEY,
       JSON.stringify({ bargeIn: 'yes', vadMode: 'x' }),
     );
     const s = new CallSettingsStore();
-    expect(s.bargeIn).toBe(false);
+    expect(s.bargeIn).toBe(true);
     expect(s.vadMode).toBe('auto');
   });
 

@@ -34,6 +34,7 @@
   ];
 
   let view = $state<View>('root');
+  let contentEl = $state<HTMLDivElement | null>(null);
 
   function goBack() {
     if (view !== 'root') view = PARENT[view];
@@ -42,9 +43,21 @@
   function select(id: string) {
     view = id as View;
   }
+
+  function handleWheel(event: WheelEvent) {
+    if (!contentEl) return;
+    event.stopPropagation();
+    const delta =
+      event.deltaMode === 1
+        ? event.deltaY * 20
+        : event.deltaMode === 2
+          ? event.deltaY * contentEl.clientHeight
+          : event.deltaY;
+    contentEl.scrollTop += delta;
+  }
 </script>
 
-<div class="settings-content">
+<div class="settings-content" bind:this={contentEl} onwheel={handleWheel}>
   {#if view !== 'root'}
     <header class="view-header">
       <button class="back-btn gesture-hoverable" type="button" aria-label="Back" onclick={goBack}>
@@ -84,6 +97,8 @@
     gap: 16px;
     padding: 20px;
     color: #e0e0e0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
     user-select: none;
     -webkit-user-select: none;
   }

@@ -8,13 +8,14 @@ interface Stored {
 }
 
 function read(): { bargeIn: boolean; vadMode: VadMode } {
-  const fallback = { bargeIn: false, vadMode: 'auto' as VadMode };
+  const fallback = { bargeIn: true, vadMode: 'auto' as VadMode };
   try {
     const raw = localStorage.getItem(CALL_SETTINGS_STORAGE_KEY);
     if (!raw) return fallback;
     const parsed = JSON.parse(raw) as Stored | null;
     return {
-      bargeIn: parsed?.bargeIn === true,
+      bargeIn:
+        typeof parsed?.bargeIn === 'boolean' ? parsed.bargeIn : fallback.bargeIn,
       vadMode: parsed?.vadMode === 'rms' ? 'rms' : 'auto',
     };
   } catch {
@@ -24,8 +25,7 @@ function read(): { bargeIn: boolean; vadMode: VadMode } {
 
 /**
  * Phone-call behaviour: interrupting Nova by speaking, and which voice detector to use.
- * Barge-in is OFF by default: with laptop speakers Nova's own voice can be picked up by the mic,
- * so the user opts in (best with headphones). Storage failures fall back to defaults.
+ * Barge-in is ON by default. Storage failures fall back to defaults.
  */
 export class CallSettingsStore {
   private initial = read();
