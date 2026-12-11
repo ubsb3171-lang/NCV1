@@ -7,7 +7,7 @@ Phone ခလုတ်က အသံကို silence ခွဲခြားမှ�
 ## လိုအပ်တာ
 
 - Node 20+ နဲ့ pnpm
-- Rust 1.88+ (`rustup update stable`) နဲ့ Visual Studio Build Tools (C++)
+- Rust 1.91+ (`rustup update stable`) နဲ့ Visual Studio Build Tools (C++)
 - WebView2 (Windows 11 မှာ ပါပြီးသား)
 - Model ဖိုင်များ (git ထဲ မပါ — အောက်က script နဲ့ ကူး)
 
@@ -32,7 +32,7 @@ pnpm tauri dev
 - `src-tauri/crates/moe-stt`, `moe-tts` — Rust crate နှစ်ခု
 - `src-tauri/src/voice_stt.rs`, `voice_tts.rs` — Tauri command `stt_transcribe`, `tts_synthesize`
 - `src/lib/features/voice/` — `sttService.ts`, `ttsService.ts`, `VoiceTest.svelte`
-- `src-tauri/Cargo.toml` (rust-version 1.88, crate ၂ ခု), `lib.rs` (mod/init/command), `tauri.conf.json` (resources + CSP `ipc: http://ipc.localhost`)
+- `src-tauri/Cargo.toml` (rust-version 1.91, crate ၂ ခု), `lib.rs` (mod/init/command), `tauri.conf.json` (resources + CSP `ipc: http://ipc.localhost`)
 - `SettingsContent.svelte` — Voice test menu
 - `svelte.config.js` — Tauri v2 CLI က `TAURI_ENV_PLATFORM` ကို သတ်မှတ်တာမို့ အဲဒါကိုပါ စစ်ရန် (မဟုတ်ရင် `tauri build` ထုတ်တဲ့ app မှာ `index.html` မပါ)
 
