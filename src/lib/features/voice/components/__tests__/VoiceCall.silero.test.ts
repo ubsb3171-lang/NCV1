@@ -286,4 +286,50 @@ describe('VoiceCall with Silero VAD', () => {
     expect(h.sendMessageStream).toHaveBeenCalledTimes(1);
     expect(h.sendMessageStream.mock.calls[0][0]).toBe('both parts');
   });
+
+  it('re-sends the cancelled Gemini request when the "continuation" turns out to be noise', async () => {
+    let call = 0;
+    h.sendMessageStream.mockImplementation(
+      async (_t: string, _c: unknown, _h: unknown, opts: { signal: AbortSignal }) => {
+        call++;
+        if (call === 1) {
+          await new Promise<void>((_, reject) =>
+            opts.signal.addEventListener('abort', () =>
+              reject(Object.assign(new Error('aborted'), { name: 'AbortError' })),
+            ),
+          );
+        }
+      },
+    );
+    await startCall();
+    await feed([...speech(12), ...quiet(30)]);
+    await settle();
+    expect(call).toBe(1); // thinking
+    await feed([...speech(4), ...quiet(30)]); // a click / cough, not a real continuation
+    await settle();
+    expect(call).toBe(2);
+    expect(h.sendMessageStream.mock.calls[1][0]).toBe('hello');
+    expect(h.speechToText).toHaveBeenCalledTimes(1); // no second speech-to-text for text-only resend
+  });
+
+  it('re-runs the cancelled speech-to-text when the "continuation" turns out to be noise', async () => {
+    h.speechToText
+      .mockImplementationOnce(
+        (_p: Float32Array, _r: number, signal: AbortSignal) =>
+          new Promise((resolve) =>
+            signal.addEventListener('abort', () => resolve({ text: '', note: '' })),
+          ),
+      )
+      .mockResolvedValueOnce({ text: 'resent', note: '' });
+    await startCall();
+    await feed([...speech(12), ...quiet(30)]);
+    await settle();
+    await feed([...speech(4), ...quiet(30)]);
+    await settle();
+    expect(h.speechToText).toHaveBeenCalledTimes(2);
+    const first = h.speechToText.mock.calls[0][0] as Float32Array;
+    const second = h.speechToText.mock.calls[1][0] as Float32Array;
+    expect(second.length).toBe(first.length); // the original audio, unchanged
+    expect(h.sendMessageStream.mock.calls[0][0]).toBe('resent');
+  });
 });

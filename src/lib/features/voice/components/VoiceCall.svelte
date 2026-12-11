@@ -218,12 +218,15 @@
         audioLevel = 0;
         void processUtterance(pcm, SAMPLE_RATE, generation);
       },
+      // Noise, not speech: whatever was cancelled to wait for the user's "continuation" is sent now.
+      onMisfire: () => resumeCarry(generation),
       onFailure: (error) => {
         console.warn('Silero VAD failed, falling back to RMS detector', error);
         silero = null;
         tts.setVolume(1);
         bargePolicy.reset();
         detector?.reset();
+        resumeCarry(generation);
       },
     });
   }
@@ -243,6 +246,19 @@
       detector.reset();
       audioLevel = 0;
       void processUtterance(utterance, sampleRate, generation);
+    }
+  }
+
+  /** A cancelled request must never be lost: if no real continuation arrived, send it as it was. */
+  function resumeCarry(generation: number) {
+    if (!isCurrentCall(generation) || phase !== 'listening') return;
+    if (carryAudio) {
+      const audio = carryAudio;
+      carryAudio = null;
+      void processUtterance(audio, SAMPLE_RATE, generation);
+    } else if (carryText) {
+      // Text only: no audio to transcribe, processUtterance sends carryText as the message.
+      void processUtterance(new Float32Array(0), SAMPLE_RATE, generation);
     }
   }
 
@@ -309,7 +325,9 @@
     startedSentences = [];
     phase = 'transcribing';
     try {
-      const { text, note } = await speechToText(pcm, sampleRate, turn.signal);
+      const { text, note } = pcm.length
+        ? await speechToText(pcm, sampleRate, turn.signal)
+        : { text: '', note: '' };
       mark('stt_done');
       since('utterance_end', 'stt_done');
       if (!isLive()) return;
