@@ -385,7 +385,13 @@
         messages = messages.slice(0, -1);
         errorMessage = 'Gemini က အသံပြန်ဖတ်ရန် အဖြေမပေးခဲ့ပါ။';
       }
-      resetDetectors();
+      if (callSettings.bargeIn && silero?.isSpeaking) {
+        tts.setVolume(1, 120);
+        bargePolicy.reset();
+        detector?.reset();
+      } else {
+        resetDetectors();
+      }
       phase = 'listening';
     } catch (error) {
       // A superseded / cancelled turn must stay silent: no error banner, no state change.

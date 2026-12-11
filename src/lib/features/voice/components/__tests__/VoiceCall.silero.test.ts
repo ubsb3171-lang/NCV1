@@ -235,6 +235,27 @@ describe('VoiceCall with Silero VAD', () => {
     expect(h.ttsMock.stop).not.toHaveBeenCalled();
   });
 
+  it('keeps Silero state when Nova finishes speaking during user speech', async () => {
+    callSettings.setBargeIn(true);
+    let finishAnswer: () => void = () => {};
+    h.sendMessageStream.mockImplementation(async (_t: string, onChunk: (c: string) => void) => {
+      onChunk('Answer. ');
+      await new Promise<void>((r) => (finishAnswer = r));
+    });
+    await startCall();
+    await feed([...speech(12), ...quiet(30)]);
+    await settle();
+    h.vadReset.mockClear();
+    await feed(speech(4));
+    await settle();
+    expect(h.ttsMock.setVolume).toHaveBeenCalledWith(0.25);
+
+    finishAnswer();
+    await settle();
+    expect(h.vadReset).not.toHaveBeenCalled();
+    expect(h.ttsMock.setVolume).toHaveBeenLastCalledWith(1, 120);
+  });
+
   it('merges a second utterance into one request when speech resumes while Gemini is still thinking', async () => {
     let releaseFirst: () => void = () => {};
     let call = 0;

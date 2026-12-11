@@ -99,6 +99,10 @@ export class SileroVad {
     return this.failed;
   }
 
+  get isSpeaking(): boolean {
+    return this.speaking;
+  }
+
   /** Feed any amount of 16 kHz mono samples. The input array is copied. */
   push(samples: Float32Array): void {
     if (this.failed || samples.length === 0) return;
