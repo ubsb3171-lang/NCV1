@@ -3,6 +3,7 @@ use keyring::Entry;
 mod gemini;
 mod voice_stt;
 mod voice_tts;
+mod voice_vad;
 
 #[cfg(all(
     feature = "gesture-web-tab-spike",
@@ -55,6 +56,7 @@ pub fn run() {
         }
         voice_stt::init(app)?;
         voice_tts::init(app)?;
+        voice_vad::init(app)?;
         Ok(())
     });
 
@@ -73,7 +75,9 @@ pub fn run() {
         gesture_web_tab::send_gesture_web_tab_input,
         gesture_web_tab::close_gesture_web_tab,
         voice_stt::stt_transcribe,
-        voice_tts::tts_synthesize
+        voice_tts::tts_synthesize,
+        voice_vad::vad_process,
+        voice_vad::vad_reset
     ]);
 
     #[cfg(not(all(
@@ -88,7 +92,9 @@ pub fn run() {
         gemini::gemini_generate_content,
         gemini::gemini_generate_content_stream,
         voice_stt::stt_transcribe,
-        voice_tts::tts_synthesize
+        voice_tts::tts_synthesize,
+        voice_vad::vad_process,
+        voice_vad::vad_reset
     ]);
 
     builder

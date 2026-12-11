@@ -7,11 +7,20 @@
   import { VoiceActivityDetector } from '../services/voiceActivity';
   import { createTurnManager } from '../services/turnManager';
   import { mark, since } from '../services/callMetrics';
+  import { SileroVad, type VadFrameInfo } from '../services/sileroVad';
+  import { BargeInPolicy } from '../services/bargeInPolicy';
+  import { vadAvailable, vadProcess, vadReset } from '../services/vadService';
+  import {
+    actionOnSpeechStart,
+    concatPcm,
+    heardText,
+    mergeTranscripts,
+    shouldFeedVad,
+    type CallPhase,
+  } from '../services/callFlow';
+  import { callSettings } from '$lib/features/settings/stores/callSettingsStore.svelte';
   import ChatWindow from '$lib/features/chat/components/ChatWindow.svelte';
   import { uiState } from '$lib/stores/uiStore.svelte';
-
-  type CallPhase =
-    'idle' | 'connecting' | 'listening' | 'transcribing' | 'thinking' | 'speaking' | 'error';
 
   const WAVE_BARS = Array.from({ length: 36 }, (_, index) => ({
     index,
@@ -19,6 +28,8 @@
     levelFactor: 1 + (index % 4),
   }));
   const SAMPLE_RATE = 16_000;
+  /** Nova's volume while a possible interruption is being confirmed. */
+  const DUCK_VOLUME = 0.25;
   /** Phone only: short spoken-style answers. Sent as the 3rd (systemPrompt) argument; Chat is unaffected. */
   const PHONE_SYSTEM_PROMPT =
     'You are in a live voice phone call. Reply in the same language the user speaks. ' +
@@ -38,9 +49,22 @@
   let audioContext: AudioContext | null = null;
   let source: MediaStreamAudioSourceNode | null = null;
   let processor: ScriptProcessorNode | null = null;
+  let workletNode: AudioWorkletNode | null = null;
   let silentGain: GainNode | null = null;
   let detector: VoiceActivityDetector | null = null;
+  // Silero (desktop only). When it is not running, the RMS detector above behaves exactly as before.
+  let silero: SileroVad | null = null;
+  const bargePolicy = new BargeInPolicy();
   let callGeneration = 0;
+  // Per-turn bookkeeping for merging utterances and for barge-in.
+  let carryAudio: Float32Array | null = null;
+  let carryText = '';
+  let inflightPcm: Float32Array | null = null;
+  let turnTranscript = '';
+  let turnAssistantIndex = -1;
+  let startedSentences: string[] = [];
+  let previousOnSentence: typeof tts.onSentence = null;
+  let sentenceHooked = false;
   const turns = createTurnManager();
   let previousTtsErrorHandler: ((error: unknown) => void) | null = null;
 
@@ -81,6 +105,18 @@
         errorMessage = `TTS: ${errorText(error)}`;
       };
     }
+    carryAudio = null;
+    carryText = '';
+    inflightPcm = null;
+    startedSentences = [];
+    bargePolicy.reset();
+    if (!sentenceHooked) {
+      previousOnSentence = tts.onSentence;
+      sentenceHooked = true;
+    }
+    tts.onSentence = (event) => {
+      if (event.type === 'start') startedSentences.push(event.text);
+    };
     tts.stop();
 
     if (!navigator.mediaDevices?.getUserMedia) {
@@ -110,26 +146,43 @@
       if (!isCurrentCall(generation)) return;
 
       detector = new VoiceActivityDetector(context.sampleRate);
+      silero = await startSilero(context.sampleRate, generation);
+      if (!isCurrentCall(generation)) return;
       source = context.createMediaStreamSource(stream);
-      processor = context.createScriptProcessor(4096, 1, 1);
       silentGain = context.createGain();
       silentGain.gain.value = 0;
-      processor.onaudioprocess = (event) => {
-        const samples = event.inputBuffer.getChannelData(0);
-        let energy = 0;
-        for (const sample of samples) energy += sample * sample;
-        audioLevel = Math.min(1, Math.sqrt(energy / samples.length) * 10);
 
-        if (phase !== 'listening' || !detector) return;
-        const utterance = detector.push(samples);
-        if (utterance) {
-          detector.reset();
-          audioLevel = 0;
-          void processUtterance(utterance, context.sampleRate, generation);
+      // AudioWorklet (low latency, off the main thread) when available; otherwise the previous ScriptProcessor.
+      let usingWorklet = false;
+      if (context.audioWorklet && typeof AudioWorkletNode !== 'undefined') {
+        try {
+          await context.audioWorklet.addModule('/worklets/capture.js');
+          if (!isCurrentCall(generation)) return;
+          const node = new AudioWorkletNode(context, 'nova-capture', {
+            numberOfInputs: 1,
+            numberOfOutputs: 1,
+            outputChannelCount: [1],
+          });
+          node.port.onmessage = (event: MessageEvent<Float32Array>) => {
+            if (isCurrentCall(generation))
+              handleSamples(event.data, context.sampleRate, generation);
+          };
+          workletNode = node;
+          source.connect(node);
+          node.connect(silentGain);
+          usingWorklet = true;
+        } catch (error) {
+          console.warn('AudioWorklet unavailable, using ScriptProcessor', error);
         }
-      };
-      source.connect(processor);
-      processor.connect(silentGain);
+      }
+      if (!usingWorklet) {
+        processor = context.createScriptProcessor(4096, 1, 1);
+        processor.onaudioprocess = (event) => {
+          handleSamples(event.inputBuffer.getChannelData(0), context.sampleRate, generation);
+        };
+        source.connect(processor);
+        processor.connect(silentGain);
+      }
       silentGain.connect(context.destination);
       phase = 'listening';
     } catch (error) {
@@ -140,6 +193,106 @@
     }
   }
 
+  /** Silero needs the desktop app, 16 kHz audio and a loadable model; any failure means "use RMS". */
+  async function startSilero(sampleRate: number, generation: number): Promise<SileroVad | null> {
+    if (callSettings.vadMode !== 'auto' || !vadAvailable() || sampleRate !== SAMPLE_RATE)
+      return null;
+    try {
+      await vadReset(); // also proves the model is loaded
+    } catch (error) {
+      console.warn('Silero VAD unavailable, using RMS detector', error);
+      return null;
+    }
+    return new SileroVad({
+      infer: vadProcess,
+      resetModel: vadReset,
+      onSpeechStart: () => {
+        if (isCurrentCall(generation)) handleSpeechStart();
+      },
+      onFrame: (info) => {
+        if (isCurrentCall(generation)) handleVadFrame(info);
+      },
+      onUtterance: (pcm) => {
+        // Only a "listening" call takes a new utterance; echo of Nova's own voice is dropped.
+        if (!isCurrentCall(generation) || phase !== 'listening') return;
+        audioLevel = 0;
+        void processUtterance(pcm, SAMPLE_RATE, generation);
+      },
+      onFailure: (error) => {
+        console.warn('Silero VAD failed, falling back to RMS detector', error);
+        silero = null;
+        tts.setVolume(1);
+        bargePolicy.reset();
+        detector?.reset();
+      },
+    });
+  }
+
+  function handleSamples(samples: Float32Array, sampleRate: number, generation: number) {
+    let energy = 0;
+    for (const sample of samples) energy += sample * sample;
+    audioLevel = Math.min(1, Math.sqrt(energy / samples.length) * 10);
+
+    if (silero) {
+      if (shouldFeedVad(phase, callSettings.bargeIn)) silero.push(samples);
+      return;
+    }
+    if (phase !== 'listening' || !detector) return;
+    const utterance = detector.push(samples);
+    if (utterance) {
+      detector.reset();
+      audioLevel = 0;
+      void processUtterance(utterance, sampleRate, generation);
+    }
+  }
+
+  /** The user started talking (Silero only). Merge with an utterance that is still being processed. */
+  function handleSpeechStart() {
+    const action = actionOnSpeechStart(phase);
+    if (action === 'merge-audio' && inflightPcm) {
+      // Still turning speech into text: stop that request and send both utterances as one audio.
+      carryAudio = inflightPcm;
+      turns.cancel();
+      phase = 'listening';
+    } else if (action === 'merge-text' && turnTranscript) {
+      // Gemini has not started answering: drop the request and send both texts as one message.
+      carryText = turnTranscript;
+      turns.cancel();
+      messages = messages.slice(0, turnAssistantIndex - 1);
+      phase = 'listening';
+    }
+  }
+
+  function handleVadFrame(info: VadFrameInfo) {
+    const action = bargePolicy.step(info, callSettings.bargeIn && phase === 'speaking');
+    if (action === 'duck') tts.setVolume(DUCK_VOLUME);
+    else if (action === 'unduck') tts.setVolume(1, 120);
+    else if (action === 'interrupt') interruptSpeaking();
+  }
+
+  /** Confirmed barge-in: stop Nova and remember only what the user actually heard. */
+  function interruptSpeaking() {
+    turns.cancel();
+    tts.stop();
+    const heard = heardText(startedSentences);
+    startedSentences = [];
+    if (heard) {
+      history = [
+        ...history,
+        { role: 'user', text: turnTranscript },
+        { role: 'assistant', text: heard },
+      ];
+      messages = messages.map((message, index) =>
+        index === turnAssistantIndex ? { role: 'assistant', text: heard } : message,
+      );
+    } else {
+      carryText = turnTranscript;
+      messages = messages.slice(0, turnAssistantIndex - 1);
+    }
+    errorMessage = '';
+    phase = 'listening';
+  }
+
   function isCurrentCall(generation: number): boolean {
     return generation === callGeneration && uiState.isVoiceCallOpen;
   }
@@ -148,13 +301,24 @@
     const turn = turns.begin();
     const isLive = () => isCurrentCall(generation) && turn.isCurrent();
     mark('utterance_end');
+    // A previous utterance whose speech-to-text was cancelled is sent together with this one.
+    const merged = carryAudio ? concatPcm(carryAudio, samples, sampleRate) : null;
+    carryAudio = null;
+    const pcm = merged ?? samples;
+    inflightPcm = pcm;
+    startedSentences = [];
     phase = 'transcribing';
     try {
-      const { text, note } = await speechToText(samples, sampleRate, turn.signal);
-      const transcript = text.trim();
+      const { text, note } = await speechToText(pcm, sampleRate, turn.signal);
       mark('stt_done');
       since('utterance_end', 'stt_done');
       if (!isLive()) return;
+      let transcript = text.trim();
+      if (carryText) {
+        // A previous message whose Gemini request was cancelled is sent together with this one.
+        transcript = mergeTranscripts(carryText, transcript);
+        carryText = '';
+      }
       if (!transcript) {
         phase = 'listening';
         return;
@@ -162,6 +326,8 @@
 
       messages = [...messages, { role: 'user', text: transcript }, { role: 'assistant', text: '' }];
       const assistantIndex = messages.length - 1;
+      turnTranscript = transcript;
+      turnAssistantIndex = assistantIndex;
       let answer = '';
       phase = 'thinking';
       errorMessage = note;
@@ -201,19 +367,30 @@
         messages = messages.slice(0, -1);
         errorMessage = 'Gemini က အသံပြန်ဖတ်ရန် အဖြေမပေးခဲ့ပါ။';
       }
-      detector?.reset();
+      resetDetectors();
       phase = 'listening';
     } catch (error) {
       // A superseded / cancelled turn must stay silent: no error banner, no state change.
       if (!isLive()) return;
       tts.stop();
-      detector?.reset();
+      resetDetectors();
       errorMessage = errorText(error);
       phase = 'listening';
     }
   }
 
+  function resetDetectors() {
+    detector?.reset();
+    silero?.reset();
+    bargePolicy.reset();
+  }
+
   function releaseAudio() {
+    if (workletNode) {
+      workletNode.port.onmessage = null;
+      workletNode.disconnect();
+      workletNode = null;
+    }
     if (processor) {
       processor.onaudioprocess = null;
       processor.disconnect();
@@ -227,6 +404,7 @@
     microphone = null;
     detector?.reset();
     detector = null;
+    silero = null;
     const context = audioContext;
     audioContext = null;
     if (context && context.state !== 'closed') {
@@ -245,6 +423,11 @@
     if (previousTtsErrorHandler) {
       tts.onError = previousTtsErrorHandler;
       previousTtsErrorHandler = null;
+    }
+    if (sentenceHooked) {
+      tts.onSentence = previousOnSentence;
+      previousOnSentence = null;
+      sentenceHooked = false;
     }
     releaseAudio();
     audioLevel = 0;

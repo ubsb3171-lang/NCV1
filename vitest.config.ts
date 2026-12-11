@@ -5,6 +5,9 @@ import path from 'path';
 export default defineConfig({
   plugins: [sveltekit()],
 
+  // Svelte components must resolve to the client (browser) build so they can be mounted in jsdom.
+  resolve: { conditions: ['browser'] },
+
   test: {
     // Use jsdom for DOM APIs needed by Svelte component tests
     environment: 'jsdom',

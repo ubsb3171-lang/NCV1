@@ -30,11 +30,14 @@ keyring = { version = "3", features = ["windows-native", "apple-native", "linux-
 ureq = { version = "3.5", default-features = false, features = ["native-tls", "socks-proxy", "win-system-proxy"] }
 moe-stt = { path = "crates/moe-stt" }
 moe-tts = { path = "crates/moe-tts" }
+moe-vad = { path = "crates/moe-vad" }
 
 # voice code ကို `pnpm tauri dev` မှာလည်း optimize လုပ် (မဟုတ်ရင် အသံထုတ်ရတာ နှေး)
 [profile.dev.package.moe-stt]
 opt-level = 3
 [profile.dev.package.moe-tts]
+opt-level = 3
+[profile.dev.package.moe-vad]
 opt-level = 3
 [profile.dev.package.rustfft]
 opt-level = 3

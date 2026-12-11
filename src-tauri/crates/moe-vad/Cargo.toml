@@ -1,0 +1,17 @@
+[package]
+name = "moe-vad"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+description = "Silero VAD (v5/v6 ONNX) streaming inference in Rust"
+publish = false
+
+[features]
+default = ["static-ort"]
+# moe-stt နဲ့ တူတူ: ONNX Runtime ကို build ချိန်မှာ download လုပ်ပြီး exe ထဲ ပေါင်း
+static-ort = ["ort/download-binaries", "ort/tls-native"]
+# ရှိပြီးသား onnxruntime .dll/.so ကို ORT_DYLIB_PATH ကနေ load (စမ်းသပ်ရန်)
+dynamic-ort = ["ort/load-dynamic"]
+
+[dependencies]
+ort = { version = "=2.0.0-rc.12", default-features = false, features = ["std", "api-24"] }

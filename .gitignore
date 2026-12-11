@@ -30,6 +30,8 @@ core/target/
 *.gguf
 *.bin
 *.onnx
+# Silero VAD (MIT, 2.2 MB) is bundled with the app on purpose
+!src-tauri/resources/vad/silero_vad.onnx
 models/
 # MediaPipe hand model is required by the gesture feature (7.8 MB) - keep it tracked
 !static/models/

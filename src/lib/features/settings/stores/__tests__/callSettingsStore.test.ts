@@ -1,0 +1,49 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { CALL_SETTINGS_STORAGE_KEY, CallSettingsStore } from '../callSettingsStore.svelte';
+
+describe('CallSettingsStore', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    vi.restoreAllMocks();
+  });
+
+  it('defaults: barge-in off, automatic detector', () => {
+    const s = new CallSettingsStore();
+    expect(s.bargeIn).toBe(false);
+    expect(s.vadMode).toBe('auto');
+  });
+
+  it('persists and restores both settings', () => {
+    const s = new CallSettingsStore();
+    s.setBargeIn(true);
+    s.setVadMode('rms');
+    expect(JSON.parse(localStorage.getItem(CALL_SETTINGS_STORAGE_KEY) ?? '{}')).toEqual({
+      bargeIn: true,
+      vadMode: 'rms',
+    });
+    const again = new CallSettingsStore();
+    expect(again.bargeIn).toBe(true);
+    expect(again.vadMode).toBe('rms');
+  });
+
+  it('ignores corrupt stored values', () => {
+    localStorage.setItem(CALL_SETTINGS_STORAGE_KEY, '{nope');
+    expect(new CallSettingsStore().bargeIn).toBe(false);
+    localStorage.setItem(
+      CALL_SETTINGS_STORAGE_KEY,
+      JSON.stringify({ bargeIn: 'yes', vadMode: 'x' }),
+    );
+    const s = new CallSettingsStore();
+    expect(s.bargeIn).toBe(false);
+    expect(s.vadMode).toBe('auto');
+  });
+
+  it('keeps the choice for the session when storage throws', () => {
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('blocked');
+    });
+    const s = new CallSettingsStore();
+    expect(() => s.setBargeIn(true)).not.toThrow();
+    expect(s.bargeIn).toBe(true);
+  });
+});

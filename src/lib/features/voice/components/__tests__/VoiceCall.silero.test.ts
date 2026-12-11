@@ -1,0 +1,289 @@
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
+import { render, cleanup } from '@testing-library/svelte';
+
+const h = vi.hoisted(() => {
+  const ttsMock = {
+    onError: (() => {}) as (e: unknown) => void,
+    onSentence: null as null | ((e: { type: string; index: number; text: string }) => void),
+    push: vi.fn(),
+    flush: vi.fn(),
+    stop: vi.fn(),
+    setVolume: vi.fn(),
+  };
+  return {
+    ttsMock,
+    speechToText: vi.fn(),
+    sendMessageStream: vi.fn(),
+    vadReset: vi.fn(),
+    vadProcess: vi.fn(),
+    vadAvailable: vi.fn(),
+  };
+});
+
+vi.mock('../../services/ttsService', () => ({ tts: h.ttsMock }));
+vi.mock('../../services/speechToText', () => ({
+  speechToText: h.speechToText,
+  resetCloudStt: vi.fn(),
+}));
+vi.mock('$lib/features/chat/services/chatService', () => ({
+  chatService: { sendMessageStream: h.sendMessageStream },
+}));
+vi.mock('../../services/vadService', () => ({
+  vadAvailable: h.vadAvailable,
+  vadProcess: h.vadProcess,
+  vadReset: h.vadReset,
+}));
+
+import VoiceCall from '../VoiceCall.svelte';
+import { uiState } from '$lib/stores/uiStore.svelte';
+import { callSettings } from '$lib/features/settings/stores/callSettingsStore.svelte';
+
+const FRAME = 512;
+let workletPort: { onmessage: ((e: { data: Float32Array }) => void) | null };
+let addModule: Mock<(...args: unknown[]) => Promise<void>>;
+
+class FakeNode {
+  connect = vi.fn();
+  disconnect = vi.fn();
+  gain = { value: 1 };
+}
+class FakeWorkletNode extends FakeNode {
+  port = { onmessage: null as ((e: { data: Float32Array }) => void) | null };
+  constructor() {
+    super();
+    workletPort = this.port;
+  }
+}
+class FakeAudioContext {
+  sampleRate = 16000;
+  state = 'running';
+  destination = {};
+  audioWorklet = { addModule: (...a: unknown[]) => addModule(...a) };
+  resume = async () => {};
+  close = async () => {};
+  createMediaStreamSource = () => new FakeNode();
+  createGain = () => new FakeNode();
+  createScriptProcessor = () => {
+    throw new Error('ScriptProcessor should not be used when the worklet works');
+  };
+}
+
+/** One 512-sample frame whose "probability" is encoded in its first sample (see vadProcess mock). */
+function chunk(probs: number[]) {
+  const out = new Float32Array(probs.length * FRAME);
+  probs.forEach((p, i) => (out[i * FRAME] = p));
+  return out;
+}
+const speech = (n: number) => Array(n).fill(0.9);
+const quiet = (n: number) => Array(n).fill(0.02);
+/** Delivers audio the way the worklet does: one 512-sample message per 32 ms, paced so inference keeps up. */
+const feed = async (probs: number[]) => {
+  for (const p of probs) {
+    workletPort.onmessage?.({ data: chunk([p]) });
+    await new Promise((r) => setTimeout(r, 0));
+  }
+};
+const settle = async () => {
+  for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 0));
+};
+
+async function startCall() {
+  render(VoiceCall);
+  uiState.isVoiceCallOpen = true;
+  await settle();
+  expect(workletPort).toBeTruthy();
+}
+
+describe('VoiceCall with Silero VAD', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    localStorage.clear();
+    callSettings.setBargeIn(false);
+    callSettings.setVadMode('auto');
+    addModule = vi.fn<(...args: unknown[]) => Promise<void>>().mockResolvedValue(undefined);
+    h.vadAvailable.mockReturnValue(true);
+    h.vadReset.mockResolvedValue(undefined);
+    h.vadProcess.mockImplementation(async (frames: Float32Array) =>
+      Array.from({ length: frames.length / FRAME }, (_, i) => frames[i * FRAME]),
+    );
+    h.speechToText.mockResolvedValue({ text: 'hello', note: '' });
+    h.sendMessageStream.mockImplementation(async (_t: string, onChunk: (c: string) => void) => {
+      onChunk('Hi there. ');
+    });
+    h.ttsMock.flush.mockResolvedValue(undefined);
+    h.ttsMock.onSentence = null;
+    (globalThis as Record<string, unknown>).AudioContext = FakeAudioContext;
+    (globalThis as Record<string, unknown>).AudioWorkletNode = FakeWorkletNode;
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: {
+        getUserMedia: vi.fn().mockResolvedValue({ getTracks: () => [{ stop: vi.fn() }] }),
+      },
+    });
+  });
+
+  afterEach(() => {
+    uiState.isVoiceCallOpen = false;
+    cleanup();
+  });
+
+  it('loads the worklet and turns detected speech into a Gemini request with the phone prompt', async () => {
+    await startCall();
+    expect(addModule).toHaveBeenCalledWith('/worklets/capture.js');
+    await feed([...quiet(4), ...speech(12), ...quiet(30)]);
+    await settle();
+    expect(h.speechToText).toHaveBeenCalledTimes(1);
+    const [, , signal] = h.speechToText.mock.calls[0];
+    expect(signal).toBeInstanceOf(AbortSignal);
+    expect(h.sendMessageStream).toHaveBeenCalledTimes(1);
+    const [text, , history, options] = h.sendMessageStream.mock.calls[0];
+    expect(text).toBe('hello');
+    expect(history).toEqual([]);
+    expect(options.systemPrompt).toMatch(/phone call/i);
+    expect(options.signal).toBeInstanceOf(AbortSignal);
+    expect(h.ttsMock.push).toHaveBeenCalledWith('Hi there. ');
+  });
+
+  it('falls back to the RMS detector when Silero returns an unexpected result', async () => {
+    h.vadProcess.mockResolvedValue(1 as unknown as number[]);
+    await startCall();
+    await feed(speech(8));
+    await settle();
+    // No crash, no request built from the broken detector, call still alive.
+    expect(h.speechToText).not.toHaveBeenCalled();
+    expect(document.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it('uses the RMS detector (no Silero calls) when Smart detection is switched off', async () => {
+    callSettings.setVadMode('rms');
+    await startCall();
+    await feed(speech(8));
+    await settle();
+    expect(h.vadReset).not.toHaveBeenCalled();
+    expect(h.vadProcess).not.toHaveBeenCalled();
+  });
+
+  it('does not feed the detector while Nova speaks when barge-in is off', async () => {
+    let finishAnswer: () => void = () => {};
+    h.sendMessageStream.mockImplementation(async (_t: string, onChunk: (c: string) => void) => {
+      onChunk('Long answer. ');
+      await new Promise<void>((r) => (finishAnswer = r));
+    });
+    await startCall();
+    await feed([...speech(12), ...quiet(30)]);
+    await settle();
+    h.vadProcess.mockClear();
+    h.ttsMock.stop.mockClear();
+    await feed(speech(12)); // user (or echo) talking while Nova is speaking
+    await settle();
+    expect(h.vadProcess).not.toHaveBeenCalled();
+    expect(h.ttsMock.stop).not.toHaveBeenCalled();
+    finishAnswer();
+  });
+
+  it('barge-in: ducks, then stops Nova and keeps only what was heard in the history', async () => {
+    callSettings.setBargeIn(true);
+    let finishAnswer: () => void = () => {};
+    h.sendMessageStream.mockImplementation(async (_t: string, onChunk: (c: string) => void) => {
+      onChunk('First sentence. Second sentence. ');
+      await new Promise<void>((r) => (finishAnswer = r));
+    });
+    await startCall();
+    await feed([...speech(12), ...quiet(30)]);
+    await settle();
+    // Nova has started the first sentence only
+    h.ttsMock.onSentence?.({ type: 'start', index: 0, text: 'First sentence. ' });
+    h.ttsMock.stop.mockClear();
+
+    await feed(speech(4)); // ~128 ms of speech → duck
+    await settle();
+    expect(h.ttsMock.setVolume).toHaveBeenCalledWith(0.25);
+    expect(h.ttsMock.stop).not.toHaveBeenCalled();
+
+    await feed(speech(12)); // sustained → confirmed
+    await settle();
+    expect(h.ttsMock.stop).toHaveBeenCalledTimes(1);
+
+    // The user's interruption is answered next; history holds only what Nova actually said.
+    h.speechToText.mockResolvedValue({ text: 'wait', note: '' });
+    h.sendMessageStream.mockImplementation(async () => {});
+    await feed(quiet(30));
+    await settle();
+    const lastCall = h.sendMessageStream.mock.calls.at(-1)!;
+    expect(lastCall[0]).toBe('wait');
+    expect(lastCall[2]).toEqual([
+      { role: 'user', text: 'hello' },
+      { role: 'assistant', text: 'First sentence.' },
+    ]);
+    finishAnswer();
+  });
+
+  it('barge-in: a short blip restores the volume and does not interrupt', async () => {
+    callSettings.setBargeIn(true);
+    h.sendMessageStream.mockImplementation(async (_t: string, onChunk: (c: string) => void) => {
+      onChunk('Answer. ');
+      await new Promise<void>(() => {});
+    });
+    await startCall();
+    await feed([...speech(12), ...quiet(30)]);
+    await settle();
+    h.ttsMock.stop.mockClear();
+    await feed([...speech(4), ...quiet(30)]);
+    await settle();
+    expect(h.ttsMock.setVolume).toHaveBeenCalledWith(0.25);
+    expect(h.ttsMock.setVolume).toHaveBeenLastCalledWith(1, 120);
+    expect(h.ttsMock.stop).not.toHaveBeenCalled();
+  });
+
+  it('merges a second utterance into one request when speech resumes while Gemini is still thinking', async () => {
+    let releaseFirst: () => void = () => {};
+    let call = 0;
+    h.sendMessageStream.mockImplementation(
+      async (_t: string, _c: unknown, _h: unknown, opts: { signal: AbortSignal }) => {
+        call++;
+        if (call === 1) {
+          await new Promise<void>((_, reject) => {
+            releaseFirst = () =>
+              reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+            opts.signal.addEventListener('abort', releaseFirst);
+          });
+        }
+      },
+    );
+    h.speechToText
+      .mockResolvedValueOnce({ text: 'first part', note: '' })
+      .mockResolvedValueOnce({ text: 'second part', note: '' });
+    await startCall();
+    await feed([...speech(12), ...quiet(30)]);
+    await settle();
+    expect(call).toBe(1); // thinking, no answer yet
+    await feed([...speech(12), ...quiet(30)]);
+    await settle();
+    expect(call).toBe(2);
+    expect(h.sendMessageStream.mock.calls[1][0]).toBe('first part second part');
+  });
+
+  it('merges two utterances into one speech-to-text request when speech resumes during transcription', async () => {
+    let abortFirst: () => void = () => {};
+    h.speechToText
+      .mockImplementationOnce(
+        (_p: Float32Array, _r: number, signal: AbortSignal) =>
+          new Promise((resolve) => {
+            abortFirst = () => resolve({ text: '', note: '' });
+            signal.addEventListener('abort', abortFirst);
+          }),
+      )
+      .mockResolvedValueOnce({ text: 'both parts', note: '' });
+    await startCall();
+    await feed([...speech(12), ...quiet(30)]);
+    await settle();
+    await feed([...speech(12), ...quiet(30)]);
+    await settle();
+    expect(h.speechToText).toHaveBeenCalledTimes(2);
+    const first = h.speechToText.mock.calls[0][0] as Float32Array;
+    const second = h.speechToText.mock.calls[1][0] as Float32Array;
+    expect(second.length).toBeGreaterThan(first.length); // audio of both utterances
+    expect(h.sendMessageStream).toHaveBeenCalledTimes(1);
+    expect(h.sendMessageStream.mock.calls[0][0]).toBe('both parts');
+  });
+});

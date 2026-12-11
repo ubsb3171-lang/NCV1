@@ -2,6 +2,7 @@
   import KeysSettings from './KeysSettings.svelte';
   import SettingsMenu, { type SettingsMenuItem } from './SettingsMenu.svelte';
   import SttSettings from './SttSettings.svelte';
+  import VadSettings from './VadSettings.svelte';
 
   type View = 'root' | 'keys' | 'phone' | 'phone-stt' | 'phone-tts' | 'phone-model';
 
@@ -63,6 +64,7 @@
     <SettingsMenu items={PHONE_ITEMS} onSelect={select} />
   {:else if view === 'phone-stt'}
     <SttSettings />
+    <VadSettings />
   {:else if view === 'phone-tts'}
     <p class="info">
       Voice: Moe TTS (B_e20), running on this computer. More options are coming soon.

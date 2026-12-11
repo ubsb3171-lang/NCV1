@@ -83,6 +83,7 @@ dependencies = [
  "log",
  "moe-stt",
  "moe-tts",
+ "moe-vad",
  "serde",
  "serde_json",
  "tauri",
@@ -2045,6 +2046,13 @@ dependencies = [
  "serde_json",
  "unicode-normalization",
  "zip",
+]
+
+[[package]]
+name = "moe-vad"
+version = "0.1.0"
+dependencies = [
+ "ort",
 ]
 
 [[package]]
