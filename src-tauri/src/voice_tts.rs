@@ -28,6 +28,19 @@ impl TtsState {
             Ok(Mutex::new(tts))
         })
     }
+
+    pub(crate) fn synthesize_sync(&self, text: &str) -> Result<moe_tts::Synthesis, String> {
+        if text.chars().count() > MAX_CHARS {
+            return Err(format!("စာက {MAX_CHARS} လုံးထက် ရှည်နေပါတယ်"));
+        }
+        let engine = self.engine().as_ref().map_err(Clone::clone)?;
+        let mut tts = engine.lock().map_err(|_| "TTS engine ပျက်နေပါတယ်")?;
+        let result = tts.synthesize(text)?;
+        for piece in &result.skipped {
+            eprintln!("TTS skipped: {piece}");
+        }
+        Ok(result)
+    }
 }
 
 /// app start မှာ background thread နဲ့ model load (UI မစောင့်ရ)
@@ -55,12 +68,7 @@ pub async fn tts_synthesize(text: String, state: State<'_, TtsState>) -> Result<
     }
     let state = state.inner().clone();
     let bytes = tauri::async_runtime::spawn_blocking(move || {
-        let engine = state.engine().as_ref().map_err(Clone::clone)?;
-        let mut tts = engine.lock().map_err(|_| "TTS engine ပျက်နေပါတယ်")?;
-        let result = tts.synthesize(&text)?;
-        for piece in &result.skipped {
-            eprintln!("TTS skipped: {piece}");
-        }
+        let result = state.synthesize_sync(&text)?;
         let mut bytes = Vec::with_capacity(8 + result.samples.len() * 4);
         bytes.extend(result.sample_rate.to_le_bytes());
         bytes.extend((result.skipped.len() as u32).to_le_bytes());

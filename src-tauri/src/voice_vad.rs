@@ -27,6 +27,21 @@ impl VadState {
             Ok(Mutex::new(vad))
         })
     }
+
+    pub(crate) fn process_sync(&self, samples: &[f32]) -> Result<Vec<f32>, String> {
+        let engine = self.engine().as_ref().map_err(Clone::clone)?;
+        let mut vad = engine.lock().map_err(|_| "VAD engine ပျက်နေပါတယ်")?;
+        vad.process(samples)
+    }
+
+    pub(crate) fn reset_sync(&self) -> Result<(), String> {
+        let engine = self.engine().as_ref().map_err(Clone::clone)?;
+        engine
+            .lock()
+            .map_err(|_| "VAD engine ပျက်နေပါတယ်".to_string())?
+            .reset();
+        Ok(())
+    }
 }
 
 /// app start မှာ background thread နဲ့ model load (UI မစောင့်ရ)
