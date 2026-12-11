@@ -41,6 +41,11 @@ const GAP_MS = 3000;           // pause between trials
 const WARMUP_MS = 1000;        // let the browser settle before a measured repetition
 const SAMPLE_EVERY_MS = 100;   // mic level sampling period
 const REPEATS = 3;
+const TRIAL_ORDER = [
+  '1 Web Audio direct (AEC on)',
+  '2 Web Audio direct (AEC off control)',
+  '3 Ducked (gain 0.25, AEC on)',
+];
 
 const $ = (id) => document.getElementById(id);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -119,12 +124,13 @@ async function runTrial(name, mode, repeat, ctx, test, read) {
 }
 
 function summarize(rows) {
-  const names = [...new Set(rows.map((r) => r.name))];
+  const names = TRIAL_ORDER.filter((name) => rows.some((r) => r.name === name));
   return names.map((name) => {
     const group = rows.filter((r) => r.name === name);
     const above = group.map((r) => r.above);
     const echo = group.map((r) => r.echo);
     const peak = group.map((r) => r.peak);
+    const tail = group.map((r) => r.tail);
     return {
       name,
       medianAbove: percentile(above, 0.5),
@@ -133,8 +139,48 @@ function summarize(rows) {
       p90Echo: percentile(echo, 0.9),
       medianPeak: percentile(peak, 0.5),
       p90Peak: percentile(peak, 0.9),
+      medianTail: percentile(tail, 0.5),
+      p90Tail: percentile(tail, 0.9),
     };
   });
+}
+
+async function runMode(constraints, trials, playCtx, test) {
+  let stream = null, micCtx = null;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia(constraints);
+    const track = stream.getAudioTracks()[0];
+    micCtx = new AudioContext({ sampleRate: 16000 });
+    await micCtx.resume();
+    const read = makeMeter(micCtx, stream);
+    await sleep(500);
+    const rows = [];
+    for (const [name, mode] of trials) {
+      for (let repeat = 1; repeat <= REPEATS; repeat++) {
+        try {
+          rows.push(await runTrial(name, mode, repeat, playCtx, test, read));
+        } catch (e) {
+          rows.push({ name, repeat, error: String(e && e.message || e) });
+          log('Trial failed: ' + name + ' repeat ' + repeat + ': ' + e);
+        }
+        if (repeat < REPEATS) {
+          setStatus('Pause between repetitions…', false);
+          await sleep(GAP_MS);
+        }
+      }
+      setStatus('Pause between trials…', false);
+      await sleep(GAP_MS);
+    }
+    return {
+      rows,
+      trackLabel: track.label,
+      trackSettings: track.getSettings(),
+      trackConstraints: track.getConstraints(),
+    };
+  } finally {
+    stream?.getTracks().forEach((t) => t.stop());
+    if (micCtx && micCtx.state !== 'closed') await micCtx.close();
+  }
 }
 
 // ---- main ------------------------------------------------------------------------------
@@ -143,79 +189,57 @@ let tableText = '';
 $('start').onclick = async () => {
   $('start').disabled = true; $('log').textContent = '';
   try {
-    const streamOn = await navigator.mediaDevices.getUserMedia(AEC_ON_CONSTRAINTS);
-    const streamOff = await navigator.mediaDevices.getUserMedia(AEC_OFF_CONSTRAINTS);
-    const trackOn = streamOn.getAudioTracks()[0];
-    const trackOff = streamOff.getAudioTracks()[0];
-    const micCtx = new AudioContext({ sampleRate: 16000 });   // like Nova's capture context
-    const offCtx = new AudioContext({ sampleRate: 16000 });
     const playCtx = new AudioContext();                        // like Nova's TTS context (device default rate)
-    await micCtx.resume(); await offCtx.resume(); await playCtx.resume();
+    await playCtx.resume();
     const devices = await navigator.mediaDevices.enumerateDevices();
+    const test = makeTestSound(playCtx);
+    const offMode = await runMode(AEC_OFF_CONSTRAINTS, [
+      ['2 Web Audio direct (AEC off control)', 'direct'],
+    ], playCtx, test);
+    const onMode = await runMode(AEC_ON_CONSTRAINTS, [
+      ['1 Web Audio direct (AEC on)', 'direct'],
+      ['3 Ducked (gain 0.25, AEC on)', 'ducked'],
+    ], playCtx, test);
     const env = {
       userAgent: navigator.userAgent,
-      aecOnTrackLabel: trackOn.label,
-      aecOnTrackSettings: trackOn.getSettings(),
-      aecOnTrackConstraints: trackOn.getConstraints(),
-      aecOffTrackLabel: trackOff.label,
-      aecOffTrackSettings: trackOff.getSettings(),
-      aecOffTrackConstraints: trackOff.getConstraints(),
-      micContext: { sampleRate: micCtx.sampleRate, baseLatency: micCtx.baseLatency },
-      offContext: { sampleRate: offCtx.sampleRate, baseLatency: offCtx.baseLatency },
+      aecOnTrackLabel: onMode.trackLabel,
+      aecOnTrackSettings: onMode.trackSettings,
+      aecOnTrackConstraints: onMode.trackConstraints,
+      aecOffTrackLabel: offMode.trackLabel,
+      aecOffTrackSettings: offMode.trackSettings,
+      aecOffTrackConstraints: offMode.trackConstraints,
       playContext: { sampleRate: playCtx.sampleRate, baseLatency: playCtx.baseLatency, outputLatency: playCtx.outputLatency },
       audioOutputs: devices.filter((d) => d.kind === 'audiooutput').map((d) => d.label || '(label hidden)'),
       audioInputs: devices.filter((d) => d.kind === 'audioinput').map((d) => d.label || '(label hidden)'),
     };
     $('env').textContent = JSON.stringify(env, null, 2);
-    const test = makeTestSound(playCtx);
-    const readOn = makeMeter(micCtx, streamOn);
-    const readOff = makeMeter(offCtx, streamOff);
-    await sleep(500);
-    const trials = [
-      ['1 Web Audio direct (AEC on)', 'direct', readOn],
-      ['2 Web Audio direct (AEC off control)', 'direct', readOff],
-      ['3 Ducked (gain 0.25, AEC on)', 'ducked', readOn],
-    ];
-    const rows = [];
-    for (let i = 0; i < trials.length; i++) {
-      for (let repeat = 1; repeat <= REPEATS; repeat++) {
-        try { rows.push(await runTrial(trials[i][0], trials[i][1], repeat, playCtx, test, trials[i][2])); }
-        catch (e) {
-          rows.push({ name: trials[i][0], repeat, error: String(e && e.message || e) });
-          log('Trial failed: ' + trials[i][0] + ' repeat ' + repeat + ': ' + e);
-        }
-        if (repeat < REPEATS) { setStatus('Pause between repetitions…', false); await sleep(GAP_MS); }
-      }
-      if (i < trials.length - 1) { setStatus('Pause between trials…', false); await sleep(GAP_MS); }
-    }
+    const rows = [...onMode.rows, ...offMode.rows];
     const summary = summarize(rows.filter((r) => !r.error));
     const lines = [];
     lines.push('Nova echo probe v2 | ' + new Date().toISOString());
-    lines.push('output: ' + (env.audioOutputs.join(' ; ') || 'n/a') + ' | AEC on mic: ' + trackOn.label + ' | AEC off mic: ' + trackOff.label);
+    lines.push('output: ' + (env.audioOutputs.join(' ; ') || 'n/a') + ' | AEC on mic: ' + onMode.trackLabel + ' | AEC off mic: ' + offMode.trackLabel);
     lines.push('AEC on settings: echoCancellation=' + env.aecOnTrackSettings.echoCancellation + ' noiseSuppression=' + env.aecOnTrackSettings.noiseSuppression + ' autoGainControl=' + env.aecOnTrackSettings.autoGainControl);
     lines.push('AEC off settings: echoCancellation=' + env.aecOffTrackSettings.echoCancellation + ' noiseSuppression=' + env.aecOffTrackSettings.noiseSuppression + ' autoGainControl=' + env.aecOffTrackSettings.autoGainControl);
     lines.push('test sound level: ' + fmt(test.rmsDb) + ' dBFS (RMS)');
     lines.push('repetitions: ' + REPEATS + ' | warm-up: ' + WARMUP_MS + ' ms');
     lines.push('');
     lines.push('summary (percentiles across repetitions)');
-    lines.push('trial | median echo above noise | p90 echo above noise | median mean echo | p90 mean echo | median peak | p90 peak');
-    for (const r of summary) lines.push(`${r.name} | ${fmt(r.medianAbove)} | ${fmt(r.p90Above)} | ${fmt(r.medianEcho)} | ${fmt(r.p90Echo)} | ${fmt(r.medianPeak)} | ${fmt(r.p90Peak)}`);
+    lines.push('trial | median echo above noise | p90 echo above noise | median mean echo | p90 mean echo | median peak | p90 peak | median tail | p90 tail');
+    for (const r of summary) lines.push(`${r.name} | ${fmt(r.medianAbove)} | ${fmt(r.p90Above)} | ${fmt(r.medianEcho)} | ${fmt(r.p90Echo)} | ${fmt(r.medianPeak)} | ${fmt(r.p90Peak)} | ${fmt(r.medianTail)} | ${fmt(r.p90Tail)}`);
     lines.push('');
     lines.push('raw repetitions');
     lines.push('trial | repeat | noise floor dBFS | mean echo dBFS | peak dBFS | echo above noise (dB) | tail dBFS');
     for (const r of rows) lines.push(r.error ? `${r.name} | ${r.repeat} | ERROR: ${r.error}` : `${r.name} | ${r.repeat} | ${fmt(r.floor)} | ${fmt(r.echo)} | ${fmt(r.peak)} | ${fmt(r.above)} | ${fmt(r.tail)}`);
     tableText = lines.join('\n');
-    let html = '<h3>Summary (percentiles across repetitions)</h3><table><tr><th>Trial</th><th>Median echo above noise</th><th>P90 echo above noise</th><th>Median mean echo</th><th>P90 mean echo</th><th>Median peak</th><th>P90 peak</th></tr>';
-    for (const r of summary) html += `<tr><td>${r.name}</td><td>${fmt(r.medianAbove)}</td><td>${fmt(r.p90Above)}</td><td>${fmt(r.medianEcho)}</td><td>${fmt(r.p90Echo)}</td><td>${fmt(r.medianPeak)}</td><td>${fmt(r.p90Peak)}</td></tr>`;
+    let html = '<h3>Summary (percentiles across repetitions)</h3><table><tr><th>Trial</th><th>Median echo above noise</th><th>P90 echo above noise</th><th>Median mean echo</th><th>P90 mean echo</th><th>Median peak</th><th>P90 peak</th><th>Median tail</th><th>P90 tail</th></tr>';
+    for (const r of summary) html += `<tr><td>${r.name}</td><td>${fmt(r.medianAbove)}</td><td>${fmt(r.p90Above)}</td><td>${fmt(r.medianEcho)}</td><td>${fmt(r.p90Echo)}</td><td>${fmt(r.medianPeak)}</td><td>${fmt(r.p90Peak)}</td><td>${fmt(r.medianTail)}</td><td>${fmt(r.p90Tail)}</td></tr>`;
     html += '</table><h3>Raw repetitions</h3><table><tr><th>Trial</th><th>Repeat</th><th>Noise floor dBFS</th><th>Mean echo dBFS</th><th>Peak dBFS</th><th>Echo above noise (dB)</th><th>Tail dBFS</th></tr>';
     for (const r of rows) html += r.error ? `<tr><td>${r.name}</td><td>${r.repeat}</td><td colspan="5">ERROR: ${r.error}</td></tr>`
       : `<tr><td>${r.name}</td><td>${r.repeat}</td><td>${fmt(r.floor)}</td><td>${fmt(r.echo)}</td><td>${fmt(r.peak)}</td><td>${fmt(r.above)}</td><td>${fmt(r.tail)}</td></tr>`;
     $('results').innerHTML = html + '</table><pre>' + tableText.replace(/</g, '&lt;') + '</pre>';
     $('copy').disabled = false;
     setStatus('Done. You can speak again. Click "Copy table" and paste it back.', false);
-    streamOn.getTracks().forEach((t) => t.stop());
-    streamOff.getTracks().forEach((t) => t.stop());
-    micCtx.close(); offCtx.close(); playCtx.close();
+    playCtx.close();
   } catch (e) {
     setStatus('Failed: ' + (e && e.message || e), false);
     log(String(e && e.stack || e));
