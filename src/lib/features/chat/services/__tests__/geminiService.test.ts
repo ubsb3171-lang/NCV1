@@ -32,7 +32,7 @@ vi.mock('@tauri-apps/api/core', () => ({
 
 import { GoogleGenAI } from '@google/genai';
 import { GEMINI_MODEL, generateContent, generateContentStream, testApiKey } from '../geminiService';
-import { GEMINI_MODELS } from '../geminiModels';
+import { GEMINI_MODELS, STT_MODELS } from '../geminiModels';
 
 describe('geminiService', () => {
   const originalFetch = globalThis.fetch;
@@ -52,6 +52,11 @@ describe('geminiService', () => {
   afterEach(() => {
     globalThis.fetch = originalFetch;
     delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+  });
+
+  it('puts gemini-3.8-flash first for STT without changing the chat model order', () => {
+    expect(STT_MODELS[0]).toBe('gemini-3.8-flash');
+    expect(GEMINI_MODELS[0]).toBe('gemini-3.5-flash-lite');
   });
 
   it('sends prior turns in Gemini role format and streams the current reply', async () => {

@@ -5,6 +5,7 @@ import {
   heardText,
   mergeTranscripts,
   shouldFeedVad,
+  trimTrailingSilence,
 } from '../callFlow';
 
 describe('callFlow', () => {
@@ -37,6 +38,21 @@ describe('callFlow', () => {
     const out = concatPcm(a, b, 1000, 3)!; // 3 ms gap at 1 kHz = 3 samples
     expect(Array.from(out)).toEqual([1, 1, 0, 0, 0, 2, 2]);
     expect(concatPcm(new Float32Array(10), new Float32Array(10), 1, 0, 5)).toBeNull();
+  });
+
+  it('keeps only 200 ms of trailing silence', () => {
+    const pcm = new Float32Array(1000);
+    pcm.fill(0.2, 0, 100);
+    pcm.fill(0, 100);
+    expect(trimTrailingSilence(pcm, 1000).length).toBe(300);
+  });
+
+  it('trims the first utterance before merging', () => {
+    const first = new Float32Array(1000);
+    first.fill(0.2, 0, 100);
+    const second = new Float32Array(100).fill(0.2);
+    const out = concatPcm(first, second, 1000, 150)!;
+    expect(out.length).toBe(550);
   });
 
   it('heardText joins started sentences', () => {

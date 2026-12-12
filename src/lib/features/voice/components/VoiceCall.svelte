@@ -16,6 +16,7 @@
     heardText,
     mergeTranscripts,
     shouldFeedVad,
+    trimTrailingSilence,
     type CallPhase,
   } from '../services/callFlow';
   import { callSettings } from '$lib/features/settings/stores/callSettingsStore.svelte';
@@ -320,7 +321,7 @@
     // A previous utterance whose speech-to-text was cancelled is sent together with this one.
     const merged = carryAudio ? concatPcm(carryAudio, samples, sampleRate) : null;
     carryAudio = null;
-    const pcm = merged ?? samples;
+    const pcm = trimTrailingSilence(merged ?? samples, sampleRate);
     inflightPcm = pcm;
     startedSentences = [];
     phase = 'transcribing';

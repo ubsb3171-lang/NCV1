@@ -32,6 +32,27 @@ export function mergeTranscripts(first: string, second: string): string {
   return `${a} ${b}`;
 }
 
+/** Trim trailing silence, keeping about 200 ms at the end without padding short utterances. */
+export function trimTrailingSilence(
+  pcm: Float32Array,
+  sampleRate: number,
+  keepMs = 200,
+  threshold = 0.01,
+): Float32Array {
+  let lastSpeech = -1;
+  for (let i = pcm.length - 1; i >= 0; i--) {
+    if (Math.abs(pcm[i]) > threshold) {
+      lastSpeech = i;
+      break;
+    }
+  }
+  if (lastSpeech < 0) return new Float32Array(0);
+
+  const keepSamples = Math.round((keepMs / 1000) * sampleRate);
+  const end = lastSpeech + 1 + keepSamples;
+  return end < pcm.length ? pcm.slice(0, end) : pcm;
+}
+
 /** Joins two utterances with a short silent gap. Returns null when the result would exceed maxSeconds. */
 export function concatPcm(
   first: Float32Array,
@@ -40,6 +61,7 @@ export function concatPcm(
   gapMs = 150,
   maxSeconds = 18,
 ): Float32Array | null {
+  first = trimTrailingSilence(first, sampleRate);
   const gap = Math.round((gapMs / 1000) * sampleRate);
   const total = first.length + gap + second.length;
   if (total > maxSeconds * sampleRate) return null;
