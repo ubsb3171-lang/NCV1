@@ -1,270 +1,222 @@
 'use strict';
-// ---- settings (same constraints Nova uses in VoiceCall.svelte) -------------
-const AEC_ON_CONSTRAINTS = { audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, sampleRate: 16000 } };
-const AEC_OFF_CONSTRAINTS = { audio: { echoCancellation: false, noiseSuppression: true, autoGainControl: true, sampleRate: 16000 } };
-const SILENCE_MS = 2000;
-const PLAY_MS = 6000;
-const TAIL_MS = 2000;
-const GAP_MS = 3000;
-const WARMUP_MS = 1000;
+// Self-contained: no network, no storage, no Nova code. Dev-only measurement page.
+// "?fast" shortens every window (used only for automated smoke tests; the numbers are not meaningful then).
+const FAST = /[?&]fast\b/.test(location.search);
+const T = FAST ? { warm: 800, floor: 500, play: 1500, tail: 400, gap: 300 }
+               : { warm: 4000, floor: 2000, play: 5000, tail: 1500, gap: 1000 };
 const SAMPLE_EVERY_MS = 100;
-const REPEATS = 3;
-const TRIAL_ORDER = [
-  '1 Web Audio direct (AEC on)',
-  '2 Web Audio direct (AEC off control)',
-  '3 Ducked (gain 0.25, AEC on)',
+
+// Mic processing profiles. "nova" is what Nova uses today. "aec" isolates the echo canceller (no AGC/NS drift).
+// "raw" has everything off and is the reference for how loud the echo really is at the microphone.
+const PROFILES = [
+  { id: 'nova', label: 'Nova settings (AEC+NS+AGC)', c: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } },
+  { id: 'aec',  label: 'AEC only',                   c: { echoCancellation: true, noiseSuppression: false, autoGainControl: false } },
+  { id: 'raw',  label: 'All processing OFF',         c: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } },
 ];
+const PATHS = ['direct', 'loopback'];
 
 const $ = (id) => document.getElementById(id);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const log = (msg) => { $('log').textContent += msg + '\n'; };
-const db = (x) => 20 * Math.log10(Math.max(x, 1e-9));
-function setStatus(text, silent) {
-  const s = $('status');
-  s.textContent = text;
-  s.className = silent ? 'silent' : '';
-}
+const log = (m) => { $('log').textContent += m + '\n'; };
+const db = (x) => 10 * Math.log10(Math.max(x, 1e-12));          // x is a power
+const dbAmp = (x) => 20 * Math.log10(Math.max(x, 1e-9));       // x is an amplitude
+const fmt = (x, d = 1) => (Number.isFinite(x) ? x.toFixed(d) : 'n/a');
+function setStatus(t, silent) { const s = $('status'); s.textContent = t; s.className = silent ? 'silent' : ''; }
+function shuffle(a) { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
+const median = (xs) => { const s = xs.filter(Number.isFinite).sort((a, b) => a - b); if (!s.length) return NaN; const m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
 
+// ---- test sound: speech-like band-limited noise (300-3400 Hz) with 4 Hz amplitude modulation + 200 ms 1 kHz burst ----
 function makeTestSound(ctx) {
-  const rate = ctx.sampleRate, n = Math.round(rate * PLAY_MS / 1000);
+  const rate = ctx.sampleRate, n = Math.round(rate * T.play / 1000);
   const buf = ctx.createBuffer(1, n, rate), d = buf.getChannelData(0);
   const aHp = Math.exp(-2 * Math.PI * 300 / rate), aLp = Math.exp(-2 * Math.PI * 3400 / rate);
   let hpPrevIn = 0, hpPrevOut = 0, lp = 0, seed = 12345;
-  const rnd = () => {
-    seed = (seed * 1664525 + 1013904223) >>> 0;
-    return seed / 4294967296 * 2 - 1;
-  };
+  const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296 * 2 - 1; };
   for (let i = 0; i < n; i++) {
     const x = rnd();
-    const hp = aHp * (hpPrevOut + x - hpPrevIn);
-    hpPrevIn = x;
-    hpPrevOut = hp;
+    const hp = aHp * (hpPrevOut + x - hpPrevIn); hpPrevIn = x; hpPrevOut = hp;
     lp = (1 - aLp) * hp + aLp * lp;
-    const t = i / rate;
-    d[i] = lp * (0.5 + 0.5 * Math.sin(2 * Math.PI * 4 * t));
+    d[i] = lp * (0.5 + 0.5 * Math.sin(2 * Math.PI * 4 * (i / rate)));
   }
-  let peak = 0;
-  for (let i = 0; i < n; i++) peak = Math.max(peak, Math.abs(d[i]));
+  let peak = 0; for (let i = 0; i < n; i++) peak = Math.max(peak, Math.abs(d[i]));
   const scale = 0.8 / (peak || 1);
   for (let i = 0; i < n; i++) d[i] *= scale;
   const burst = Math.round(rate * 0.2);
   for (let i = 0; i < burst; i++) d[i] = 0.5 * Math.sin(2 * Math.PI * 1000 * i / rate);
-  let e = 0;
-  for (let i = 0; i < n; i++) e += d[i] * d[i];
-  return { buf, rmsDb: db(Math.sqrt(e / n)) };
+  let e = 0; for (let i = 0; i < n; i++) e += d[i] * d[i];
+  return { buf, rmsDb: db(e / n) };
 }
 
+// ---- mic level meter (power per ~100 ms window) ------------------------------------------------
 function makeMeter(micCtx, stream) {
   const src = micCtx.createMediaStreamSource(stream);
-  const an = micCtx.createAnalyser();
-  an.fftSize = 2048;
+  const an = micCtx.createAnalyser(); an.fftSize = 2048;
   src.connect(an);
   const data = new Float32Array(an.fftSize);
-  return () => {
-    an.getFloatTimeDomainData(data);
-    let e = 0, pk = 0;
-    for (let i = 0; i < data.length; i++) {
-      e += data[i] * data[i];
-      pk = Math.max(pk, Math.abs(data[i]));
-    }
-    return { rms: Math.sqrt(e / data.length), peak: pk };
+  return {
+    read() { an.getFloatTimeDomainData(data); let e = 0; for (let i = 0; i < data.length; i++) e += data[i] * data[i]; return e / data.length; },
+    close() { try { src.disconnect(); an.disconnect(); } catch { /* ignore */ } },
+  };
+}
+async function record(meter, ms) {   // array of {t (ms since start), p (power)}
+  const out = [], t0 = performance.now();
+  while (performance.now() - t0 < ms) { out.push({ t: performance.now() - t0, p: meter.read() }); await sleep(SAMPLE_EVERY_MS); }
+  return out;
+}
+const meanPower = (xs) => xs.reduce((a, r) => a + r.p, 0) / Math.max(xs.length, 1);
+
+// ---- local WebRTC loopback (Chromium applies its echo canceller to audio that is played from a WebRTC track) ----
+async function startLoopback(stream, audioEl) {
+  const pc1 = new RTCPeerConnection(), pc2 = new RTCPeerConnection();
+  pc1.onicecandidate = (e) => { if (e.candidate) pc2.addIceCandidate(e.candidate).catch(() => {}); };
+  pc2.onicecandidate = (e) => { if (e.candidate) pc1.addIceCandidate(e.candidate).catch(() => {}); };
+  const remote = new Promise((resolve) => { pc2.ontrack = (e) => resolve(e.streams[0] || new MediaStream([e.track])); });
+  stream.getAudioTracks().forEach((t) => pc1.addTrack(t, stream));
+  const offer = await pc1.createOffer(); await pc1.setLocalDescription(offer); await pc2.setRemoteDescription(offer);
+  const answer = await pc2.createAnswer(); await pc2.setLocalDescription(answer); await pc1.setRemoteDescription(answer);
+  audioEl.srcObject = await Promise.race([remote, sleep(5000).then(() => { throw new Error('WebRTC loopback: no remote track after 5 s'); })]);
+  await audioEl.play();
+  return () => { audioEl.pause(); audioEl.srcObject = null; pc1.close(); pc2.close(); };
+}
+
+// ---- one trial ---------------------------------------------------------------------------------
+async function runTrial(path, ctx, test, meter, audioEl) {
+  const floorS = await record(meter, T.floor);
+  const src = ctx.createBufferSource(); src.buffer = test.buf;
+  let cleanup = () => {};
+  if (path === 'loopback') {
+    const dest = ctx.createMediaStreamDestination();
+    src.connect(dest);
+    cleanup = await startLoopback(dest.stream, audioEl);
+  } else {
+    src.connect(ctx.destination);
+  }
+  src.start();
+  const playS = await record(meter, T.play);
+  cleanup();
+  const tailS = await record(meter, T.tail);
+  await sleep(T.gap);
+  const onsetEnd = T.play * 0.12, steadyFrom = T.play * 0.3;
+  const floorP = meanPower(floorS);
+  const steadyP = meanPower(playS.filter((r) => r.t >= steadyFrom));
+  const onset = Math.max(...playS.filter((r) => r.t < onsetEnd).map((r) => r.p), 1e-12);
+  const echoOnlyP = steadyP - floorP;                 // power of the echo itself (noise floor removed)
+  return {
+    floor: db(floorP), steady: db(steadyP), onset: db(onset), tail: db(meanPower(tailS)),
+    above: db(steadyP) - db(floorP),
+    echoOnly: echoOnlyP > floorP * 0.26 ? db(echoOnlyP) : NaN,   // NaN = echo not detectable (< ~1 dB above the floor)
   };
 }
 
-async function record(read, ms) {
-  const out = [], end = performance.now() + ms;
-  while (performance.now() < end) {
-    out.push(read());
-    await sleep(SAMPLE_EVERY_MS);
-  }
-  return out;
-}
-
-const powerMeanDb = (xs) =>
-  db(Math.sqrt(xs.reduce((a, r) => a + r.rms * r.rms, 0) / Math.max(xs.length, 1)));
-const peakDb = (xs) => db(Math.max(0, ...xs.map((r) => r.peak)));
-const percentile = (xs, p) => {
-  const sorted = [...xs].sort((a, b) => a - b);
-  if (!sorted.length) return NaN;
-  const rank = (sorted.length - 1) * p;
-  const low = Math.floor(rank), high = Math.ceil(rank);
-  return sorted[low] + (sorted[high] - sorted[low]) * (rank - low);
-};
-
-async function runTrial(name, mode, repeat, ctx, test, read) {
-  setStatus(`${name} repeat ${repeat}/${REPEATS}: warming up`, false);
-  await record(read, WARMUP_MS);
-  setStatus(`${name}: STAY SILENT (measuring noise floor)`, true);
-  const floor = await record(read, SILENCE_MS);
-  setStatus(`${name}: STAY SILENT (playing test sound)`, true);
-  const src = ctx.createBufferSource();
-  src.buffer = test.buf;
-  const g = ctx.createGain();
-  g.gain.value = mode === 'ducked' ? 0.25 : 1;
-  src.connect(g);
-  g.connect(ctx.destination);
-  src.start();
-  const play = await record(read, PLAY_MS);
-  setStatus(`${name}: STAY SILENT (tail)`, true);
-  const tail = await record(read, TAIL_MS);
-  const f = powerMeanDb(floor), p = powerMeanDb(play);
-  return { name, repeat, floor: f, echo: p, peak: peakDb(play), above: p - f, tail: powerMeanDb(tail) };
-}
-
-function summarize(rows) {
-  const names = TRIAL_ORDER.filter((name) => rows.some((r) => r.name === name));
-  return names.map((name) => {
-    const group = rows.filter((r) => r.name === name);
-    const above = group.map((r) => r.above);
-    const echo = group.map((r) => r.echo);
-    const peak = group.map((r) => r.peak);
-    const tail = group.map((r) => r.tail);
-    return {
-      name,
-      medianAbove: percentile(above, 0.5),
-      p90Above: percentile(above, 0.9),
-      medianEcho: percentile(echo, 0.5),
-      p90Echo: percentile(echo, 0.9),
-      medianPeak: percentile(peak, 0.5),
-      p90Peak: percentile(peak, 0.9),
-      medianTail: percentile(tail, 0.5),
-      p90Tail: percentile(tail, 0.9),
-    };
-  });
-}
-
-async function runMode(constraints, trials, playCtx, test) {
-  let stream = null, micCtx = null;
-  try {
-    stream = await navigator.mediaDevices.getUserMedia(constraints);
-    const track = stream.getAudioTracks()[0];
-    micCtx = new AudioContext({ sampleRate: 16000 });
-    await micCtx.resume();
-    const read = makeMeter(micCtx, stream);
-    await sleep(500);
-    const rows = [];
-    for (const [name, mode] of trials) {
-      for (let repeat = 1; repeat <= REPEATS; repeat++) {
-        try {
-          rows.push(await runTrial(name, mode, repeat, playCtx, test, read));
-        } catch (e) {
-          rows.push({ name, repeat, error: String(e && e.message || e) });
-          log('Trial failed: ' + name + ' repeat ' + repeat + ': ' + e);
-        }
-        if (repeat < REPEATS) {
-          setStatus('Pause between repetitions…', false);
-          await sleep(GAP_MS);
-        }
-      }
-      setStatus('Pause between trials…', false);
-      await sleep(GAP_MS);
-    }
-    return {
-      rows,
-      trackLabel: track.label,
-      trackSettings: track.getSettings(),
-      trackConstraints: track.getConstraints(),
-    };
-  } finally {
-    stream?.getTracks().forEach((t) => t.stop());
-    if (micCtx && micCtx.state !== 'closed') await micCtx.close();
-  }
-}
-
-const fmt = (x) => (Number.isFinite(x) ? x.toFixed(1) : 'n/a');
-let tableText = '';
-
+// ---- main --------------------------------------------------------------------------------------
+let outText = '';
 $('start').onclick = async () => {
-  $('start').disabled = true;
-  $('log').textContent = '';
+  $('start').disabled = true; $('copy').disabled = true; $('log').textContent = ''; $('results').textContent = '(running)';
+  const reps = parseInt($('reps').value, 10) || 3;
+  const scenario = $('scenario').value;
+  const rows = [];                                  // {profile, path, rep, ...metrics}
+  const settingsSeen = {};
+  const warmFloors = {};
+  let micCtx, playCtx;
   try {
-    const playCtx = new AudioContext();
-    await playCtx.resume();
+    // permission + device probe with default constraints first, so labels are available
+    const probe = await navigator.mediaDevices.getUserMedia({ audio: true }); probe.getTracks().forEach((t) => t.stop());
+    micCtx = new AudioContext({ sampleRate: 16000 });   // like Nova's capture context
+    playCtx = new AudioContext();                       // like Nova's TTS context (device default rate)
+    await micCtx.resume(); await playCtx.resume();
     const devices = await navigator.mediaDevices.enumerateDevices();
-    const test = makeTestSound(playCtx);
-    const offMode = await runMode(AEC_OFF_CONSTRAINTS, [
-      ['2 Web Audio direct (AEC off control)', 'direct'],
-    ], playCtx, test);
-    const onMode = await runMode(AEC_ON_CONSTRAINTS, [
-      ['1 Web Audio direct (AEC on)', 'direct'],
-      ['3 Ducked (gain 0.25, AEC on)', 'ducked'],
-    ], playCtx, test);
-    const runtime = typeof window.__TAURI_INTERNALS__ !== 'undefined' ? 'Tauri WebView2' : 'browser';
     const env = {
-      runtime,
+      runtime: typeof window.__TAURI_INTERNALS__ !== 'undefined' ? 'Tauri WebView2' : 'browser',
       userAgent: navigator.userAgent,
-      aecOnTrackLabel: onMode.trackLabel,
-      aecOnTrackSettings: onMode.trackSettings,
-      aecOnTrackConstraints: onMode.trackConstraints,
-      aecOffTrackLabel: offMode.trackLabel,
-      aecOffTrackSettings: offMode.trackSettings,
-      aecOffTrackConstraints: offMode.trackConstraints,
-      playContext: {
-        sampleRate: playCtx.sampleRate,
-        baseLatency: playCtx.baseLatency,
-        outputLatency: playCtx.outputLatency,
-      },
+      scenario,
+      micContext: { sampleRate: micCtx.sampleRate }, playContext: { sampleRate: playCtx.sampleRate, outputLatency: playCtx.outputLatency },
       audioOutputs: devices.filter((d) => d.kind === 'audiooutput').map((d) => d.label || '(label hidden)'),
       audioInputs: devices.filter((d) => d.kind === 'audioinput').map((d) => d.label || '(label hidden)'),
     };
-    $('env').textContent = JSON.stringify(env, null, 2);
-    const rows = [...onMode.rows, ...offMode.rows];
-    const summary = summarize(rows.filter((r) => !r.error));
-    const lines = [];
-    lines.push('Nova echo probe v2 | ' + new Date().toISOString());
-    lines.push('runtime: ' + runtime + ' | userAgent: ' + navigator.userAgent);
-    lines.push('output: ' + (env.audioOutputs.join(' ; ') || 'n/a') + ' | AEC on mic: ' + onMode.trackLabel + ' | AEC off mic: ' + offMode.trackLabel);
-    lines.push('AEC on settings: echoCancellation=' + env.aecOnTrackSettings.echoCancellation + ' noiseSuppression=' + env.aecOnTrackSettings.noiseSuppression + ' autoGainControl=' + env.aecOnTrackSettings.autoGainControl);
-    lines.push('AEC off settings: echoCancellation=' + env.aecOffTrackSettings.echoCancellation + ' noiseSuppression=' + env.aecOffTrackSettings.noiseSuppression + ' autoGainControl=' + env.aecOffTrackSettings.autoGainControl);
-    lines.push('test sound level: ' + fmt(test.rmsDb) + ' dBFS (RMS)');
-    lines.push('repetitions: ' + REPEATS + ' | warm-up: ' + WARMUP_MS + ' ms');
-    lines.push('');
-    lines.push('summary (percentiles across repetitions)');
-    lines.push('trial | median echo above noise | p90 echo above noise | median mean echo | p90 mean echo | median peak | p90 peak | median tail | p90 tail');
-    for (const r of summary) {
-      lines.push(`${r.name} | ${fmt(r.medianAbove)} | ${fmt(r.p90Above)} | ${fmt(r.medianEcho)} | ${fmt(r.p90Echo)} | ${fmt(r.medianPeak)} | ${fmt(r.p90Peak)} | ${fmt(r.medianTail)} | ${fmt(r.p90Tail)}`);
+    const test = makeTestSound(playCtx);
+    const audioEl = new Audio(); audioEl.autoplay = true; document.body.appendChild(audioEl);
+    const order = shuffle(PROFILES);
+    const total = order.length * reps * PATHS.length;
+    let done = 0;
+    for (const prof of order) {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: { ...prof.c, sampleRate: 16000 } });
+      const track = stream.getAudioTracks()[0];
+      settingsSeen[prof.id] = track.getSettings();
+      env.micTrackLabel = track.label;
+      const meter = makeMeter(micCtx, stream);
+      setStatus(`${prof.label}: STAY SILENT (warm-up, ${done}/${total} trials done)`, true);
+      const warm = await record(meter, T.warm);
+      warmFloors[prof.id] = db(meanPower(warm));
+      for (let rep = 1; rep <= reps; rep++) {
+        for (const path of shuffle(PATHS)) {
+          setStatus(`${prof.label} · ${path} · repeat ${rep}/${reps}: STAY SILENT (${done}/${total} trials done)`, true);
+          try { rows.push({ profile: prof.id, path, rep, ...(await runTrial(path, playCtx, test, meter, audioEl)) }); }
+          catch (e) { log(`Trial failed: ${prof.id}/${path}/${rep}: ${e}`); rows.push({ profile: prof.id, path, rep, error: String(e && e.message || e) }); }
+          done++;
+        }
+      }
+      meter.close(); stream.getTracks().forEach((t) => t.stop());
     }
-    lines.push('');
-    lines.push('raw repetitions');
-    lines.push('trial | repeat | noise floor dBFS | mean echo dBFS | peak dBFS | echo above noise (dB) | tail dBFS');
-    for (const r of rows) {
-      lines.push(r.error
-        ? `${r.name} | ${r.repeat} | ERROR: ${r.error}`
-        : `${r.name} | ${r.repeat} | ${fmt(r.floor)} | ${fmt(r.echo)} | ${fmt(r.peak)} | ${fmt(r.above)} | ${fmt(r.tail)}`);
+    $('env').textContent = JSON.stringify({ ...env, profileOrder: order.map((p) => p.id), micSettingsPerProfile: settingsSeen }, null, 2);
+
+    // ---- summary ----
+    const L = [];
+    L.push('Nova echo probe v2 | ' + new Date().toISOString() + (FAST ? ' | FAST (numbers not meaningful)' : ''));
+    L.push('runtime: ' + env.runtime + ' | device: ' + scenario + ' | outputs: ' + (env.audioOutputs.join(' ; ') || 'n/a') + ' | mic: ' + (env.micTrackLabel || 'n/a'));
+    L.push('profile order: ' + order.map((p) => p.id).join(' > ') + ' | repeats: ' + reps + ' | path order shuffled per repeat');
+    L.push('mic settings reported: ' + order.map((p) => p.id + ':ec=' + settingsSeen[p.id].echoCancellation + ',ns=' + settingsSeen[p.id].noiseSuppression + ',agc=' + settingsSeen[p.id].autoGainControl).join('  '));
+    L.push('test sound level: ' + fmt(test.rmsDb) + ' dBFS (RMS)');
+    L.push('');
+    L.push('SUMMARY (median of repeats, dBFS; "echo-only" = echo power with the noise floor removed, ND = not detectable above the floor)');
+    L.push('profile | path | floor | onset peak | steady echo | echo-only | above floor (dB) | tail | steady min..max');
+    const get = (p, path) => rows.filter((r) => r.profile === p && r.path === path && !r.error);
+    const med = (p, path, k) => median(get(p, path).map((r) => r[k]));
+    const ndCount = (p, path) => get(p, path).filter((r) => !Number.isFinite(r.echoOnly)).length;
+    for (const prof of PROFILES) for (const path of PATHS) {
+      const g = get(prof.id, path);
+      if (!g.length) { L.push(`${prof.id} | ${path} | no data`); continue; }
+      const eo = med(prof.id, path, 'echoOnly'), nd = ndCount(prof.id, path);
+      const eoText = nd * 2 > g.length ? 'ND' : fmt(eo);
+      const st = g.map((r) => r.steady);
+      L.push(`${prof.id} | ${path} | ${fmt(med(prof.id, path, 'floor'))} | ${fmt(med(prof.id, path, 'onset'))} | ${fmt(med(prof.id, path, 'steady'))} | ${eoText} | ${fmt(med(prof.id, path, 'above'))} | ${fmt(med(prof.id, path, 'tail'))} | ${fmt(Math.min(...st))}..${fmt(Math.max(...st))}`);
     }
-    tableText = lines.join('\n');
-    let html = '<h3>Summary (percentiles across repetitions)</h3><table><tr><th>Trial</th><th>Median echo above noise</th><th>P90 echo above noise</th><th>Median mean echo</th><th>P90 mean echo</th><th>Median peak</th><th>P90 peak</th><th>Median tail</th><th>P90 tail</th></tr>';
-    for (const r of summary) {
-      html += `<tr><td>${r.name}</td><td>${fmt(r.medianAbove)}</td><td>${fmt(r.p90Above)}</td><td>${fmt(r.medianEcho)}</td><td>${fmt(r.p90Echo)}</td><td>${fmt(r.medianPeak)}</td><td>${fmt(r.p90Peak)}</td><td>${fmt(r.medianTail)}</td><td>${fmt(r.p90Tail)}</td></tr>`;
+    L.push('');
+    L.push('DERIVED (positive = echo reduced)');
+    const echoOf = (p, path) => { const g = get(p, path); return g.length && ndCount(p, path) * 2 <= g.length ? med(p, path, 'echoOnly') : NaN; };
+    for (const path of PATHS) {
+      const raw = echoOf('raw', path), aec = echoOf('aec', path), nova = echoOf('nova', path);
+      const floorAec = med('aec', path, 'floor');
+      let aecText;
+      if (Number.isFinite(raw) && Number.isFinite(aec)) aecText = fmt(raw - aec) + ' dB';
+      else if (Number.isFinite(raw) && !Number.isFinite(aec)) aecText = '>= ' + fmt(raw - floorAec) + ' dB (residual echo below the floor)';
+      else aecText = 'n/a (raw echo not detectable)';
+      const novaText = Number.isFinite(raw) && Number.isFinite(nova) ? fmt(raw - nova) + ' dB' : 'n/a';
+      L.push(`AEC cancellation, ${path}: aec-only ${aecText} | with Nova settings ${novaText}`);
     }
-    html += '</table><h3>Raw repetitions</h3><table><tr><th>Trial</th><th>Repeat</th><th>Noise floor dBFS</th><th>Mean echo dBFS</th><th>Peak dBFS</th><th>Echo above noise (dB)</th><th>Tail dBFS</th></tr>';
-    for (const r of rows) {
-      html += r.error
-        ? `<tr><td>${r.name}</td><td>${r.repeat}</td><td colspan="5">ERROR: ${r.error}</td></tr>`
-        : `<tr><td>${r.name}</td><td>${r.repeat}</td><td>${fmt(r.floor)}</td><td>${fmt(r.echo)}</td><td>${fmt(r.peak)}</td><td>${fmt(r.above)}</td><td>${fmt(r.tail)}</td></tr>`;
+    const rawD = echoOf('raw', 'direct'), rawL = echoOf('raw', 'loopback');
+    L.push('Playback level at the mic with AEC off, loopback minus direct: ' + (Number.isFinite(rawD) && Number.isFinite(rawL) ? fmt(rawL - rawD) + ' dB' : 'n/a') + ' (about 0 means the loopback path itself did not change the volume)');
+    const warn = [];
+    for (const prof of PROFILES) {
+      const fl = rows.filter((r) => r.profile === prof.id && !r.error).map((r) => r.floor);
+      if (fl.length && Math.max(...fl) - Math.min(...fl) > 6) warn.push(`${prof.id}: noise floor moved by ${fmt(Math.max(...fl) - Math.min(...fl))} dB between trials (room noise or gain drift)`);
     }
-    $('results').innerHTML = html + '</table><pre>' + tableText.replace(/</g, '&lt;') + '</pre>';
+    L.push('NOISE WARNINGS: ' + (warn.length ? warn.join(' ; ') : 'none'));
+    L.push('');
+    L.push('RAW TRIALS: profile path rep | floor | onset | steady | echo-only | tail');
+    for (const r of rows) L.push(r.error ? `${r.profile} ${r.path} ${r.rep} | ERROR ${r.error}` : `${r.profile} ${r.path} ${r.rep} | ${fmt(r.floor)} | ${fmt(r.onset)} | ${fmt(r.steady)} | ${Number.isFinite(r.echoOnly) ? fmt(r.echoOnly) : 'ND'} | ${fmt(r.tail)}`);
+    outText = L.join('\n');
+    $('results').textContent = outText;
     $('copy').disabled = false;
-    setStatus('Done. You can speak again. Click "Copy table" and paste it back.', false);
-    playCtx.close();
+    setStatus('Done. You can speak again. Click "Copy results" and paste it back.', false);
   } catch (e) {
     setStatus('Failed: ' + (e && e.message || e), false);
     log(String(e && e.stack || e));
     $('start').disabled = false;
+  } finally {
+    try { if (micCtx) micCtx.close(); if (playCtx) playCtx.close(); } catch { /* ignore */ }
   }
 };
-
 $('copy').onclick = async () => {
-  try {
-    await navigator.clipboard.writeText(tableText);
-    setStatus('Copied.', false);
-  } catch {
-    const ta = document.createElement('textarea');
-    ta.value = tableText;
-    document.body.appendChild(ta);
-    ta.select();
-    document.execCommand('copy');
-    ta.remove();
-    setStatus('Copied (fallback).', false);
-  }
+  try { await navigator.clipboard.writeText(outText); setStatus('Copied.', false); }
+  catch { const ta = document.createElement('textarea'); ta.value = outText; document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove(); setStatus('Copied (fallback).', false); }
 };
