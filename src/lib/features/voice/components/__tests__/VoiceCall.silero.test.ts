@@ -12,6 +12,7 @@ const h = vi.hoisted(() => {
   };
   return {
     ttsMock,
+    directAudio: vi.fn(),
     speechToText: vi.fn(),
     sendMessageStream: vi.fn(),
     vadReset: vi.fn(),
@@ -24,6 +25,10 @@ vi.mock('../../services/ttsService', () => ({ tts: h.ttsMock }));
 vi.mock('../../services/speechToText', () => ({
   speechToText: h.speechToText,
   resetCloudStt: vi.fn(),
+}));
+vi.mock('../../services/directAudio', () => ({
+  directAudio: { answer: h.directAudio },
+  resetDirectAudio: vi.fn(),
 }));
 vi.mock('$lib/features/chat/services/chatService', () => ({
   chatService: { sendMessageStream: h.sendMessageStream },
@@ -105,6 +110,56 @@ describe('VoiceCall with Silero VAD', () => {
     h.vadReset.mockResolvedValue(undefined);
     h.vadProcess.mockImplementation(async (frames: Float32Array) =>
       Array.from({ length: frames.length / FRAME }, (_, i) => frames[i * FRAME]),
+    );
+    h.directAudio.mockImplementation(
+      async (
+        pcm: Float32Array,
+        rate: number,
+        options: {
+          history?: unknown[];
+          systemPrompt?: string;
+          signal?: AbortSignal;
+          callbacks?: {
+            onTranscript?: (text: string) => string | void;
+            onAnswer?: (text: string) => void;
+          };
+        },
+      ) => {
+        if (!pcm.length) {
+          const transformed = options.callbacks?.onTranscript?.('');
+          const transcript = typeof transformed === 'string' ? transformed : '';
+          if (!transcript) return { transcript: '', answer: '', source: 'local', note: '' };
+          let answer = '';
+          await h.sendMessageStream(
+            transcript,
+            (chunk: string) => {
+              answer += chunk;
+              options.callbacks?.onAnswer?.(chunk);
+            },
+            options.history,
+            { systemPrompt: options.systemPrompt, signal: options.signal },
+          );
+          return { transcript, answer, source: 'local', note: '' };
+        }
+        const { text, note } = await h.speechToText(pcm, rate, options.signal);
+        const originalTranscript = text.trim();
+        if (!originalTranscript) {
+          return { transcript: '', answer: '', source: 'local', note };
+        }
+        const transformed = options.callbacks?.onTranscript?.(originalTranscript);
+        const transcript = typeof transformed === 'string' ? transformed : originalTranscript;
+        let answer = '';
+        await h.sendMessageStream(
+          transcript,
+          (chunk: string) => {
+            answer += chunk;
+            options.callbacks?.onAnswer?.(chunk);
+          },
+          options.history,
+          { systemPrompt: options.systemPrompt, signal: options.signal },
+        );
+        return { transcript, answer, source: 'local', note };
+      },
     );
     h.speechToText.mockResolvedValue({ text: 'hello', note: '' });
     h.sendMessageStream.mockImplementation(async (_t: string, onChunk: (c: string) => void) => {

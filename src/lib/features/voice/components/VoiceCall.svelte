@@ -1,8 +1,8 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
-  import { chatService } from '$lib/features/chat/services/chatService';
   import type { ConversationTurn } from '$lib/features/chat/services/geminiService';
-  import { resetCloudStt, speechToText } from '../services/speechToText';
+  import { resetCloudStt } from '../services/speechToText';
+  import { directAudio, resetDirectAudio } from '../services/directAudio';
   import { tts } from '../services/ttsService';
   import { VoiceActivityDetector } from '../services/voiceActivity';
   import { createTurnManager } from '../services/turnManager';
@@ -92,6 +92,7 @@
   async function startCall(resetConversation = true) {
     const generation = ++callGeneration;
     resetCloudStt();
+    resetDirectAudio();
     phase = 'connecting';
     errorMessage = '';
     audioLevel = 0;
@@ -326,52 +327,55 @@
     startedSentences = [];
     phase = 'transcribing';
     try {
-      const { text, note } = pcm.length
-        ? await speechToText(pcm, sampleRate, turn.signal)
-        : { text: '', note: '' };
-      mark('stt_done');
-      since('utterance_end', 'stt_done');
+      let assistantIndex = -1;
+      let answer = '';
+      let transcript = '';
+      const result = await directAudio.answer(pcm, sampleRate, {
+        history,
+        systemPrompt: PHONE_SYSTEM_PROMPT,
+        signal: turn.signal,
+        callbacks: {
+          onTranscript: (text) => {
+            if (!isLive()) return;
+            transcript = carryText ? mergeTranscripts(carryText, text) : text;
+            carryText = '';
+            messages = [
+              ...messages,
+              { role: 'user', text: transcript },
+              { role: 'assistant', text: '' },
+            ];
+            assistantIndex = messages.length - 1;
+            turnTranscript = transcript;
+            turnAssistantIndex = assistantIndex;
+            phase = 'thinking';
+            mark('stt_done');
+            since('utterance_end', 'stt_done');
+            return transcript;
+          },
+          onAnswer: (chunk) => {
+            if (!isLive() || assistantIndex < 0) return;
+            answer += chunk;
+            messages = messages.map((message, index) =>
+              index === assistantIndex ? { role: 'assistant', text: answer } : message,
+            );
+            if (chunk.trim()) {
+              if (phase !== 'speaking') {
+                mark('first_chunk');
+                since('stt_done', 'first_chunk');
+              }
+              phase = 'speaking';
+              tts.push(chunk);
+            }
+          },
+        },
+      });
       if (!isLive()) return;
-      let transcript = text.trim();
-      if (carryText) {
-        // A previous message whose Gemini request was cancelled is sent together with this one.
-        transcript = mergeTranscripts(carryText, transcript);
-        carryText = '';
-      }
+      if (!transcript) transcript = result.transcript;
+      errorMessage = result.note ?? '';
       if (!transcript) {
         phase = 'listening';
         return;
       }
-
-      messages = [...messages, { role: 'user', text: transcript }, { role: 'assistant', text: '' }];
-      const assistantIndex = messages.length - 1;
-      turnTranscript = transcript;
-      turnAssistantIndex = assistantIndex;
-      let answer = '';
-      phase = 'thinking';
-      errorMessage = note;
-
-      await chatService.sendMessageStream(
-        transcript,
-        (chunk) => {
-          if (!isLive()) return;
-          answer += chunk;
-          messages = messages.map((message, index) =>
-            index === assistantIndex ? { role: 'assistant', text: answer } : message,
-          );
-          if (chunk.trim()) {
-            if (phase !== 'speaking') {
-              mark('first_chunk');
-              since('stt_done', 'first_chunk');
-            }
-            phase = 'speaking';
-            tts.push(chunk);
-          }
-        },
-        history,
-        { systemPrompt: PHONE_SYSTEM_PROMPT, signal: turn.signal },
-      );
-      if (!isLive()) return;
 
       await tts.flush();
       if (!isLive()) return;

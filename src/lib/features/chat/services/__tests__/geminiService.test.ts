@@ -54,8 +54,8 @@ describe('geminiService', () => {
     delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
   });
 
-  it('puts gemini-3.8-flash first for STT without changing the chat model order', () => {
-    expect(STT_MODELS[0]).toBe('gemini-3.8-flash');
+  it('puts gemini-3.5-flash-lite first for STT without changing the chat model order', () => {
+    expect(STT_MODELS[0]).toBe('gemini-3.5-flash-lite');
     expect(GEMINI_MODELS[0]).toBe('gemini-3.5-flash-lite');
   });
 
