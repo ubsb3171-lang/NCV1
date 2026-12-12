@@ -12,6 +12,8 @@ const h = vi.hoisted(() => {
   };
   return {
     ttsMock,
+    mark: vi.fn(),
+    since: vi.fn(),
     speechToText: vi.fn(),
     sendMessageStream: vi.fn(),
     vadReset: vi.fn(),
@@ -33,6 +35,7 @@ vi.mock('../../services/vadService', () => ({
   vadProcess: h.vadProcess,
   vadReset: h.vadReset,
 }));
+vi.mock('../../services/callMetrics', () => ({ mark: h.mark, since: h.since }));
 
 import VoiceCall from '../VoiceCall.svelte';
 import { uiState } from '$lib/stores/uiStore.svelte';
@@ -193,6 +196,10 @@ describe('VoiceCall with Silero VAD', () => {
     await settle();
     // Nova has started the first sentence only
     h.ttsMock.onSentence?.({ type: 'start', index: 0, text: 'First sentence. ' });
+    expect(h.mark).toHaveBeenCalledWith('first_audio');
+    expect(h.since).toHaveBeenCalledWith('utterance_end', 'first_audio');
+    expect(h.since).toHaveBeenCalledWith('stt_done', 'first_audio');
+    expect(h.since).toHaveBeenCalledWith('first_chunk', 'first_audio');
     h.ttsMock.stop.mockClear();
 
     await feed(speech(4)); // ~128 ms of speech → duck

@@ -116,7 +116,15 @@
       sentenceHooked = true;
     }
     tts.onSentence = (event) => {
-      if (event.type === 'start') startedSentences.push(event.text);
+      if (event.type === 'start') {
+        if (startedSentences.length === 0) {
+          mark('first_audio');
+          since('utterance_end', 'first_audio');
+          since('stt_done', 'first_audio');
+          since('first_chunk', 'first_audio');
+        }
+        startedSentences.push(event.text);
+      }
     };
     tts.stop();
 
