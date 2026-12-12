@@ -1,13 +1,60 @@
 /**
- * callMetrics.ts — Phase 0 measurement helpers. DEV BUILDS ONLY: in production every call is a no-op,
- * nothing is stored and nothing is logged.
+ * callMetrics.ts — latency measurement for the phone call. DEV BUILDS ONLY: in production every call
+ * is a no-op, nothing is stored and nothing is logged.
+ *
+ * One "turn" = the user finished speaking → Nova's first sound is heard. Stages (ms):
+ *   endpoint       quiet time Silero waited before deciding the user was done (silenceMs)
+ *   stt            utterance sent → transcript ready
+ *   llm_ttft       transcript ready → first answer chunk from Gemini
+ *   sentence_wait  first chunk → first sentence complete and handed to TTS
+ *   tts_synth      first sentence synthesized (Rust VITS)
+ *   play_start     synthesized → audio scheduled to play
+ *   total          endpoint + everything above = what the user perceives
+ *
+ * In the DevTools console:  __novaMetrics.report()   |   copy(__novaMetrics.report())   |   __novaMetrics.reset()
  */
 const enabled = import.meta.env.DEV;
 const marks = new Map<string, number>();
 const counters = new Map<string, number>();
 
+export const STAGES = [
+  'endpoint',
+  'stt',
+  'llm_ttft',
+  'sentence_wait',
+  'tts_synth',
+  'play_start',
+  'total',
+] as const;
+export type Stage = (typeof STAGES)[number];
+
+export interface TurnTiming {
+  n: number;
+  audioMs?: number;
+  stages: Partial<Record<Stage, number>>;
+}
+
+export interface StageSummary {
+  n: number;
+  p50: number;
+  p95: number;
+  mean: number;
+  max: number;
+}
+
+const MAX_TURNS = 200;
+const turns: TurnTiming[] = [];
+let current: { endpointMs?: number; audioMs?: number; done: boolean } | null = null;
+let turnNumber = 0;
+
 export function mark(name: string): void {
   if (!enabled) return;
+  marks.set(name, performance.now());
+}
+
+/** Like mark(), but keeps the first value of the current turn. */
+export function markOnce(name: string): void {
+  if (!enabled || marks.has(name)) return;
   marks.set(name, performance.now());
 }
 
@@ -27,4 +74,137 @@ export function count(name: string): void {
   const total = (counters.get(name) ?? 0) + 1;
   counters.set(name, total);
   console.debug(`[call-metrics] ${name} = ${total}`);
+}
+
+/** A new utterance starts being processed: forget the previous turn's marks. */
+export function beginTurn(info: { endpointMs?: number } = {}): void {
+  if (!enabled) return;
+  marks.clear();
+  current = { endpointMs: info.endpointMs, done: false };
+  mark('utterance_end');
+}
+
+/** Length of the audio sent to speech-to-text (after merging and trimming). */
+export function setTurnAudio(audioMs: number): void {
+  if (!enabled || !current) return;
+  current.audioMs = Math.round(audioMs);
+}
+
+/** Nearest-rank percentile (p in 0..100). NaN for an empty list. */
+export function percentile(values: readonly number[], p: number): number {
+  if (!values.length) return NaN;
+  const sorted = [...values].sort((a, b) => a - b);
+  const rank = Math.max(1, Math.ceil((p / 100) * sorted.length));
+  return sorted[Math.min(rank, sorted.length) - 1];
+}
+
+export function summarize(list: readonly TurnTiming[]): Partial<Record<Stage, StageSummary>> {
+  const out: Partial<Record<Stage, StageSummary>> = {};
+  for (const stage of STAGES) {
+    const values = list.map((t) => t.stages[stage]).filter((v): v is number => v !== undefined);
+    if (!values.length) continue;
+    out[stage] = {
+      n: values.length,
+      p50: percentile(values, 50),
+      p95: percentile(values, 95),
+      mean: values.reduce((a, b) => a + b, 0) / values.length,
+      max: Math.max(...values),
+    };
+  }
+  return out;
+}
+
+const ms = (v: number | undefined) =>
+  v === undefined || Number.isNaN(v) ? 'n/a' : String(Math.round(v));
+
+export function formatReport(
+  list: readonly TurnTiming[],
+  counts: ReadonlyMap<string, number> = new Map(),
+): string {
+  const lines: string[] = [];
+  lines.push(`call metrics | turns: ${list.length}`);
+  if (list.length < 20) {
+    lines.push('note: fewer than 20 turns, so P95 is just the slowest turn (nearest-rank).');
+  }
+  const summary = summarize(list);
+  lines.push('stage | n | P50 | P95 | mean | max   (ms)');
+  for (const stage of STAGES) {
+    const s = summary[stage];
+    lines.push(
+      s
+        ? `${stage} | ${s.n} | ${ms(s.p50)} | ${ms(s.p95)} | ${ms(s.mean)} | ${ms(s.max)}`
+        : `${stage} | 0 | n/a`,
+    );
+  }
+  const audio = list.map((t) => t.audioMs).filter((v): v is number => v !== undefined);
+  if (audio.length) {
+    lines.push(
+      `audio sent to STT (ms): P50 ${ms(percentile(audio, 50))} | P95 ${ms(percentile(audio, 95))}`,
+    );
+  }
+  if (counts.size) {
+    lines.push('counters: ' + [...counts.entries()].map(([k, v]) => `${k}=${v}`).join(' | '));
+  }
+  lines.push(
+    'per turn: # | audio | endpoint | stt | llm_ttft | sentence_wait | tts_synth | play_start | total',
+  );
+  for (const t of list) {
+    const s = t.stages;
+    lines.push(
+      `${t.n} | ${ms(t.audioMs)} | ${ms(s.endpoint)} | ${ms(s.stt)} | ${ms(s.llm_ttft)} | ${ms(s.sentence_wait)} | ${ms(s.tts_synth)} | ${ms(s.play_start)} | ${ms(s.total)}`,
+    );
+  }
+  return lines.join('\n');
+}
+
+const gap = (from: string, to: string): number | undefined => {
+  const a = marks.get(from);
+  const b = marks.get(to);
+  return a === undefined || b === undefined ? undefined : Math.round(b - a);
+};
+
+/** The first sound of Nova's answer started: close the turn and record it (once per turn). */
+export function completeTurn(): void {
+  if (!enabled || !current || current.done) return;
+  if (!marks.has('first_audio') || !marks.has('utterance_end')) return;
+  current.done = true;
+  const endpoint =
+    current.endpointMs && current.endpointMs > 0 ? Math.round(current.endpointMs) : undefined;
+  const stages: Partial<Record<Stage, number>> = {
+    endpoint,
+    stt: gap('utterance_end', 'stt_done'),
+    llm_ttft: gap('stt_done', 'first_chunk'),
+    sentence_wait: gap('first_chunk', 'tts_synth_start'),
+    tts_synth: gap('tts_synth_start', 'tts_synth_done'),
+    play_start: gap('tts_synth_done', 'first_audio'),
+  };
+  const afterEndpoint = gap('utterance_end', 'first_audio');
+  if (afterEndpoint !== undefined) stages.total = afterEndpoint + (endpoint ?? 0);
+  for (const key of Object.keys(stages) as Stage[]) {
+    if (stages[key] === undefined) delete stages[key];
+  }
+  const timing: TurnTiming = { n: ++turnNumber, audioMs: current.audioMs, stages };
+  turns.push(timing);
+  if (turns.length > MAX_TURNS) turns.shift();
+  console.debug(
+    `[call-metrics] turn ${timing.n}: total ${ms(stages.total)} ms = endpoint ${ms(stages.endpoint)} + stt ${ms(stages.stt)} + llm ${ms(stages.llm_ttft)} + sentence ${ms(stages.sentence_wait)} + synth ${ms(stages.tts_synth)} + play ${ms(stages.play_start)}`,
+  );
+}
+
+export function resetMetrics(): void {
+  marks.clear();
+  counters.clear();
+  turns.length = 0;
+  current = null;
+  turnNumber = 0;
+}
+
+const api = {
+  report: () => formatReport(turns, counters),
+  turns: () => turns.map((t) => ({ ...t, stages: { ...t.stages } })),
+  reset: resetMetrics,
+};
+
+if (enabled && typeof window !== 'undefined') {
+  (window as unknown as { __novaMetrics?: typeof api }).__novaMetrics = api;
 }

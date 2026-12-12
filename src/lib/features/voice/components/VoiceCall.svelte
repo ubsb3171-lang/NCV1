@@ -6,7 +6,15 @@
   import { tts } from '../services/ttsService';
   import { VoiceActivityDetector } from '../services/voiceActivity';
   import { createTurnManager } from '../services/turnManager';
-  import { mark, since } from '../services/callMetrics';
+  import {
+    beginTurn,
+    completeTurn,
+    count,
+    mark,
+    markOnce,
+    setTurnAudio,
+    since,
+  } from '../services/callMetrics';
   import { SileroVad, type VadFrameInfo } from '../services/sileroVad';
   import { BargeInPolicy } from '../services/bargeInPolicy';
   import { vadAvailable, vadProcess, vadReset } from '../services/vadService';
@@ -65,6 +73,8 @@
   let turnAssistantIndex = -1;
   let startedSentences: string[] = [];
   let previousOnSentence: typeof tts.onSentence = null;
+  /** Quiet time the VAD waited before the last utterance ended (dev latency metrics only). */
+  let lastQuietMs = 0;
   let sentenceHooked = false;
   const turns = createTurnManager();
   let previousTtsErrorHandler: ((error: unknown) => void) | null = null;
@@ -116,7 +126,10 @@
       sentenceHooked = true;
     }
     tts.onSentence = (event) => {
-      if (event.type === 'start') startedSentences.push(event.text);
+      if (event.type !== 'start') return;
+      startedSentences.push(event.text);
+      markOnce('first_audio');
+      completeTurn();
     };
     tts.stop();
 
@@ -269,11 +282,13 @@
     if (action === 'merge-audio' && inflightPcm) {
       // Still turning speech into text: stop that request and send both utterances as one audio.
       carryAudio = inflightPcm;
+      count('turn_merged_audio');
       turns.cancel();
       phase = 'listening';
     } else if (action === 'merge-text' && turnTranscript) {
       // Gemini has not started answering: drop the request and send both texts as one message.
       carryText = turnTranscript;
+      count('turn_merged_text');
       turns.cancel();
       messages = messages.slice(0, turnAssistantIndex - 1);
       phase = 'listening';
@@ -281,6 +296,7 @@
   }
 
   function handleVadFrame(info: VadFrameInfo) {
+    lastQuietMs = info.quietMs;
     const action = bargePolicy.step(info, callSettings.bargeIn && phase === 'speaking');
     if (action === 'duck') tts.setVolume(DUCK_VOLUME);
     else if (action === 'unduck') tts.setVolume(1, 120);
@@ -289,6 +305,7 @@
 
   /** Confirmed barge-in: stop Nova and remember only what the user actually heard. */
   function interruptSpeaking() {
+    count('turn_interrupted');
     turns.cancel();
     tts.stop();
     const heard = heardText(startedSentences);
@@ -317,15 +334,18 @@
   async function processUtterance(samples: Float32Array, sampleRate: number, generation: number) {
     const turn = turns.begin();
     const isLive = () => isCurrentCall(generation) && turn.isCurrent();
-    mark('utterance_end');
+    beginTurn({ endpointMs: lastQuietMs });
+    lastQuietMs = 0;
     // A previous utterance whose speech-to-text was cancelled is sent together with this one.
     const merged = carryAudio ? concatPcm(carryAudio, samples, sampleRate) : null;
     carryAudio = null;
     const pcm = trimTrailingSilence(merged ?? samples, sampleRate);
+    setTurnAudio((pcm.length / sampleRate) * 1000);
     inflightPcm = pcm;
     startedSentences = [];
     phase = 'transcribing';
     try {
+      if (pcm.length) count('stt_call');
       const { text, note } = pcm.length
         ? await speechToText(pcm, sampleRate, turn.signal)
         : { text: '', note: '' };
@@ -351,6 +371,7 @@
       phase = 'thinking';
       errorMessage = note;
 
+      count('chat_call');
       await chatService.sendMessageStream(
         transcript,
         (chunk) => {

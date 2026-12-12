@@ -1,5 +1,7 @@
 // Nova: src/lib/features/voice/services/ttsService.ts
 // စာကြောင်းလိုက် synthesize လုပ်ပြီး အစဉ်လိုက် ဖွင့်တယ်။ LLM streaming အတွက် push() / flush()
+import { markOnce } from './callMetrics';
+
 const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
 /** ။ ! ? newline သို့ "." + space မှာ စာကြောင်းဆုံး ("2.5" ကို မဖြတ်) */
@@ -132,7 +134,9 @@ class TtsService {
       if (turn !== this.turn) return;
       try {
         const { invoke } = await import('@tauri-apps/api/core');
+        markOnce('tts_synth_start');
         const data = await invoke<ArrayBuffer>('tts_synthesize', { text: sentence });
+        markOnce('tts_synth_done');
         if (turn === this.turn) await this.play(data, turn, sentence);
       } catch (error) {
         if (turn === this.turn) this.onError(error);

@@ -2,6 +2,7 @@ import { GoogleGenAI } from '@google/genai';
 import { STT_MODELS } from '$lib/features/chat/services/geminiModels';
 import { getApiKey } from '$lib/features/chat/services/geminiService';
 import { voiceSettings } from '$lib/features/settings/stores/voiceSettingsStore.svelte';
+import { count } from './callMetrics';
 import { createCloudStt } from './cloudStt';
 import { transcribePcm } from './sttService';
 
@@ -10,6 +11,7 @@ const cloud = createCloudStt({
   timeoutMs: 15000,
   local: transcribePcm,
   generate: async (request) => {
+    count('stt_gemini_request'); // every Gemini call: retries and model rotation included
     const apiKey = await getApiKey();
     if (!apiKey) throw Object.assign(new Error('API Key is missing'), { status: 401 });
     const ai = new GoogleGenAI({ apiKey });
@@ -27,6 +29,7 @@ export async function speechToText(pcm: Float32Array, rate: number, signal?: Abo
     return { text: await transcribePcm(pcm, rate), note: '' };
   }
   const result = await cloud.transcribe(pcm, rate, signal);
+  if (result.source === 'local') count('stt_local_fallback');
   const note = result.error
     ? `Cloud STT မရလို့ Local သုံးထားပါသည် (${result.error.kind}): ${result.error.raw}`
     : '';
