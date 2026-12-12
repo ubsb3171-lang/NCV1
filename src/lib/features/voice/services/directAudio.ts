@@ -5,8 +5,9 @@ import {
   type ConversationTurn,
 } from '$lib/features/chat/services/geminiService';
 import { GEMINI_MODEL } from '$lib/features/chat/services/geminiService';
+import { voiceSettings } from '$lib/features/settings/stores/voiceSettingsStore.svelte';
 import { pcmToWavBase64 } from './cloudStt';
-import { speechToText } from './speechToText';
+import { transcribePcm } from './sttService';
 
 const DIRECT_PROMPT =
   'Transcribe the speech in its original language. ' +
@@ -106,6 +107,10 @@ export function createDirectAudio(deps: {
     if (options.signal?.aborted) {
       throw Object.assign(new Error('The request was aborted.'), { name: 'AbortError' });
     }
+    if (voiceSettings.sttMode === 'local') {
+      consecutiveFailures = 0;
+      return deps.local(pcm, rate, options);
+    }
     if (!pcm.some((value) => Math.abs(value) > 0.01)) {
       return deps.local(pcm, rate, options);
     }
@@ -180,11 +185,10 @@ export const directAudio = createDirectAudio({
     );
   },
   local: async (pcm, rate, options) => {
-    const { text, note } = await speechToText(pcm, rate, options.signal);
-    let transcript = text.trim();
+    let transcript = (await transcribePcm(pcm, rate)).trim();
     const transformed = options.callbacks?.onTranscript?.(transcript);
     if (typeof transformed === 'string') transcript = transformed;
-    if (!transcript) return { transcript: '', answer: '', source: 'local', note };
+    if (!transcript) return { transcript: '', answer: '', source: 'local' };
     let answer = '';
     await chatService.sendMessageStream(
       transcript,
@@ -195,7 +199,7 @@ export const directAudio = createDirectAudio({
       options.history,
       { systemPrompt: options.systemPrompt, signal: options.signal },
     );
-    return { transcript, answer, source: 'local', note };
+    return { transcript, answer, source: 'local' };
   },
 });
 

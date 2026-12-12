@@ -1,5 +1,6 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDirectAudio, type DirectGenerate } from '../directAudio';
+import { voiceSettings } from '$lib/features/settings/stores/voiceSettingsStore.svelte';
 
 function streamOf(...texts: string[]): AsyncIterable<{ text?: string }> {
   return {
@@ -10,6 +11,26 @@ function streamOf(...texts: string[]): AsyncIterable<{ text?: string }> {
 }
 
 describe('directAudio', () => {
+  beforeEach(() => voiceSettings.setSttMode('cloud'));
+  afterEach(() => voiceSettings.setSttMode('cloud'));
+
+  it('uses local STT immediately when Local is selected', async () => {
+    voiceSettings.setSttMode('local');
+    const generate = vi.fn<DirectGenerate>();
+    const local = vi.fn().mockResolvedValue({
+      transcript: 'local',
+      answer: 'fallback',
+      source: 'local',
+    });
+    const direct = createDirectAudio({ generate, local });
+
+    await expect(
+      direct.answer(new Float32Array(16000).fill(0.2), 16000),
+    ).resolves.toMatchObject({ transcript: 'local', source: 'local' });
+    expect(generate).not.toHaveBeenCalled();
+    expect(local).toHaveBeenCalledTimes(1);
+  });
+
   it('splits a streamed U:/A: response and emits transcript and answer chunks', async () => {
     const generate = vi.fn<DirectGenerate>().mockResolvedValue(
       streamOf('U: hello', '\nA: Hi ', 'there'),
