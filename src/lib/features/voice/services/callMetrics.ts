@@ -58,14 +58,26 @@ export function markOnce(name: string): void {
   marks.set(name, performance.now());
 }
 
-/** Log elapsed ms between two marks, e.g. since('utterance_end', 'first_chunk'). */
+const sinceSamples = new Map<string, number[]>();
+
+/**
+ * Log elapsed ms between two marks, e.g. since('utterance_end', 'first_chunk'), plus the running
+ * P50/P95 of that pair over this session (nearest-rank).
+ */
 export function since(from: string, to: string): number | undefined {
   if (!enabled) return undefined;
   const a = marks.get(from);
   const b = marks.get(to);
   if (a === undefined || b === undefined) return undefined;
   const ms = Math.round(b - a);
-  console.debug(`[call-metrics] ${from} → ${to}: ${ms} ms`);
+  const stage = `${from} → ${to}`;
+  console.debug(`[call-metrics] ${stage}: ${ms} ms`);
+  const samples = sinceSamples.get(stage) ?? [];
+  samples.push(ms);
+  sinceSamples.set(stage, samples);
+  console.debug(
+    `[call-metrics] ${stage} P50/P95: ${percentile(samples, 50)}/${percentile(samples, 95)} ms (n=${samples.length})`,
+  );
   return ms;
 }
 
@@ -194,6 +206,7 @@ export function completeTurn(): void {
 export function resetMetrics(): void {
   marks.clear();
   counters.clear();
+  sinceSamples.clear();
   turns.length = 0;
   current = null;
   turnNumber = 0;

@@ -9,6 +9,7 @@ import {
   percentile,
   resetMetrics,
   setTurnAudio,
+  since,
   summarize,
   type TurnTiming,
 } from '../callMetrics';
@@ -88,6 +89,21 @@ describe('callMetrics', () => {
     beginTurn(); // marks cleared: first_audio is gone, so this turn cannot complete
     completeTurn();
     expect(w.__novaMetrics.turns()).toHaveLength(1);
+  });
+
+  it('since logs the running P50/P95 of a stage', () => {
+    const debug = vi.spyOn(console, 'debug').mockImplementation(() => {});
+    const now = vi.spyOn(performance, 'now');
+    for (const duration of [10, 20, 30, 40, 50]) {
+      now.mockReturnValueOnce(0).mockReturnValueOnce(duration);
+      mark('percentile_from');
+      mark('percentile_to');
+      since('percentile_from', 'percentile_to');
+    }
+
+    expect(debug).toHaveBeenCalledWith(
+      '[call-metrics] percentile_from → percentile_to P50/P95: 30/50 ms (n=5)',
+    );
   });
 
   it('report warns about small samples and lists counters', () => {
