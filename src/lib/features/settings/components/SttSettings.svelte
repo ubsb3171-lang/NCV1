@@ -33,7 +33,8 @@
     </p>
   {:else}
     <p class="mode-note">
-      Your audio is sent to Gemini to be turned into text. On desktop, Local takes over if that fails.
+      Your audio goes to Gemini once, and the transcript and the reply come back together (fastest).
+      On desktop, Local STT takes over if that is slow or fails.
     </p>
   {/if}
 </div>

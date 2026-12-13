@@ -32,3 +32,15 @@ export async function speechToText(pcm: Float32Array, rate: number, signal?: Abo
     : '';
   return { text: result.text, note };
 }
+
+/**
+ * Fallback after a direct-audio failure: Local STT on desktop (fast, no network), Cloud STT on web.
+ * Cloud STT is not retried on desktop here: it just failed or timed out through the same network.
+ */
+export async function speechToTextFallback(pcm: Float32Array, rate: number, signal?: AbortSignal) {
+  if ('__TAURI_INTERNALS__' in window) {
+    return { text: await transcribePcm(pcm, rate), note: '' };
+  }
+  const result = await cloud.transcribe(pcm, rate, signal);
+  return { text: result.text, note: '' };
+}

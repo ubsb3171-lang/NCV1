@@ -2,11 +2,13 @@
   import { onDestroy } from 'svelte';
   import { chatService } from '$lib/features/chat/services/chatService';
   import type { ConversationTurn } from '$lib/features/chat/services/geminiService';
-  import { resetCloudStt, speechToText } from '../services/speechToText';
+  import { resetCloudStt, speechToText, speechToTextFallback } from '../services/speechToText';
+  import { createDirectAudio, DirectAudioError } from '../services/directAudio';
+  import { voiceSettings } from '$lib/features/settings/stores/voiceSettingsStore.svelte';
   import { tts } from '../services/ttsService';
   import { VoiceActivityDetector } from '../services/voiceActivity';
   import { createTurnManager } from '../services/turnManager';
-  import { mark, since } from '../services/callMetrics';
+  import { count, mark, since } from '../services/callMetrics';
   import { SileroVad, type VadFrameInfo } from '../services/sileroVad';
   import { BargeInPolicy } from '../services/bargeInPolicy';
   import { vadAvailable, vadProcess, vadReset } from '../services/vadService';
@@ -67,6 +69,11 @@
   let previousOnSentence: typeof tts.onSentence = null;
   let sentenceHooked = false;
   const turns = createTurnManager();
+  // Cloud mode: the audio goes to Gemini once and the transcript + answer come back together.
+  const directAudio = createDirectAudio({
+    send: (message, onChunk, turnHistory, options) =>
+      chatService.sendMessageStream(message, onChunk, turnHistory, options),
+  });
   let previousTtsErrorHandler: ((error: unknown) => void) | null = null;
 
   const phaseLabel = $derived(
@@ -92,6 +99,7 @@
   async function startCall(resetConversation = true) {
     const generation = ++callGeneration;
     resetCloudStt();
+    directAudio.reset();
     phase = 'connecting';
     errorMessage = '';
     audioLevel = 0;
@@ -325,52 +333,115 @@
     inflightPcm = pcm;
     startedSentences = [];
     phase = 'transcribing';
-    try {
-      const { text, note } = pcm.length
-        ? await speechToText(pcm, sampleRate, turn.signal)
-        : { text: '', note: '' };
-      mark('stt_done');
-      since('utterance_end', 'stt_done');
-      if (!isLive()) return;
-      let transcript = text.trim();
-      if (carryText) {
-        // A previous message whose Gemini request was cancelled is sent together with this one.
-        transcript = mergeTranscripts(carryText, transcript);
-        carryText = '';
-      }
-      if (!transcript) {
-        phase = 'listening';
-        return;
-      }
 
-      messages = [...messages, { role: 'user', text: transcript }, { role: 'assistant', text: '' }];
-      const assistantIndex = messages.length - 1;
-      turnTranscript = transcript;
+    let transcript = '';
+    let answer = '';
+    let assistantIndex = -1;
+    let note = '';
+
+    /** Show the user's message and an empty reply; from here on the turn counts as "thinking". */
+    const startTurnUi = (text: string) => {
+      transcript = text;
+      messages = [...messages, { role: 'user', text }, { role: 'assistant', text: '' }];
+      assistantIndex = messages.length - 1;
+      turnTranscript = text;
       turnAssistantIndex = assistantIndex;
-      let answer = '';
-      phase = 'thinking';
-      errorMessage = note;
-
-      await chatService.sendMessageStream(
-        transcript,
-        (chunk) => {
-          if (!isLive()) return;
-          answer += chunk;
-          messages = messages.map((message, index) =>
-            index === assistantIndex ? { role: 'assistant', text: answer } : message,
-          );
-          if (chunk.trim()) {
-            if (phase !== 'speaking') {
-              mark('first_chunk');
-              since('stt_done', 'first_chunk');
-            }
-            phase = 'speaking';
-            tts.push(chunk);
-          }
-        },
-        history,
-        { systemPrompt: PHONE_SYSTEM_PROMPT, signal: turn.signal },
+    };
+    const handleChunk = (chunk: string) => {
+      if (!isLive()) return;
+      answer += chunk;
+      messages = messages.map((message, index) =>
+        index === assistantIndex ? { role: 'assistant', text: answer } : message,
       );
+      if (chunk.trim()) {
+        if (phase !== 'speaking') {
+          mark('first_chunk');
+          since('stt_done', 'first_chunk');
+        }
+        phase = 'speaking';
+        tts.push(chunk);
+      }
+    };
+
+    try {
+      let done = false;
+      const useDirect =
+        voiceSettings.sttMode === 'cloud' &&
+        !carryText &&
+        pcm.length > 0 &&
+        directAudio.available(pcm.length / sampleRate);
+
+      if (useDirect) {
+        try {
+          await directAudio.ask({
+            pcm,
+            rate: sampleRate,
+            history,
+            systemPrompt: PHONE_SYSTEM_PROMPT,
+            signal: turn.signal,
+            onTranscript: (text) => {
+              if (!isLive()) return;
+              mark('stt_done');
+              since('utterance_end', 'stt_done');
+              startTurnUi(text || '…');
+              phase = 'thinking';
+              errorMessage = '';
+            },
+            onAnswer: (chunk) => {
+              if (!isLive()) return;
+              // The model skipped the transcript line: still show and keep the turn.
+              if (assistantIndex < 0) {
+                mark('stt_done');
+                startTurnUi('(အသံ)');
+              }
+              handleChunk(chunk);
+            },
+          });
+          done = true;
+        } catch (error) {
+          // Only a failure before any answer text arrived can fall back without repeating speech.
+          if (!isLive() || !(error instanceof DirectAudioError) || error.answerStarted) throw error;
+          count('direct_audio_fallback');
+          if (assistantIndex >= 0) messages = messages.slice(0, assistantIndex - 1);
+          assistantIndex = -1;
+          transcript = '';
+          answer = '';
+          turnTranscript = '';
+          note = `Cloud တိုက်ရိုက်အသံ မရလို့ Local STT သုံးထားပါသည်: ${error.message}`;
+          phase = 'transcribing';
+        }
+      }
+
+      if (!done) {
+        const stt = pcm.length
+          ? await (note || useDirect ? speechToTextFallback : speechToText)(
+              pcm,
+              sampleRate,
+              turn.signal,
+            )
+          : { text: '', note: '' };
+        mark('stt_done');
+        since('utterance_end', 'stt_done');
+        if (!isLive()) return;
+        let text = stt.text.trim();
+        if (carryText) {
+          // A previous message whose Gemini request was cancelled is sent together with this one.
+          text = mergeTranscripts(carryText, text);
+          carryText = '';
+        }
+        if (!text) {
+          phase = 'listening';
+          return;
+        }
+        startTurnUi(text);
+        phase = 'thinking';
+        errorMessage = note || stt.note;
+
+        await chatService.sendMessageStream(text, handleChunk, history, {
+          systemPrompt: PHONE_SYSTEM_PROMPT,
+          signal: turn.signal,
+        });
+      }
       if (!isLive()) return;
 
       await tts.flush();
@@ -383,7 +454,7 @@
           { role: 'assistant', text: answer },
         ];
       } else {
-        messages = messages.slice(0, -1);
+        if (assistantIndex >= 0) messages = messages.slice(0, -1);
         errorMessage = 'Gemini က အသံပြန်ဖတ်ရန် အဖြေမပေးခဲ့ပါ။';
       }
       if (callSettings.bargeIn && silero?.isSpeaking) {

@@ -54,9 +54,10 @@ describe('geminiService', () => {
     delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
   });
 
-  it('puts gemini-3.8-flash first for STT without changing the chat model order', () => {
-    expect(STT_MODELS[0]).toBe('gemini-3.8-flash');
+  it('uses the fast flash-lite model first for both chat and audio input', () => {
     expect(GEMINI_MODELS[0]).toBe('gemini-3.5-flash-lite');
+    expect(STT_MODELS[0]).toBe('gemini-3.5-flash-lite');
+    expect(GEMINI_MODELS.at(-1)).toBe('gemini-3.8-flash');
   });
 
   it('sends prior turns in Gemini role format and streams the current reply', async () => {

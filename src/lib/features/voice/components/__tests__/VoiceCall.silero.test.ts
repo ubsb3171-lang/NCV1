@@ -13,6 +13,7 @@ const h = vi.hoisted(() => {
   return {
     ttsMock,
     speechToText: vi.fn(),
+    speechToTextFallback: vi.fn(),
     sendMessageStream: vi.fn(),
     vadReset: vi.fn(),
     vadProcess: vi.fn(),
@@ -23,6 +24,7 @@ const h = vi.hoisted(() => {
 vi.mock('../../services/ttsService', () => ({ tts: h.ttsMock }));
 vi.mock('../../services/speechToText', () => ({
   speechToText: h.speechToText,
+  speechToTextFallback: h.speechToTextFallback,
   resetCloudStt: vi.fn(),
 }));
 vi.mock('$lib/features/chat/services/chatService', () => ({
@@ -37,6 +39,7 @@ vi.mock('../../services/vadService', () => ({
 import VoiceCall from '../VoiceCall.svelte';
 import { uiState } from '$lib/stores/uiStore.svelte';
 import { callSettings } from '$lib/features/settings/stores/callSettingsStore.svelte';
+import { voiceSettings } from '$lib/features/settings/stores/voiceSettingsStore.svelte';
 
 const FRAME = 512;
 let workletPort: { onmessage: ((e: { data: Float32Array }) => void) | null };
@@ -100,6 +103,8 @@ describe('VoiceCall with Silero VAD', () => {
     localStorage.clear();
     callSettings.setBargeIn(false);
     callSettings.setVadMode('auto');
+    // The tests below cover the two-step flow (speech-to-text, then text request). Direct audio has its own tests.
+    voiceSettings.setSttMode('local');
     addModule = vi.fn<(...args: unknown[]) => Promise<void>>().mockResolvedValue(undefined);
     h.vadAvailable.mockReturnValue(true);
     h.vadReset.mockResolvedValue(undefined);
@@ -107,6 +112,7 @@ describe('VoiceCall with Silero VAD', () => {
       Array.from({ length: frames.length / FRAME }, (_, i) => frames[i * FRAME]),
     );
     h.speechToText.mockResolvedValue({ text: 'hello', note: '' });
+    h.speechToTextFallback.mockResolvedValue({ text: 'hello', note: '' });
     h.sendMessageStream.mockImplementation(async (_t: string, onChunk: (c: string) => void) => {
       onChunk('Hi there. ');
     });
@@ -352,5 +358,44 @@ describe('VoiceCall with Silero VAD', () => {
     const second = h.speechToText.mock.calls[1][0] as Float32Array;
     expect(second.length).toBe(first.length); // the original audio, unchanged
     expect(h.sendMessageStream.mock.calls[0][0]).toBe('resent');
+  });
+
+  describe('cloud mode: direct audio', () => {
+    beforeEach(() => voiceSettings.setSttMode('cloud'));
+    afterEach(() => voiceSettings.setSttMode('local'));
+
+    it('sends the audio once, shows the transcript and speaks the answer without a separate STT call', async () => {
+      h.sendMessageStream.mockImplementation(async (_t: string, onChunk: (c: string) => void) => {
+        onChunk('U: hel');
+        onChunk('lo\nHi there. ');
+      });
+      await startCall();
+      await feed([...quiet(4), ...speech(12), ...quiet(30)]);
+      await settle();
+      expect(h.speechToText).not.toHaveBeenCalled();
+      expect(h.speechToTextFallback).not.toHaveBeenCalled();
+      expect(h.sendMessageStream).toHaveBeenCalledTimes(1);
+      const [text, , , options] = h.sendMessageStream.mock.calls[0];
+      expect(text).toBe('');
+      expect(options.audio.mimeType).toBe('audio/wav');
+      expect(options.systemPrompt).toContain('U: ');
+      expect(h.ttsMock.push).toHaveBeenCalledWith('Hi there. ');
+      expect(h.ttsMock.push).not.toHaveBeenCalledWith(expect.stringContaining('U:'));
+    });
+
+    it('falls back to local STT and the normal text request when the audio request fails early', async () => {
+      h.sendMessageStream
+        .mockRejectedValueOnce(new Error('network down'))
+        .mockImplementation(async (_t: string, onChunk: (c: string) => void) => {
+          onChunk('Hi there. ');
+        });
+      await startCall();
+      await feed([...quiet(4), ...speech(12), ...quiet(30)]);
+      await settle();
+      expect(h.speechToTextFallback).toHaveBeenCalledTimes(1);
+      expect(h.sendMessageStream).toHaveBeenCalledTimes(2);
+      expect(h.sendMessageStream.mock.calls[1][0]).toBe('hello');
+      expect(h.ttsMock.push).toHaveBeenCalledWith('Hi there. ');
+    });
   });
 });

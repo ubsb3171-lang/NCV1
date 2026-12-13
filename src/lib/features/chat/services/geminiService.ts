@@ -108,12 +108,25 @@ function getGenAI(apiKey: string): GoogleGenAI {
   return new GoogleGenAI({ apiKey });
 }
 
-function buildContents(userMessage: string, history: ConversationTurn[] = []): Content[] {
+/** Audio sent inline as the user's turn (voice calls). `data` is base64. */
+export interface InlineAudio {
+  mimeType: string;
+  data: string;
+}
+
+function buildContents(
+  userMessage: string,
+  history: ConversationTurn[] = [],
+  audio?: InlineAudio,
+): Content[] {
   const contents: Content[] = history.map((turn) => ({
     role: turn.role === 'assistant' ? 'model' : 'user',
     parts: [{ text: turn.text }],
   }));
-  contents.push({ role: 'user', parts: [{ text: userMessage }] });
+  contents.push({
+    role: 'user',
+    parts: audio ? [{ inlineData: audio }] : [{ text: userMessage }],
+  });
   return contents;
 }
 
@@ -473,9 +486,10 @@ export async function generateContentStream(
   systemPrompt?: string,
   history: ConversationTurn[] = [],
   signal?: AbortSignal,
+  audio?: InlineAudio,
 ): Promise<string> {
   if (signal?.aborted) throw createAbortError();
-  const contents = buildContents(userMessage, history);
+  const contents = buildContents(userMessage, history, audio);
   const apiKey = await getApiKey();
   if (!apiKey) {
     throw new Error('API Key is missing. Please set your Gemini API Key in Settings.');
@@ -531,7 +545,9 @@ export async function generateContentStream(
       }
 
       let modelError = err;
-      if (isFetchNetworkError(err)) {
+      // The Rust / REST fallbacks only carry text. An audio turn fails fast instead, and the voice call
+      // falls back to local speech-to-text + the normal text request (which has the full fallback chain).
+      if (isFetchNetworkError(err) && !audio) {
         logger.warn(`Gemini SDK stream fetch failed for ${model}; retrying through HTTP fallback`);
         countMetric('gemini_stream_http_fallback');
         try {
