@@ -393,9 +393,10 @@
       if (voiceSettings.sttMode === 'live') {
         try {
           liveTranscript = (await liveStt.transcribe(pcm, sampleRate, turn.signal)).text;
-        } catch {
+        } catch (error) {
           if (!isLive()) return;
-          liveFallbackNote = `Live STT မရလို့ Cloud STT ကို ပြောင်းသုံးထားသည်။`;
+          liveFallbackNote =
+            `Live STT မအောင်မြင်လို့ Cloud STT သို့ ပြောင်းသုံးထားသည်: ${errorText(error)}`;
         }
       }
 

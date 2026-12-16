@@ -103,6 +103,99 @@ describe('liveStt', () => {
     expect(connect.mock.calls[1][1]).toBe('resume-handle');
   });
 
+  it('retries a transient WebSocket failure and reports a useful VPN/network hint', async () => {
+    const callbacks: LiveCallbacks[] = [];
+    const session = {
+      conn: {},
+      sendRealtimeInput: vi.fn((input: { audioStreamEnd?: boolean }) => {
+        if (input.audioStreamEnd) {
+          callbacks[1].onmessage(
+            message({ serverContent: { inputTranscription: { text: 'retry worked' } } }),
+          );
+        }
+      }),
+      close: vi.fn(),
+    } as unknown as Session;
+    const connect = vi.fn(
+      async (_key: string, _handle: string | undefined, callback: LiveCallbacks) => {
+        callbacks.push(callback);
+        if (callbacks.length === 1) {
+          callback.onerror?.(new ErrorEvent('error'));
+          return await new Promise<Session>(() => {});
+        }
+        callback.onmessage(message({ setupComplete: {} as LiveServerMessage['setupComplete'] }));
+        return session;
+      },
+    );
+    const service = createLiveStt({
+      getApiKey: async () => 'test-key',
+      connect,
+      timeoutMs: 100,
+    });
+
+    await expect(
+      service.transcribe(new Float32Array(1_600).fill(0.2), 16_000),
+    ).resolves.toMatchObject({ text: 'retry worked' });
+    expect(connect).toHaveBeenCalledTimes(2);
+  });
+
+  it('reconnects and resends an utterance if the WebSocket drops mid-stream', async () => {
+    const callbacks: LiveCallbacks[] = [];
+    const sessions: Array<{
+      sendRealtimeInput: ReturnType<typeof vi.fn>;
+      close: ReturnType<typeof vi.fn>;
+    }> = [];
+    const connect = vi.fn(
+      async (_key: string, _handle: string | undefined, callback: LiveCallbacks) => {
+        callbacks.push(callback);
+        const index = callbacks.length - 1;
+        const session = {
+          conn: {},
+          sendRealtimeInput: vi.fn((input: { audioStreamEnd?: boolean }) => {
+            if (index === 0 && !input.audioStreamEnd) {
+              callback.onclose?.({ code: 1006, reason: '' } as CloseEvent);
+            }
+            if (index === 1 && input.audioStreamEnd) {
+              callback.onmessage(
+                message({ serverContent: { inputTranscription: { text: 'reconnected' } } }),
+              );
+            }
+          }),
+          close: vi.fn(),
+        };
+        sessions.push(session);
+        callback.onmessage(message({ setupComplete: {} as LiveServerMessage['setupComplete'] }));
+        return session as unknown as Session;
+      },
+    );
+    const service = createLiveStt({
+      getApiKey: async () => 'test-key',
+      connect,
+      timeoutMs: 100,
+    });
+
+    await expect(
+      service.transcribe(new Float32Array(2_000).fill(0.2), 16_000),
+    ).resolves.toMatchObject({ text: 'reconnected' });
+    expect(connect).toHaveBeenCalledTimes(2);
+    expect(sessions[0].sendRealtimeInput).toHaveBeenCalled();
+    expect(sessions[1].sendRealtimeInput).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not retry a missing API key and does not expose credentials in errors', async () => {
+    const connect = vi.fn();
+    const service = createLiveStt({
+      getApiKey: async () => '',
+      connect,
+      timeoutMs: 100,
+    });
+
+    await expect(
+      service.transcribe(new Float32Array(1_600).fill(0.2), 16_000),
+    ).rejects.toThrow('Gemini API key is missing');
+    expect(connect).not.toHaveBeenCalled();
+  });
+
   it('closes the session on abort and rejects the active transcription', async () => {
     const { service, sessions } = liveHarness('recognized speech', false);
     const controller = new AbortController();

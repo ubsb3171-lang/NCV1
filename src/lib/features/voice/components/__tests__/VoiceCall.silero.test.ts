@@ -231,7 +231,7 @@ describe('VoiceCall with Silero VAD', () => {
 
     expect(h.liveTranscribe).toHaveBeenCalledTimes(1);
     expect(h.speechToText).toHaveBeenCalledTimes(1);
-    expect(document.querySelector('[role="alert"]')?.textContent).toContain('Live STT မရ');
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain('Live STT မအောင်မြင်');
   });
 
   it('falls back to the RMS detector when Silero returns an unexpected result', async () => {
