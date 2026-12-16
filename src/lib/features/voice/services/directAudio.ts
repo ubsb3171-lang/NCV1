@@ -3,6 +3,7 @@ import { chatService } from '$lib/features/chat/services/chatService';
 import { getApiKey, type ConversationTurn } from '$lib/features/chat/services/geminiService';
 import { GEMINI_MODELS } from '$lib/features/chat/services/geminiModels';
 import { voiceSettings } from '$lib/features/settings/stores/voiceSettingsStore.svelte';
+import { count } from './callMetrics';
 import { pcmToWavBase64 } from './cloudStt';
 import { classifyGeminiError } from './geminiError';
 import { transcribePcm } from './sttService';
@@ -259,6 +260,7 @@ export function createDirectAudio(deps: {
 
 export const directAudio = createDirectAudio({
   generate: async (request) => {
+    count('direct_gemini_request'); // every Gemini call: model rotation included
     const apiKey = await getApiKey();
     if (!apiKey) throw Object.assign(new Error('API Key is missing'), { status: 401 });
     const ai = new GoogleGenAI({ apiKey });
@@ -267,6 +269,7 @@ export const directAudio = createDirectAudio({
     );
   },
   local: async (pcm, rate, options) => {
+    count('direct_local_run');
     let transcript = (await transcribePcm(pcm, rate)).trim();
     const transformed = options.callbacks?.onTranscript?.(transcript);
     if (typeof transformed === 'string') transcript = transformed;

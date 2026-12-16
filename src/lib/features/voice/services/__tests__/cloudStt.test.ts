@@ -8,6 +8,23 @@ const fail = (status: number, msg = 'x') => Object.assign(new Error(msg), { stat
 
 describe('cloudStt', () => {
   it('writes a WAV header', () => expect(atob(pcmToWavBase64(pcm)).slice(0, 4)).toBe('RIFF'));
+  it('sends the default model an inline WAV audio part', async () => {
+    const g = vi.fn().mockResolvedValue({ text: 'ok' });
+    const s = createCloudStt({
+      generate: g,
+      models: ['gemini-3.8-flash'],
+      local: async () => 'local',
+    });
+
+    await s.transcribe(pcm);
+
+    expect(g).toHaveBeenCalledTimes(1);
+    const request = g.mock.calls[0][0];
+    expect(request.model).toBe('gemini-3.8-flash');
+    expect(request.contents[0]).toEqual({ text: expect.any(String) });
+    expect(request.contents[1].inlineData.mimeType).toBe('audio/wav');
+    expect(atob(request.contents[1].inlineData.data).slice(0, 4)).toBe('RIFF');
+  });
   it('blocks cloud after a location error until reset', async () => {
     const g = vi.fn().mockRejectedValue(fail(400, 'User location is not supported'));
     const s = make(g);
