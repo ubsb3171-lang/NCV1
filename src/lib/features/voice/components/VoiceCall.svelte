@@ -334,6 +334,7 @@
         history,
         systemPrompt: PHONE_SYSTEM_PROMPT,
         signal: turn.signal,
+        priorText: carryText,
         callbacks: {
           onTranscript: (text) => {
             if (!isLive()) return;

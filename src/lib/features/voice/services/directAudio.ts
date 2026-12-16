@@ -1,12 +1,10 @@
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import { chatService } from '$lib/features/chat/services/chatService';
-import {
-  getApiKey,
-  type ConversationTurn,
-} from '$lib/features/chat/services/geminiService';
-import { GEMINI_MODEL } from '$lib/features/chat/services/geminiService';
+import { getApiKey, type ConversationTurn } from '$lib/features/chat/services/geminiService';
+import { GEMINI_MODELS } from '$lib/features/chat/services/geminiModels';
 import { voiceSettings } from '$lib/features/settings/stores/voiceSettingsStore.svelte';
 import { pcmToWavBase64 } from './cloudStt';
+import { classifyGeminiError } from './geminiError';
 import { transcribePcm } from './sttService';
 
 const DIRECT_PROMPT =
@@ -14,6 +12,17 @@ const DIRECT_PROMPT =
   'Then answer the user in the same language. ' +
   'Return exactly two lines in this format:\n' +
   'U: <transcript>\nA: <answer>';
+
+/**
+ * Only the flash-lite models accept thinkingLevel MINIMAL (3.8-flash bottoms out at LOW), so
+ * direct audio rotates between those. A model that hits quota/5xx is parked for a while.
+ */
+const DIRECT_MODELS = GEMINI_MODELS.filter((model) => model.includes('flash-lite'));
+const COOLDOWN_MS = { quota: 60_000, server: 30_000, model_missing: 600_000 } as const;
+/** After this many consecutive failed turns the cloud is skipped for BREAKER_MS. */
+const BREAKER_FAILURES = 2;
+const BREAKER_MS = 60_000;
+const FALLBACK_NOTE = 'Gemini မရသဖြင့် local STT နဲ့ ဖြေထားပါတယ်။';
 
 export interface DirectAudioCallbacks {
   onTranscript?: (text: string) => string | void;
@@ -25,6 +34,8 @@ export interface DirectAudioOptions {
   systemPrompt?: string;
   signal?: AbortSignal;
   callbacks?: DirectAudioCallbacks;
+  /** Earlier part of the same message (cancelled turn). The model answers the whole message. */
+  priorText?: string;
 }
 
 export interface DirectAudioResult {
@@ -60,6 +71,8 @@ export function createDirectAudio(deps: {
   timeoutMs?: number;
 }) {
   let consecutiveFailures = 0;
+  let cloudBlockedUntil = 0;
+  const modelBlockedUntil = new Map<string, number>();
 
   function requestSignal(ms: number, userSignal?: AbortSignal) {
     const controller = new AbortController();
@@ -99,6 +112,78 @@ export function createDirectAudio(deps: {
     return parsed;
   }
 
+  function buildContents(pcm: Float32Array, rate: number, priorText?: string): unknown[] {
+    const contents: unknown[] = [{ text: DIRECT_PROMPT }];
+    const prior = priorText?.trim();
+    if (prior) {
+      contents.push({
+        text:
+          `Earlier part of the same message, already transcribed: "${prior}"\n` +
+          'The audio below continues it. After "U:" write only the words spoken in the audio, ' +
+          'but answer the whole message.',
+      });
+    }
+    contents.push({ inlineData: { mimeType: 'audio/wav', data: pcmToWavBase64(pcm, rate) } });
+    return contents;
+  }
+
+  /** One request to one model. `progress.started` flips once transcript/answer reached the caller. */
+  async function attempt(
+    model: string,
+    pcm: Float32Array,
+    rate: number,
+    options: DirectAudioOptions,
+    progress: { started: boolean },
+  ): Promise<DirectAudioResult> {
+    const timeout = requestSignal(deps.timeoutMs ?? 8000, options.signal);
+    let raw = '';
+    let emittedAnswer = '';
+    let emittedTranscript = false;
+    let transcript = '';
+    try {
+      const stream = await deps.generate({
+        model,
+        contents: buildContents(pcm, rate, options.priorText),
+        config: {
+          abortSignal: timeout.signal,
+          ...(options.systemPrompt ? { systemInstruction: options.systemPrompt } : {}),
+          thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+        },
+      });
+      for await (const chunk of stream) {
+        if (!chunk.text) continue;
+        timeout.clear();
+        raw += chunk.text;
+        const partial = parsePartial(raw);
+        if (!emittedTranscript && partial.transcript && partial.answer) {
+          emittedTranscript = true;
+          progress.started = true;
+          const transformed = options.callbacks?.onTranscript?.(partial.transcript);
+          transcript = typeof transformed === 'string' ? transformed : partial.transcript;
+        }
+        if (partial.answer.length > emittedAnswer.length) {
+          const delta = partial.answer.slice(emittedAnswer.length);
+          emittedAnswer = partial.answer;
+          progress.started = true;
+          options.callbacks?.onAnswer?.(delta);
+        }
+      }
+      const parsed = parseFinal(raw);
+      if (!emittedTranscript) {
+        progress.started = true;
+        const transformed = options.callbacks?.onTranscript?.(parsed.transcript);
+        transcript = typeof transformed === 'string' ? transformed : parsed.transcript;
+      }
+      return { ...parsed, transcript, source: 'cloud' };
+    } finally {
+      timeout.clear();
+    }
+  }
+
+  function cloudModels(now: number): string[] {
+    return DIRECT_MODELS.filter((model) => (modelBlockedUntil.get(model) ?? 0) <= now);
+  }
+
   async function answer(
     pcm: Float32Array,
     rate: number,
@@ -115,55 +200,50 @@ export function createDirectAudio(deps: {
       return deps.local(pcm, rate, options);
     }
 
-    const timeout = requestSignal(deps.timeoutMs ?? 8000, options.signal);
-    let raw = '';
-    let emittedAnswer = '';
-    let emittedTranscript = false;
-    let transcript = '';
-    try {
-      const stream = await deps.generate({
-        model: GEMINI_MODEL,
-        contents: [
-          { text: DIRECT_PROMPT },
-          { inlineData: { mimeType: 'audio/wav', data: pcmToWavBase64(pcm, rate) } },
-        ],
-        config: {
-          abortSignal: timeout.signal,
-          ...(options.systemPrompt ? { systemInstruction: options.systemPrompt } : {}),
-          thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
-        },
-      });
-      for await (const chunk of stream) {
-        if (!chunk.text) continue;
-        timeout.clear();
-        raw += chunk.text;
-        const partial = parsePartial(raw);
-        if (!emittedTranscript && partial.transcript && partial.answer) {
-          emittedTranscript = true;
-          const transformed = options.callbacks?.onTranscript?.(partial.transcript);
-          transcript = typeof transformed === 'string' ? transformed : partial.transcript;
-        }
-        if (partial.answer.length > emittedAnswer.length) {
-          const delta = partial.answer.slice(emittedAnswer.length);
-          emittedAnswer = partial.answer;
-          options.callbacks?.onAnswer?.(delta);
-        }
-      }
-      const parsed = parseFinal(raw);
-      if (!emittedTranscript) {
-        const transformed = options.callbacks?.onTranscript?.(parsed.transcript);
-        transcript = typeof transformed === 'string' ? transformed : parsed.transcript;
-      }
-      consecutiveFailures = 0;
-      return { ...parsed, transcript, source: 'cloud' };
-    } catch (error) {
-      timeout.clear();
-      if (options.signal?.aborted) throw error;
-      consecutiveFailures += 1;
-      if (consecutiveFailures < 2) throw error;
+    const now = Date.now();
+    const models = now < cloudBlockedUntil ? [] : cloudModels(now);
+    if (models.length === 0) {
+      // Breaker open (or every model parked): stay on local without waiting for a timeout.
       const result = await deps.local(pcm, rate, options);
+      return { ...result, note: result.note ?? FALLBACK_NOTE };
+    }
+
+    let lastError: unknown;
+    for (const model of models) {
+      const progress = { started: false };
+      try {
+        const result = await attempt(model, pcm, rate, options, progress);
+        consecutiveFailures = 0;
+        return result;
+      } catch (error) {
+        if (options.signal?.aborted) throw error;
+        lastError = error;
+        if (progress.started) {
+          // Part of the answer was already spoken: a retry or local answer would repeat it.
+          registerFailure();
+          throw error;
+        }
+        const classified = classifyGeminiError(error);
+        const cooldown = classified.tryNextModel
+          ? COOLDOWN_MS[classified.kind as keyof typeof COOLDOWN_MS]
+          : undefined;
+        if (cooldown === undefined) break; // timeout, network, bad audio: do not burn more time
+        modelBlockedUntil.set(model, Date.now() + cooldown);
+      }
+    }
+
+    // Nothing reached the user yet: answer this turn locally instead of losing it.
+    if (options.signal?.aborted) throw lastError;
+    registerFailure();
+    const result = await deps.local(pcm, rate, options);
+    return { ...result, note: result.note ?? FALLBACK_NOTE };
+  }
+
+  function registerFailure() {
+    consecutiveFailures += 1;
+    if (consecutiveFailures >= BREAKER_FAILURES) {
+      cloudBlockedUntil = Date.now() + BREAKER_MS;
       consecutiveFailures = 0;
-      return result;
     }
   }
 
@@ -171,6 +251,8 @@ export function createDirectAudio(deps: {
     answer,
     reset: () => {
       consecutiveFailures = 0;
+      cloudBlockedUntil = 0;
+      modelBlockedUntil.clear();
     },
   };
 }
