@@ -1,5 +1,5 @@
 import { GoogleGenAI, Modality } from '@google/genai';
-import type { LiveCallbacks, LiveServerMessage, Session } from '@google/genai';
+import type { LiveCallbacks, LiveConnectConfig, LiveServerMessage, Session } from '@google/genai';
 import { getApiKey } from '$lib/features/chat/services/geminiService';
 
 const MODEL = 'gemini-transcribe-live-1';
@@ -17,6 +17,14 @@ export interface LiveSttResult {
   connectMs: number;
   firstInterimMs?: number;
   finalMs: number;
+}
+
+export function buildLiveSttConfig(handle?: string): LiveConnectConfig {
+  return {
+    responseModalities: [Modality.TEXT],
+    inputAudioTranscription: {},
+    sessionResumption: { ...(handle ? { handle } : {}) },
+  };
 }
 
 interface LiveSttConnection {
@@ -432,11 +440,7 @@ export const liveStt = createLiveStt({
     const ai = new GoogleGenAI({ apiKey, httpOptions: { apiVersion: 'v1beta' } });
     return ai.live.connect({
       model: MODEL,
-      config: {
-        responseModalities: [Modality.TEXT],
-        inputAudioTranscription: { languageCodes: [] },
-        sessionResumption: { ...(handle ? { handle } : {}) },
-      },
+      config: buildLiveSttConfig(handle),
       callbacks,
     });
   },

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { LiveCallbacks, LiveServerMessage, Session } from '@google/genai';
-import { createLiveStt, resamplePcm } from '../liveStt';
+import { buildLiveSttConfig, createLiveStt, resamplePcm } from '../liveStt';
 
 function message(value: Partial<LiveServerMessage>): LiveServerMessage {
   return value as LiveServerMessage;
@@ -44,6 +44,14 @@ function liveHarness(responseText = 'recognized speech', autoFinal = true) {
 }
 
 describe('liveStt', () => {
+  it('uses automatic transcription language detection without languageCodes', () => {
+    const config = buildLiveSttConfig();
+
+    expect(config.inputAudioTranscription).toEqual({});
+    expect(config.inputAudioTranscription).not.toHaveProperty('languageCodes');
+    expect(config.responseModalities).toEqual(['TEXT']);
+  });
+
   it('resamples PCM and sends little-endian 16 kHz audio in 100 ms chunks', async () => {
     const { service, connect, sessions } = liveHarness();
     const pcm = new Float32Array(2_001).fill(0.5);
