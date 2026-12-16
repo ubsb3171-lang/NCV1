@@ -7,8 +7,8 @@ describe('VoiceSettingsStore', () => {
     vi.restoreAllMocks();
   });
 
-  it('defaults to cloud STT', () => {
-    expect(new VoiceSettingsStore().sttMode).toBe('cloud');
+  it('defaults to Live STT', () => {
+    expect(new VoiceSettingsStore().sttMode).toBe('live');
   });
 
   it('persists the chosen STT mode and restores it', () => {
@@ -21,9 +21,9 @@ describe('VoiceSettingsStore', () => {
 
   it('ignores corrupt or unknown stored values', () => {
     localStorage.setItem(VOICE_SETTINGS_STORAGE_KEY, '{not json');
-    expect(new VoiceSettingsStore().sttMode).toBe('cloud');
+    expect(new VoiceSettingsStore().sttMode).toBe('live');
     localStorage.setItem(VOICE_SETTINGS_STORAGE_KEY, JSON.stringify({ sttMode: 'banana' }));
-    expect(new VoiceSettingsStore().sttMode).toBe('cloud');
+    expect(new VoiceSettingsStore().sttMode).toBe('live');
   });
 
   it('keeps the choice for the session when storage throws', () => {

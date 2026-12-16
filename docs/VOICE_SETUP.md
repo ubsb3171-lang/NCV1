@@ -46,3 +46,12 @@ pnpm tauri dev
 
 - `pnpm tauri build` အတွက် `src-tauri/tauri.conf.json` ရဲ့ `identifier` ကို `com.tauri.dev` ကနေ ပြောင်းရမယ် (Tauri က ခွင့်မပြု)
 - `geminiService.ts` က `gemini-3.8-flash` ကို အရင်သုံးတယ်။ Quota ပြည့်ခြင်း သို့မဟုတ် model မရနိုင်ခြင်းဖြစ်ရင် `gemini-3.1-flash-lite`, `gemini-2.5-flash-lite`, `gemini-2.5-flash`, `gemini-3.1-pro-preview`, `gemini-2.5-pro` အစဉ်လိုက် fallback လုပ်တယ်။ အောင်မြင်သွားတဲ့ model ကို app ဖွင့်ထားစဉ် နောက် request တွေအတွက် ဦးစားပေးမှတ်ထားတယ်။ SDK request ကို အရင်စမ်းပြီး WebView fetch မရမှ Tauri Rust HTTP fallback သုံးတယ်။
+
+## Phone Live STT စမ်းနည်း
+
+1. Settings → Phone → STT မှာ `Live` ကိုရွေးပါ (setting အသစ်အတွက် default ဖြစ်သည်)။
+2. `Live မိုက်ခရိုဖုန်း စမ်းရန်` ကိုနှိပ်ပြီး ခွင့်ပြုချက်တောင်းလျှင် microphone ကိုခွင့်ပြုပါ။ ၄ စက္ကန့်အတွင်း စကားပြောပြီး စာသားနဲ့ ချိတ်ဆက်/interim/final ကြာချိန်ကိုကြည့်ပါ။
+3. Psiphon သုံးမယ်ဆို Psiphon ဖွင့်ထားစဉ် အရင်စမ်းပါ။ ထို့နောက် Phone call မှာ Burmese/English ရောပြောပြီး transcript နဲ့ Nova အဖြေကို စစ်ပါ။
+4. `Live` မချိတ်နိုင်လျှင် call က လက်ရှိ Gemini cloud direct-audio လမ်းကြောင်းသို့ အလိုအလျောက်ပြောင်းပြီး၊ အဲဒီ cloud request ကျလျှင် local STT ကိုသုံးသည်။ `Cloud` သို့ `Local` ကို Settings မှာ ကိုယ်တိုင်ရွေးနိုင်သည်။
+
+Live စမ်းသပ်ခလုတ်နဲ့ Phone call နှစ်ခုစလုံးမှာ အသံကို Google Gemini သို့ ပို့သည်။ Live service က call ပိတ်/ရပ်ချိန်တွင် connection ကိုပိတ်ပြီး၊ network မရပါက fallback banner ပြသည်။ Local STT က transcript ကိုစက်ပေါ်မှာထုတ်ပေးသော်လည်း Nova ရဲ့အဖြေထုတ်ရန် Gemini connection လိုနေသေးသည်။

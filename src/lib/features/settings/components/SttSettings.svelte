@@ -1,10 +1,80 @@
 <script lang="ts">
   import { voiceSettings, type SttMode } from '../stores/voiceSettingsStore.svelte';
+  import { liveStt } from '$lib/features/voice/services/liveStt';
 
   const OPTIONS: { mode: SttMode; label: string }[] = [
+    { mode: 'live', label: 'Live' },
     { mode: 'cloud', label: 'Cloud' },
     { mode: 'local', label: 'Local' },
   ];
+
+  let testingLive = $state(false);
+  let liveTestResult = $state('');
+
+  async function testLiveStt() {
+    if (testingLive) return;
+    testingLive = true;
+    liveTestResult = 'မိုက်ခရိုဖုန်းမှ ၄ စက္ကန့် အသံဖမ်းနေသည်…';
+    let stream: MediaStream | null = null;
+    let context: AudioContext | null = null;
+    let source: MediaStreamAudioSourceNode | null = null;
+    let processor: ScriptProcessorNode | null = null;
+    let silentGain: GainNode | null = null;
+    try {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        throw new Error('ဤစက်တွင် မိုက်ခရိုဖုန်း အသုံးမပြုနိုင်ပါ။');
+      }
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+          sampleRate: 16_000,
+        },
+      });
+      context = new AudioContext({ sampleRate: 16_000 });
+      await context.resume();
+      source = context.createMediaStreamSource(stream);
+      processor = context.createScriptProcessor(4096, 1, 1);
+      silentGain = context.createGain();
+      silentGain.gain.value = 0;
+      const chunks: Float32Array[] = [];
+      processor.onaudioprocess = (event) => {
+        chunks.push(new Float32Array(event.inputBuffer.getChannelData(0)));
+      };
+      source.connect(processor);
+      processor.connect(silentGain);
+      silentGain.connect(context.destination);
+      await new Promise((resolve) => setTimeout(resolve, 4000));
+
+      const length = chunks.reduce((total, chunk) => total + chunk.length, 0);
+      const pcm = new Float32Array(length);
+      let offset = 0;
+      for (const chunk of chunks) {
+        pcm.set(chunk, offset);
+        offset += chunk.length;
+      }
+      processor.onaudioprocess = null;
+      const sampleRate = context.sampleRate;
+      const result = await liveStt.transcribe(pcm, sampleRate);
+      const interim = result.firstInterimMs === undefined ? 'မရရှိ' : `${result.firstInterimMs} ms`;
+      liveTestResult =
+        `ချိတ်ဆက် ${result.connectMs} ms · ပထမ interim ${interim} · ` +
+        `final ${result.finalMs} ms · ${result.text || 'စာသားမရရှိပါ'}`;
+    } catch (error) {
+      liveTestResult = `Live စမ်းသပ်မှု မအောင်မြင်ပါ: ${error instanceof Error ? error.message : String(error)}`;
+    } finally {
+      if (processor) {
+        processor.onaudioprocess = null;
+        processor.disconnect();
+      }
+      source?.disconnect();
+      silentGain?.disconnect();
+      stream?.getTracks().forEach((track) => track.stop());
+      if (context && context.state !== 'closed') await context.close();
+      testingLive = false;
+    }
+  }
 </script>
 
 <div class="setting-section">
@@ -27,7 +97,18 @@
     {/each}
   </div>
 
-  {#if voiceSettings.sttMode === 'local'}
+  {#if voiceSettings.sttMode === 'live'}
+    <p class="mode-note">
+      Live က ပုံမှန်သုံးမည့် STT ဖြစ်သည်။ မရလျှင် Cloud၊ ထို့နောက် Local STT သို့ အလိုအလျောက် ပြောင်းသုံးမည်။
+      အသံကို Google သို့ ပို့သည်။
+    </p>
+    <button class="test-button" type="button" disabled={testingLive} onclick={testLiveStt}>
+      {testingLive ? 'Live စမ်းသပ်နေသည်…' : 'Live မိုက်ခရိုဖုန်း စမ်းရန်'}
+    </button>
+    {#if liveTestResult}
+      <p class="test-result" role="status">{liveTestResult}</p>
+    {/if}
+  {:else if voiceSettings.sttMode === 'local'}
     <p class="mode-note">
       Moe STT runs on this computer. Only the text of what you said is sent to Gemini for the reply.
     </p>
@@ -102,5 +183,29 @@
     color: #7df9ff;
     font-size: 0.78rem;
     line-height: 1.5;
+  }
+
+  .test-button {
+    padding: 9px 12px;
+    border: 1px solid rgba(0, 243, 255, 0.4);
+    border-radius: 4px;
+    background: rgba(0, 243, 255, 0.08);
+    color: #7df9ff;
+    cursor: pointer;
+    font: inherit;
+    font-size: 0.78rem;
+  }
+
+  .test-button:disabled {
+    cursor: wait;
+    opacity: 0.6;
+  }
+
+  .test-result {
+    margin: 0;
+    color: #d7fbff;
+    font-size: 0.75rem;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
   }
 </style>

@@ -1,10 +1,10 @@
-export type SttMode = 'cloud' | 'local';
+export type SttMode = 'live' | 'cloud' | 'local';
 
 export const VOICE_SETTINGS_STORAGE_KEY = 'nova-voice-settings';
-const DEFAULT_STT_MODE: SttMode = 'cloud';
+const DEFAULT_STT_MODE: SttMode = 'live';
 
 function isSttMode(value: unknown): value is SttMode {
-  return value === 'cloud' || value === 'local';
+  return value === 'live' || value === 'cloud' || value === 'local';
 }
 
 function readStoredSttMode(): SttMode {

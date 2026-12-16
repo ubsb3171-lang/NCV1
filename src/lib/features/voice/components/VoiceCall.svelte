@@ -3,6 +3,8 @@
   import type { ConversationTurn } from '$lib/features/chat/services/geminiService';
   import { resetCloudStt } from '../services/speechToText';
   import { directAudio, resetDirectAudio } from '../services/directAudio';
+  import { liveStt, resetLiveStt } from '../services/liveStt';
+  import { chatService } from '$lib/features/chat/services/chatService';
   import { tts } from '../services/ttsService';
   import { VoiceActivityDetector } from '../services/voiceActivity';
   import { createTurnManager } from '../services/turnManager';
@@ -28,6 +30,7 @@
     type CallPhase,
   } from '../services/callFlow';
   import { callSettings } from '$lib/features/settings/stores/callSettingsStore.svelte';
+  import { voiceSettings } from '$lib/features/settings/stores/voiceSettingsStore.svelte';
   import ChatWindow from '$lib/features/chat/components/ChatWindow.svelte';
   import { uiState } from '$lib/stores/uiStore.svelte';
 
@@ -103,6 +106,7 @@
     const generation = ++callGeneration;
     resetCloudStt();
     resetDirectAudio();
+    resetLiveStt();
     phase = 'connecting';
     errorMessage = '';
     audioLevel = 0;
@@ -349,49 +353,74 @@
       let assistantIndex = -1;
       let answer = '';
       let transcript = '';
-      const result = await directAudio.answer(pcm, sampleRate, {
-        history,
-        systemPrompt: PHONE_SYSTEM_PROMPT,
-        signal: turn.signal,
-        priorText: carryText,
-        callbacks: {
-          onTranscript: (text) => {
-            if (!isLive()) return;
-            transcript = carryText ? mergeTranscripts(carryText, text) : text;
-            carryText = '';
-            messages = [
-              ...messages,
-              { role: 'user', text: transcript },
-              { role: 'assistant', text: '' },
-            ];
-            assistantIndex = messages.length - 1;
-            turnTranscript = transcript;
-            turnAssistantIndex = assistantIndex;
-            phase = 'thinking';
-            mark('stt_done');
-            since('utterance_end', 'stt_done');
-            return transcript;
-          },
-          onAnswer: (chunk) => {
-            if (!isLive() || assistantIndex < 0) return;
-            answer += chunk;
-            messages = messages.map((message, index) =>
-              index === assistantIndex ? { role: 'assistant', text: answer } : message,
-            );
-            if (chunk.trim()) {
-              if (phase !== 'speaking') {
-                mark('first_chunk');
-                since('stt_done', 'first_chunk');
-              }
-              phase = 'speaking';
-              tts.push(chunk);
-            }
-          },
+      const callbacks = {
+        onTranscript: (text: string) => {
+          if (!isLive()) return '';
+          transcript = carryText ? mergeTranscripts(carryText, text) : text;
+          carryText = '';
+          messages = [
+            ...messages,
+            { role: 'user', text: transcript },
+            { role: 'assistant', text: '' },
+          ];
+          assistantIndex = messages.length - 1;
+          turnTranscript = transcript;
+          turnAssistantIndex = assistantIndex;
+          phase = 'thinking';
+          mark('stt_done');
+          since('utterance_end', 'stt_done');
+          return transcript;
         },
-      });
+        onAnswer: (chunk: string) => {
+          if (!isLive() || assistantIndex < 0) return;
+          answer += chunk;
+          messages = messages.map((message, index) =>
+            index === assistantIndex ? { role: 'assistant', text: answer } : message,
+          );
+          if (chunk.trim()) {
+            if (phase !== 'speaking') {
+              mark('first_chunk');
+              since('stt_done', 'first_chunk');
+            }
+            phase = 'speaking';
+            tts.push(chunk);
+          }
+        },
+      };
+
+      let liveFallbackNote = '';
+      let liveTranscript = '';
+      if (voiceSettings.sttMode === 'live') {
+        try {
+          liveTranscript = (await liveStt.transcribe(pcm, sampleRate, turn.signal)).text;
+        } catch {
+          if (!isLive()) return;
+          liveFallbackNote = `Live STT မရလို့ Cloud STT ကို ပြောင်းသုံးထားသည်။`;
+        }
+      }
+
+      const result = liveTranscript.trim()
+        ? await (async () => {
+            callbacks.onTranscript(liveTranscript);
+            if (!isLive()) return { transcript: '', answer: '', note: liveFallbackNote };
+            await chatService.sendMessageStream(
+              transcript,
+              callbacks.onAnswer,
+              history,
+              { systemPrompt: PHONE_SYSTEM_PROMPT, signal: turn.signal },
+            );
+            return { transcript, answer, note: liveFallbackNote };
+          })()
+        : await directAudio.answer(pcm, sampleRate, {
+            history,
+            systemPrompt: PHONE_SYSTEM_PROMPT,
+            signal: turn.signal,
+            priorText: carryText,
+            callbacks,
+          });
       if (!isLive()) return;
       if (!transcript) transcript = result.transcript;
-      errorMessage = result.note ?? '';
+      errorMessage = [liveFallbackNote, result.note].filter(Boolean).join(' ');
       if (!transcript) {
         phase = 'listening';
         return;
@@ -468,6 +497,7 @@
   function stopCall() {
     callGeneration += 1;
     turns.cancel();
+    resetLiveStt();
     tts.stop();
     if (previousTtsErrorHandler) {
       tts.onError = previousTtsErrorHandler;

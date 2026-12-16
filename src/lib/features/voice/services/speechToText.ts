@@ -28,6 +28,7 @@ export async function speechToText(pcm: Float32Array, rate: number, signal?: Abo
     }
     return { text: await transcribePcm(pcm, rate), note: '' };
   }
+  // Live STT is routed by VoiceCall; callers of this helper use the cloud fallback path.
   const result = await cloud.transcribe(pcm, rate, signal);
   if (result.source === 'local') count('stt_local_fallback');
   const note = result.error

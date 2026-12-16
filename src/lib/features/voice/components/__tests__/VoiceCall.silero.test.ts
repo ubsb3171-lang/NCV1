@@ -13,6 +13,7 @@ const h = vi.hoisted(() => {
   return {
     ttsMock,
     directAudio: vi.fn(),
+    liveTranscribe: vi.fn(),
     speechToText: vi.fn(),
     sendMessageStream: vi.fn(),
     vadReset: vi.fn(),
@@ -30,6 +31,10 @@ vi.mock('../../services/directAudio', () => ({
   directAudio: { answer: h.directAudio },
   resetDirectAudio: vi.fn(),
 }));
+vi.mock('../../services/liveStt', () => ({
+  liveStt: { transcribe: h.liveTranscribe },
+  resetLiveStt: vi.fn(),
+}));
 vi.mock('$lib/features/chat/services/chatService', () => ({
   chatService: { sendMessageStream: h.sendMessageStream },
 }));
@@ -42,6 +47,7 @@ vi.mock('../../services/vadService', () => ({
 import VoiceCall from '../VoiceCall.svelte';
 import { uiState } from '$lib/stores/uiStore.svelte';
 import { callSettings } from '$lib/features/settings/stores/callSettingsStore.svelte';
+import { voiceSettings } from '$lib/features/settings/stores/voiceSettingsStore.svelte';
 
 const FRAME = 512;
 let workletPort: { onmessage: ((e: { data: Float32Array }) => void) | null };
@@ -103,10 +109,16 @@ describe('VoiceCall with Silero VAD', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
+    voiceSettings.setSttMode('cloud');
     callSettings.setBargeIn(false);
     callSettings.setVadMode('auto');
     addModule = vi.fn<(...args: unknown[]) => Promise<void>>().mockResolvedValue(undefined);
     h.vadAvailable.mockReturnValue(true);
+    h.liveTranscribe.mockResolvedValue({
+      text: 'live transcript',
+      connectMs: 20,
+      finalMs: 45,
+    });
     h.vadReset.mockResolvedValue(undefined);
     h.vadProcess.mockImplementation(async (frames: Float32Array) =>
       Array.from({ length: frames.length / FRAME }, (_, i) => frames[i * FRAME]),
@@ -197,6 +209,29 @@ describe('VoiceCall with Silero VAD', () => {
     expect(options.systemPrompt).toMatch(/phone call/i);
     expect(options.signal).toBeInstanceOf(AbortSignal);
     expect(h.ttsMock.push).toHaveBeenCalledWith('Hi there. ');
+  });
+
+  it('uses Live transcription first and keeps the existing Gemini reply flow', async () => {
+    voiceSettings.setSttMode('live');
+    await startCall();
+    await feed([...speech(12), ...quiet(30)]);
+    await settle();
+
+    expect(h.liveTranscribe).toHaveBeenCalledTimes(1);
+    expect(h.speechToText).not.toHaveBeenCalled();
+    expect(h.sendMessageStream.mock.calls[0][0]).toBe('live transcript');
+  });
+
+  it('falls back to cloud STT when Live transcription fails', async () => {
+    voiceSettings.setSttMode('live');
+    h.liveTranscribe.mockRejectedValue(new Error('socket failed'));
+    await startCall();
+    await feed([...speech(12), ...quiet(30)]);
+    await settle();
+
+    expect(h.liveTranscribe).toHaveBeenCalledTimes(1);
+    expect(h.speechToText).toHaveBeenCalledTimes(1);
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain('Live STT မရ');
   });
 
   it('falls back to the RMS detector when Silero returns an unexpected result', async () => {
