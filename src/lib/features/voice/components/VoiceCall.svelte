@@ -14,6 +14,7 @@
     count,
     mark,
     markOnce,
+    setStageTiming,
     setTurnAudio,
     since,
   } from '../services/callMetrics';
@@ -204,6 +205,13 @@
       }
       silentGain.connect(context.destination);
       phase = 'listening';
+      if (voiceSettings.sttMode === 'live') {
+        void liveStt.prepare().catch((error: unknown) => {
+          if (isCurrentCall(generation)) {
+            errorMessage = `Live STT ကြိုတင်ချိတ်ဆက်မရပါ: ${errorText(error)}`;
+          }
+        });
+      }
     } catch (error) {
       if (!isCurrentCall(generation)) return;
       phase = 'error';
@@ -392,7 +400,11 @@
       let liveTranscript = '';
       if (voiceSettings.sttMode === 'live') {
         try {
-          liveTranscript = (await liveStt.transcribe(pcm, sampleRate, turn.signal)).text;
+          const liveResult = await liveStt.transcribe(pcm, sampleRate, turn.signal);
+          liveTranscript = liveResult.text;
+          setStageTiming('live_connect', liveResult.connectMs);
+          setStageTiming('live_interim', liveResult.firstInterimMs);
+          setStageTiming('live_final', liveResult.finalMs);
         } catch (error) {
           if (!isLive()) return;
           liveFallbackNote =

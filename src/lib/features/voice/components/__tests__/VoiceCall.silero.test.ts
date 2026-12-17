@@ -13,6 +13,7 @@ const h = vi.hoisted(() => {
   return {
     ttsMock,
     directAudio: vi.fn(),
+    livePrepare: vi.fn(),
     liveTranscribe: vi.fn(),
     speechToText: vi.fn(),
     sendMessageStream: vi.fn(),
@@ -32,7 +33,7 @@ vi.mock('../../services/directAudio', () => ({
   resetDirectAudio: vi.fn(),
 }));
 vi.mock('../../services/liveStt', () => ({
-  liveStt: { transcribe: h.liveTranscribe },
+  liveStt: { prepare: h.livePrepare, transcribe: h.liveTranscribe },
   resetLiveStt: vi.fn(),
 }));
 vi.mock('$lib/features/chat/services/chatService', () => ({
@@ -114,6 +115,7 @@ describe('VoiceCall with Silero VAD', () => {
     callSettings.setVadMode('auto');
     addModule = vi.fn<(...args: unknown[]) => Promise<void>>().mockResolvedValue(undefined);
     h.vadAvailable.mockReturnValue(true);
+    h.livePrepare.mockResolvedValue(20);
     h.liveTranscribe.mockResolvedValue({
       text: 'live transcript',
       connectMs: 20,
@@ -214,6 +216,7 @@ describe('VoiceCall with Silero VAD', () => {
   it('uses Live transcription first and keeps the existing Gemini reply flow', async () => {
     voiceSettings.setSttMode('live');
     await startCall();
+    expect(h.livePrepare).toHaveBeenCalledTimes(1);
     await feed([...speech(12), ...quiet(30)]);
     await settle();
 

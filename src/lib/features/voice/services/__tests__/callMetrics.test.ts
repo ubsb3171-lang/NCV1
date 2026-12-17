@@ -8,6 +8,7 @@ import {
   markOnce,
   percentile,
   resetMetrics,
+  setStageTiming,
   setTurnAudio,
   since,
   summarize,
@@ -45,6 +46,9 @@ describe('callMetrics', () => {
     vi.spyOn(performance, 'now').mockImplementation(() => now);
     beginTurn({ endpointMs: 800 });
     setTurnAudio(2500);
+    setStageTiming('live_connect', 45);
+    setStageTiming('live_interim', 160);
+    setStageTiming('live_final', 275);
     now += 500;
     mark('stt_done');
     now += 600;
@@ -66,6 +70,9 @@ describe('callMetrics', () => {
     expect(turns[0].audioMs).toBe(2500);
     expect(turns[0].stages).toEqual({
       endpoint: 800,
+      live_connect: 45,
+      live_interim: 160,
+      live_final: 275,
       stt: 500,
       llm_ttft: 600,
       sentence_wait: 100,
@@ -74,6 +81,7 @@ describe('callMetrics', () => {
       total: 1470 + 800,
     });
     expect(w.__novaMetrics.report()).toContain('turns: 1');
+    expect(w.__novaMetrics.report()).toContain('live_connect | 1 | 45');
   });
 
   it('markOnce keeps the first value and beginTurn starts clean', () => {

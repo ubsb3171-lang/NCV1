@@ -71,6 +71,31 @@ describe('liveStt', () => {
     expect(sends[2][0]).toEqual({ audioStreamEnd: true });
   });
 
+  it('preconnects once and carries its setup latency into the next utterance', async () => {
+    const { service, connect } = liveHarness();
+
+    const connectMs = await service.prepare();
+    const result = await service.transcribe(new Float32Array(1_600).fill(0.2), 16_000);
+
+    expect(connect).toHaveBeenCalledTimes(1);
+    expect(result.connectMs).toBe(connectMs);
+  });
+
+  it('cancels a pending preconnect when the call resets', async () => {
+    const connect = vi.fn(async () => await new Promise<Session>(() => {}));
+    const service = createLiveStt({
+      getApiKey: async () => 'test-key',
+      connect,
+      timeoutMs: 100,
+    });
+
+    const prepared = service.prepare();
+    await vi.waitFor(() => expect(connect).toHaveBeenCalledTimes(1));
+    service.reset();
+
+    await expect(prepared).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
   it('reuses a healthy session and records the first interim transcript latency', async () => {
     const { service, connect, callbacks, sessions } = liveHarness('recognized speech', false);
     const first = service.transcribe(new Float32Array(1_600).fill(0.2), 16_000);

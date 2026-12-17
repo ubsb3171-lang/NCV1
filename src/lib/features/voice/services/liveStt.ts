@@ -158,7 +158,11 @@ export function createLiveStt(deps: LiveSttDependencies) {
   let sessionHandle: string | undefined;
   let reconnect = false;
   let connectionVersion = 0;
+  let resetVersion = 0;
   let pending: PendingTranscription | null = null;
+  let connecting: Promise<number> | null = null;
+  let cancelConnecting: (() => void) | null = null;
+  let warmedConnectMs: number | undefined;
   let consecutiveFailures = 0;
   let blockedUntil = 0;
 
@@ -186,9 +190,11 @@ export function createLiveStt(deps: LiveSttDependencies) {
     }
   }
 
-  async function connectSession(): Promise<number> {
+  async function connectSessionOnce(): Promise<number> {
     const startedAt = performance.now();
+    const activeResetVersion = resetVersion;
     const apiKey = (await deps.getApiKey()).trim();
+    if (activeResetVersion !== resetVersion) throw abortError();
     if (!apiKey) throw new LiveSttError('Gemini API key is missing.', false);
 
     const open = async (handle?: string): Promise<LiveSttConnection> => {
@@ -208,6 +214,18 @@ export function createLiveStt(deps: LiveSttDependencies) {
       void transportFailure.catch(() => undefined);
       let candidate: Session | undefined;
       let timedOut = false;
+      let cancelled = false;
+      let rejectCancelled!: (error: Error) => void;
+      const cancelledPromise = new Promise<never>((_, reject) => {
+        rejectCancelled = reject;
+      });
+      void cancelledPromise.catch(() => undefined);
+      const cancel = () => {
+        if (cancelled) return;
+        cancelled = true;
+        rejectCancelled(abortError());
+      };
+      cancelConnecting = cancel;
       let timeoutId: ReturnType<typeof setTimeout> | null = null;
       const timedOutPromise = new Promise<never>((_, reject) => {
         timeoutId = setTimeout(() => {
@@ -260,6 +278,7 @@ export function createLiveStt(deps: LiveSttDependencies) {
           );
           setupReject(error);
           rejectTransport(error);
+          warmedConnectMs = undefined;
           if (candidate && connection?.session === candidate) connection = null;
           failPending(error.message);
         },
@@ -267,16 +286,22 @@ export function createLiveStt(deps: LiveSttDependencies) {
 
       try {
         const connectPromise = deps.connect(apiKey, handle, callbacks).then((session) => {
-          if (timedOut) session.close();
+          if (timedOut || cancelled) session.close();
           return session;
         });
-        candidate = await Promise.race([connectPromise, timedOutPromise, transportFailure]);
+        candidate = await Promise.race([
+          connectPromise,
+          timedOutPromise,
+          transportFailure,
+          cancelledPromise,
+        ]);
         if (candidate.setupComplete) setupResolve();
-        await Promise.race([setup, timedOutPromise, transportFailure]);
+        await Promise.race([setup, timedOutPromise, transportFailure, cancelledPromise]);
         if (wasClosed) throw new LiveSttError('Live STT connection closed before setup completed.', true);
         if (version !== connectionVersion) throw new Error('Live STT connection was replaced.');
         return { session: candidate };
       } catch (error) {
+        if (error instanceof Error && error.name === 'AbortError') throw error;
         timedOut = true;
         connectionVersion++;
         try {
@@ -287,22 +312,40 @@ export function createLiveStt(deps: LiveSttDependencies) {
         throw normalizeConnectError(error);
       } finally {
         if (timeoutId) clearTimeout(timeoutId);
+        if (cancelConnecting === cancel) cancelConnecting = null;
       }
     };
 
-    if (connection && !reconnect) {
-      return 0;
-    }
     disconnect();
     reconnect = false;
     try {
       connection = await open(sessionHandle);
     } catch (error) {
+      if (error instanceof Error && error.name === 'AbortError') throw error;
       if (!sessionHandle || (error instanceof LiveSttError && error.retryable)) throw error;
       sessionHandle = undefined;
       connection = await open();
     }
     return Math.round(performance.now() - startedAt);
+  }
+
+  function connectSession(): Promise<number> {
+    if (connection && !reconnect) return Promise.resolve(0);
+    if (connecting) return connecting;
+    let active: Promise<number>;
+    active = connectSessionOnce().finally(() => {
+      if (connecting === active) connecting = null;
+    });
+    connecting = active;
+    return active;
+  }
+
+  async function prepare(): Promise<number> {
+    const activeResetVersion = resetVersion;
+    const elapsed = await connectSession();
+    if (activeResetVersion !== resetVersion) throw abortError();
+    if (elapsed > 0) warmedConnectMs = elapsed;
+    return elapsed;
   }
 
   async function transcribe(
@@ -342,6 +385,10 @@ export function createLiveStt(deps: LiveSttDependencies) {
       }
       throw normalizeConnectError(lastConnectError);
     }
+    if (connectMs === 0 && warmedConnectMs !== undefined) {
+      connectMs = warmedConnectMs;
+    }
+    warmedConnectMs = undefined;
     if (signal?.aborted) throw abortError();
     if (!connection) {
       disconnect();
@@ -418,6 +465,7 @@ export function createLiveStt(deps: LiveSttDependencies) {
   }
 
   return {
+    prepare,
     transcribe,
     reset() {
       if (pending) {
@@ -425,9 +473,14 @@ export function createLiveStt(deps: LiveSttDependencies) {
         clearPending(request);
         request.reject(abortError());
       }
+      cancelConnecting?.();
+      cancelConnecting = null;
+      connecting = null;
+      resetVersion++;
       disconnect();
       sessionHandle = undefined;
       reconnect = false;
+      warmedConnectMs = undefined;
       consecutiveFailures = 0;
       blockedUntil = 0;
     },
