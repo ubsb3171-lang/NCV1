@@ -9,6 +9,7 @@ pub mod tokenizer;
 
 use std::path::Path;
 
+use ort::session::builder::GraphOptimizationLevel;
 use ort::session::Session;
 use ort::value::Tensor;
 
@@ -35,9 +36,13 @@ impl Stt {
     pub fn load_with_model(dir: &Path, model: &Path) -> Result<Self> {
         let features = features::FeatureExtractor::load(dir)?;
         let tokenizer = tokenizer::Tokenizer::load(&dir.join("vocab.json"))?;
+        let intra_threads = std::thread::available_parallelism()
+            .map_or(2, |n| (n.get() / 2).clamp(2, 4));
         let session = Session::builder()
             .map_err(|e| e.to_string())?
-            .with_intra_threads(2)
+            .with_optimization_level(GraphOptimizationLevel::Level3)
+            .map_err(|e| e.to_string())?
+            .with_intra_threads(intra_threads)
             .map_err(|e| e.to_string())?
             .commit_from_file(model)
             .map_err(|e| format!("model load မရပါ {}: {e}", model.display()))?;

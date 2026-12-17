@@ -53,6 +53,12 @@ class TtsService {
 
   private context: AudioContext | null = null;
   private master: GainNode | null = null;
+  private workletNode: AudioWorkletNode | null = null;
+  private workletSetup: Promise<AudioWorkletNode | null> | null = null;
+  private workletSegments = new Map<number, { turn: number; index: number; text: string }>();
+  private nextSegmentId = 1;
+  private tauriInvoke: (<T>(cmd: string, args?: Record<string, unknown>) => Promise<T>) | null =
+    null;
   private sources = new Set<AudioBufferSourceNode>();
   private timers = new Set<ReturnType<typeof setTimeout>>();
   private idleWaiters: Array<() => void> = [];
@@ -118,6 +124,20 @@ class TtsService {
     this.queue = Promise.resolve();
     this.timers.forEach((timer) => clearTimeout(timer));
     this.timers.clear();
+    this.workletSegments.clear();
+    this.workletNode?.port.postMessage({ type: 'clear' });
+    if (isTauri) {
+      if (this.tauriInvoke) {
+        void this.tauriInvoke('tts_cancel').catch(() => undefined);
+      } else {
+        void import('@tauri-apps/api/core')
+          .then(({ invoke }) => {
+            this.tauriInvoke = invoke;
+            return invoke('tts_cancel');
+          })
+          .catch(() => undefined);
+      }
+    }
     const stopped = [...this.sources];
     this.sources.clear();
     stopped.forEach((source) => {
@@ -136,7 +156,9 @@ class TtsService {
   }
 
   private whenIdle(turn: number): Promise<void> {
-    if (turn !== this.turn || this.sources.size === 0) return Promise.resolve();
+    if (turn !== this.turn || (this.sources.size === 0 && this.workletSegments.size === 0)) {
+      return Promise.resolve();
+    }
     return new Promise<void>((resolve) => this.idleWaiters.push(resolve));
   }
 
@@ -157,7 +179,8 @@ class TtsService {
     this.queue = this.queue.then(async () => {
       if (turn !== this.turn) return;
       try {
-        const { invoke } = await import('@tauri-apps/api/core');
+        const invoke =
+          this.tauriInvoke ?? (this.tauriInvoke = (await import('@tauri-apps/api/core')).invoke);
         markOnce('tts_synth_start');
         const data = await invoke<ArrayBuffer>('tts_synthesize', { text: sentence });
         markOnce('tts_synth_done');
@@ -168,6 +191,57 @@ class TtsService {
     });
   }
 
+  private ensureMaster(context: AudioContext): GainNode {
+    if (!this.master) {
+      this.master = context.createGain();
+      this.master.gain.value = this.volume;
+      this.master.connect(context.destination);
+    }
+    return this.master;
+  }
+
+  private async ensurePlaybackWorklet(context: AudioContext): Promise<AudioWorkletNode | null> {
+    if (this.workletNode) return this.workletNode;
+    if (!context.audioWorklet || typeof AudioWorkletNode === 'undefined') return null;
+    if (!this.workletSetup) {
+      this.workletSetup = (async () => {
+        try {
+          await context.audioWorklet.addModule('/worklets/playback.js');
+          const node = new AudioWorkletNode(context, 'nova-playback', {
+            numberOfInputs: 0,
+            numberOfOutputs: 1,
+            outputChannelCount: [1],
+          });
+          node.port.onmessage = (event: MessageEvent<{ type: 'start' | 'end'; id: number }>) => {
+            const msg = event.data;
+            if (!msg) return;
+            const seg = this.workletSegments.get(msg.id);
+            if (!seg) return;
+            if (msg.type === 'start') {
+              if (seg.turn === this.turn) {
+                this.onSentence?.({ type: 'start', index: seg.index, text: seg.text });
+              }
+              return;
+            }
+            this.workletSegments.delete(msg.id);
+            if (seg.turn === this.turn) {
+              this.onSentence?.({ type: 'end', index: seg.index, text: seg.text });
+              if (this.workletSegments.size === 0 && this.sources.size === 0) {
+                this.releaseIdleWaiters();
+              }
+            }
+          };
+          node.connect(this.ensureMaster(context));
+          this.workletNode = node;
+          return node;
+        } catch {
+          return null;
+        }
+      })();
+    }
+    return this.workletSetup;
+  }
+
   /** buffer ကို အစီအစဉ်ချ (gapless)။ ဖွင့်ပြီးတဲ့အထိ မစောင့်တာကြောင့် နောက်ဝါကျ ကြိုပြီး synthesize လုပ်နိုင် */
   private async play(data: ArrayBuffer, turn: number, text: string): Promise<void> {
     const sampleRate = new DataView(data).getUint32(0, true);
@@ -176,18 +250,23 @@ class TtsService {
     const context = (this.context ??= new AudioContext({ sampleRate }));
     if (context.state === 'suspended') await context.resume();
     if (turn !== this.turn) return;
+    const master = this.ensureMaster(context);
+    const worklet = await this.ensurePlaybackWorklet(context);
+    if (turn !== this.turn) return;
+    const index = this.sentenceIndex++;
+    if (worklet) {
+      const id = this.nextSegmentId++;
+      this.workletSegments.set(id, { turn, index, text });
+      const copy = new Float32Array(samples);
+      worklet.port.postMessage({ type: 'enqueue', id, buffer: copy.buffer }, [copy.buffer]);
+      return;
+    }
     const buffer = context.createBuffer(1, samples.length, sampleRate);
     buffer.copyToChannel(samples, 0);
     const source = context.createBufferSource();
     source.buffer = buffer;
-    if (!this.master) {
-      this.master = context.createGain();
-      this.master.gain.value = this.volume;
-      this.master.connect(context.destination);
-    }
-    source.connect(this.master);
+    source.connect(master);
     this.sources.add(source);
-    const index = this.sentenceIndex++;
     const start = Math.max(context.currentTime, this.nextStart);
     this.nextStart = start + buffer.duration;
     const emit = (type: 'start' | 'end') => this.onSentence?.({ type, index, text });
@@ -195,7 +274,7 @@ class TtsService {
       if (turn !== this.turn) return;
       this.sources.delete(source);
       emit('end');
-      if (this.sources.size === 0) this.releaseIdleWaiters();
+      if (this.sources.size === 0 && this.workletSegments.size === 0) this.releaseIdleWaiters();
     };
     const timer = setTimeout(
       () => {

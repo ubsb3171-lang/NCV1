@@ -126,11 +126,26 @@ impl Tts {
     }
 
     pub fn synthesize(&mut self, text: &str) -> Result<Synthesis> {
+        self.synthesize_cancellable(text, || false)?
+            .ok_or_else(|| "TTS synthesis cancelled".to_string())
+    }
+
+    pub fn synthesize_cancellable(
+        &mut self,
+        text: &str,
+        is_cancelled: impl Fn() -> bool,
+    ) -> Result<Option<Synthesis>> {
+        if is_cancelled() {
+            return Ok(None);
+        }
         let plan = self.frontend.plan(text)?;
         let pause = (self.sample_rate as f32 * SENTENCE_PAUSE) as usize;
         let mut samples = Vec::new();
         for sentence in &plan.sentences {
             for ids in sentence {
+                if is_cancelled() {
+                    return Ok(None);
+                }
                 samples.extend(self.run(ids)?);
             }
             if !sentence.is_empty() {
@@ -138,11 +153,11 @@ impl Tts {
             }
         }
         normalize_peak(&mut samples);
-        Ok(Synthesis {
+        Ok(Some(Synthesis {
             samples,
             sample_rate: self.sample_rate,
             skipped: plan.skipped,
-        })
+        }))
     }
 }
 

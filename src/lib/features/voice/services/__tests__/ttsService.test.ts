@@ -171,4 +171,54 @@ describe('ttsService', () => {
     expect(onError).toHaveBeenCalled();
     expect(invokeMock).not.toHaveBeenCalled();
   });
+
+  it('uses AudioWorklet ring-buffer playback when available and cancels Rust TTS on stop()', async () => {
+    vi.resetModules();
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+    const addModule = vi.fn().mockResolvedValue(undefined);
+    const posted: Array<{ type: string; id?: number }> = [];
+    const ports: Array<{
+      onmessage: ((e: { data: { type: 'start' | 'end'; id: number } }) => void) | null;
+      postMessage: ReturnType<typeof vi.fn>;
+    }> = [];
+
+    class WorkletAudioContext extends FakeAudioContext {
+      audioWorklet = { addModule };
+    }
+    class FakeWorkletNode {
+      port = {
+        onmessage: null as ((e: { data: { type: 'start' | 'end'; id: number } }) => void) | null,
+        postMessage: vi.fn((msg: { type: string; id?: number }) => posted.push(msg)),
+      };
+      connect = vi.fn();
+      constructor() {
+        ports.push(this.port);
+      }
+    }
+
+    (globalThis as unknown as Record<string, unknown>).AudioContext = WorkletAudioContext;
+    (globalThis as unknown as Record<string, unknown>).AudioWorkletNode = FakeWorkletNode;
+
+    const { tts } = await import('../ttsService');
+    const events: string[] = [];
+    tts.onSentence = (e) => events.push(`${e.type}:${e.index}`);
+    tts.push('One.');
+    const flushPromise = tts.flush();
+    await flushMicrotasks();
+
+    expect(addModule).toHaveBeenCalledWith('/worklets/playback.js');
+    const enqueueMsg = posted.find((m) => m.type === 'enqueue');
+    expect(enqueueMsg).toBeDefined();
+
+    ports[0]?.onmessage?.({ data: { type: 'start', id: enqueueMsg!.id! } });
+    ports[0]?.onmessage?.({ data: { type: 'end', id: enqueueMsg!.id! } });
+    await flushPromise;
+    expect(events).toEqual(['start:0', 'end:0']);
+
+    tts.stop();
+    await flushMicrotasks();
+    expect(posted.some((m) => m.type === 'clear')).toBe(true);
+    expect(invokeMock).toHaveBeenCalledWith('tts_cancel');
+    delete (globalThis as unknown as Record<string, unknown>).AudioWorkletNode;
+  });
 });
