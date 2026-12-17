@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { LiveCallbacks, LiveServerMessage, Session } from '@google/genai';
-import { buildLiveSttConfig, createLiveStt, resamplePcm } from '../liveStt';
+import { buildLiveSttConfig, createLiveStt, LIVE_MODELS, resamplePcm } from '../liveStt';
 
 function message(value: Partial<LiveServerMessage>): LiveServerMessage {
   return value as LiveServerMessage;
@@ -13,7 +13,12 @@ function liveHarness(responseText = 'recognized speech', autoFinal = true) {
     close: ReturnType<typeof vi.fn>;
   }> = [];
   const connect = vi.fn(
-    async (_apiKey: string, _handle: string | undefined, callback: LiveCallbacks) => {
+    async (
+      _apiKey: string,
+      _model: string,
+      _handle: string | undefined,
+      callback: LiveCallbacks,
+    ) => {
       callbacks.push(callback);
       callback.onmessage(message({ setupComplete: {} as LiveServerMessage['setupComplete'] }));
       const session = {
@@ -71,6 +76,31 @@ describe('liveStt', () => {
     expect(sends[2][0]).toEqual({ audioStreamEnd: true });
   });
 
+  it('preconnects once and carries its setup latency into the next utterance', async () => {
+    const { service, connect } = liveHarness();
+
+    const connectMs = await service.prepare();
+    const result = await service.transcribe(new Float32Array(1_600).fill(0.2), 16_000);
+
+    expect(connect).toHaveBeenCalledTimes(1);
+    expect(result.connectMs).toBe(connectMs);
+  });
+
+  it('cancels a pending preconnect when the call resets', async () => {
+    const connect = vi.fn(async () => await new Promise<Session>(() => {}));
+    const service = createLiveStt({
+      getApiKey: async () => 'test-key',
+      connect,
+      timeoutMs: 100,
+    });
+
+    const prepared = service.prepare();
+    await vi.waitFor(() => expect(connect).toHaveBeenCalledTimes(1));
+    service.reset();
+
+    await expect(prepared).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
   it('reuses a healthy session and records the first interim transcript latency', async () => {
     const { service, connect, callbacks, sessions } = liveHarness('recognized speech', false);
     const first = service.transcribe(new Float32Array(1_600).fill(0.2), 16_000);
@@ -95,6 +125,50 @@ describe('liveStt', () => {
     expect(connect).toHaveBeenCalledTimes(1);
   });
 
+  it('rotates from a quota-rejected primary model to the failover in the same turn', async () => {
+    const callbacks: LiveCallbacks[] = [];
+    const connect = vi.fn(
+      async (
+        _key: string,
+        model: string,
+        _handle: string | undefined,
+        callback: LiveCallbacks,
+      ) => {
+        callbacks.push(callback);
+        if (model === LIVE_MODELS[0]) {
+          callback.onclose?.({ code: 1008, reason: '429 quota' } as CloseEvent);
+          return await new Promise<Session>(() => {});
+        }
+        callback.onmessage(message({ setupComplete: {} as LiveServerMessage['setupComplete'] }));
+        return {
+          conn: {},
+          sendRealtimeInput: vi.fn((input: { audioStreamEnd?: boolean }) => {
+            if (input.audioStreamEnd) {
+              callback.onmessage(
+                message({ serverContent: { inputTranscription: { text: 'failover worked' } } }),
+              );
+            }
+          }),
+          close: vi.fn(),
+        } as unknown as Session;
+      },
+    );
+    const service = createLiveStt({
+      getApiKey: async () => 'test-key',
+      connect,
+      timeoutMs: 100,
+      deadlineMs: 1_000,
+    });
+
+    await expect(
+      service.transcribe(new Float32Array(1_600).fill(0.2), 16_000),
+    ).resolves.toMatchObject({
+      text: 'failover worked',
+      model: LIVE_MODELS[1],
+    });
+    expect(connect.mock.calls.map((call) => call[1])).toEqual(LIVE_MODELS);
+  });
+
   it('resumes with the latest handle after GoAway', async () => {
     const { service, connect, callbacks } = liveHarness();
     await service.transcribe(new Float32Array(1_600).fill(0.2), 16_000);
@@ -108,7 +182,7 @@ describe('liveStt', () => {
     await service.transcribe(new Float32Array(1_600).fill(0.2), 16_000);
 
     expect(connect).toHaveBeenCalledTimes(2);
-    expect(connect.mock.calls[1][1]).toBe('resume-handle');
+    expect(connect.mock.calls[1][2]).toBe('resume-handle');
   });
 
   it('retries a transient WebSocket failure and reports a useful VPN/network hint', async () => {
@@ -125,7 +199,12 @@ describe('liveStt', () => {
       close: vi.fn(),
     } as unknown as Session;
     const connect = vi.fn(
-      async (_key: string, _handle: string | undefined, callback: LiveCallbacks) => {
+      async (
+        _key: string,
+        _model: string,
+        _handle: string | undefined,
+        callback: LiveCallbacks,
+      ) => {
         callbacks.push(callback);
         if (callbacks.length === 1) {
           callback.onerror?.(new ErrorEvent('error'));
@@ -154,7 +233,12 @@ describe('liveStt', () => {
       close: ReturnType<typeof vi.fn>;
     }> = [];
     const connect = vi.fn(
-      async (_key: string, _handle: string | undefined, callback: LiveCallbacks) => {
+      async (
+        _key: string,
+        _model: string,
+        _handle: string | undefined,
+        callback: LiveCallbacks,
+      ) => {
         callbacks.push(callback);
         const index = callbacks.length - 1;
         const session = {

@@ -1,22 +1,79 @@
 import { GoogleGenAI, Modality } from '@google/genai';
 import type { LiveCallbacks, LiveConnectConfig, LiveServerMessage, Session } from '@google/genai';
 import { getApiKey } from '$lib/features/chat/services/geminiService';
+import { count } from './callMetrics';
 
-const MODEL = 'gemini-transcribe-live-1';
+export const LIVE_MODELS = [
+  'gemini-3.5-transcribe-live',
+  'gemini-transcribe-live-1',
+] as const;
+export type LiveModel = (typeof LIVE_MODELS)[number];
 const SAMPLE_RATE = 16_000;
 const CHUNK_SAMPLES = 1_600;
 const CONNECT_TIMEOUT_MS = 12_000;
-const TRANSCRIPTION_TIMEOUT_MS = 20_000;
 const CONNECT_RETRIES = 1;
 const RETRY_DELAY_MS = 500;
 const BREAKER_FAILURES = 2;
 const BREAKER_MS = 60_000;
+const OVERALL_DEADLINE_MS = 15_000;
+const MODEL_COOLDOWN_MS = {
+  quota: 60_000,
+  missing: 600_000,
+  server: 30_000,
+} as const;
 
 export interface LiveSttResult {
   text: string;
   connectMs: number;
   firstInterimMs?: number;
   finalMs: number;
+  model: LiveModel;
+}
+
+function modelErrorKind(error: unknown): keyof typeof MODEL_COOLDOWN_MS | null {
+  const value = error && typeof error === 'object' ? error : undefined;
+  const status =
+    value && 'status' in value && typeof value.status === 'number' ? value.status : undefined;
+  const message =
+    error instanceof Error ? error.message.toLowerCase() : typeof error === 'string' ? error.toLowerCase() : '';
+  if (
+    status === 429 ||
+    message.includes('429') ||
+    message.includes('quota') ||
+    message.includes('resource exhausted')
+  ) {
+    return 'quota';
+  }
+  if (
+    status === 404 ||
+    message.includes('404') ||
+    message.includes('model not found') ||
+    message.includes('not allowed') ||
+    message.includes('not available')
+  ) {
+    return 'missing';
+  }
+  if (status === undefined || status >= 500 || message.includes('server')) return 'server';
+  return null;
+}
+
+function withDeadline<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(
+      () => reject(new LiveSttError('Live STT overall deadline exceeded.', true)),
+      ms,
+    );
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error) => {
+        clearTimeout(timer);
+        reject(error);
+      },
+    );
+  });
 }
 
 export function buildLiveSttConfig(handle?: string): LiveConnectConfig {
@@ -42,8 +99,14 @@ interface PendingTranscription {
 
 interface LiveSttDependencies {
   getApiKey: () => Promise<string>;
-  connect: (apiKey: string, handle: string | undefined, callbacks: LiveCallbacks) => Promise<Session>;
+  connect: (
+    apiKey: string,
+    model: LiveModel,
+    handle: string | undefined,
+    callbacks: LiveCallbacks,
+  ) => Promise<Session>;
   timeoutMs?: number;
+  deadlineMs?: number;
 }
 
 class LiveSttError extends Error {
@@ -158,7 +221,15 @@ export function createLiveStt(deps: LiveSttDependencies) {
   let sessionHandle: string | undefined;
   let reconnect = false;
   let connectionVersion = 0;
+  let resetVersion = 0;
   let pending: PendingTranscription | null = null;
+  let connecting: Promise<number> | null = null;
+  let cancelConnecting: (() => void) | null = null;
+  let warmedConnectMs: number | undefined;
+  const modelCooldown = new Map<LiveModel, number>();
+  let activeCall = false;
+  let backgroundAttempts = 0;
+  let backgroundTimer: ReturnType<typeof setTimeout> | null = null;
   let consecutiveFailures = 0;
   let blockedUntil = 0;
 
@@ -186,9 +257,28 @@ export function createLiveStt(deps: LiveSttDependencies) {
     }
   }
 
-  async function connectSession(): Promise<number> {
+  function scheduleBackgroundReconnect() {
+    if (!activeCall || pending || backgroundAttempts >= 3 || backgroundTimer) return;
+    const delay = 250 * 2 ** backgroundAttempts;
+    backgroundTimer = setTimeout(async () => {
+      backgroundTimer = null;
+      if (!activeCall || pending) return;
+      backgroundAttempts++;
+      count('live_reconnect_bg');
+      try {
+        await connectSession(LIVE_MODELS[0]);
+        backgroundAttempts = 0;
+      } catch {
+        scheduleBackgroundReconnect();
+      }
+    }, delay);
+  }
+
+  async function connectSessionOnce(model: LiveModel): Promise<number> {
     const startedAt = performance.now();
+    const activeResetVersion = resetVersion;
     const apiKey = (await deps.getApiKey()).trim();
+    if (activeResetVersion !== resetVersion) throw abortError();
     if (!apiKey) throw new LiveSttError('Gemini API key is missing.', false);
 
     const open = async (handle?: string): Promise<LiveSttConnection> => {
@@ -208,6 +298,18 @@ export function createLiveStt(deps: LiveSttDependencies) {
       void transportFailure.catch(() => undefined);
       let candidate: Session | undefined;
       let timedOut = false;
+      let cancelled = false;
+      let rejectCancelled!: (error: Error) => void;
+      const cancelledPromise = new Promise<never>((_, reject) => {
+        rejectCancelled = reject;
+      });
+      void cancelledPromise.catch(() => undefined);
+      const cancel = () => {
+        if (cancelled) return;
+        cancelled = true;
+        rejectCancelled(abortError());
+      };
+      cancelConnecting = cancel;
       let timeoutId: ReturnType<typeof setTimeout> | null = null;
       const timedOutPromise = new Promise<never>((_, reject) => {
         timeoutId = setTimeout(() => {
@@ -224,10 +326,22 @@ export function createLiveStt(deps: LiveSttDependencies) {
           if (message.setupComplete) setupResolve();
           const update = message.sessionResumptionUpdate;
           if (update?.resumable && update.newHandle) sessionHandle = update.newHandle;
-          if (message.goAway) reconnect = true;
+          if (message.goAway) {
+            reconnect = true;
+            count('live_goaway');
+            scheduleBackgroundReconnect();
+          }
 
           const content = message.serverContent;
-          if (!content || !pending) return;
+          if (!content) return;
+          if (content.inputTranscription) {
+            count('live_input_message');
+            if (!pending) {
+              count('live_late_message');
+              return;
+            }
+          }
+          if (!pending) return;
           if (content.interimInputTranscription?.text && pending.firstInterimMs === undefined) {
             pending.firstInterimMs = performance.now() - pending.sentAt;
           }
@@ -260,23 +374,31 @@ export function createLiveStt(deps: LiveSttDependencies) {
           );
           setupReject(error);
           rejectTransport(error);
+          warmedConnectMs = undefined;
           if (candidate && connection?.session === candidate) connection = null;
           failPending(error.message);
+          if (!pending) scheduleBackgroundReconnect();
         },
       };
 
       try {
-        const connectPromise = deps.connect(apiKey, handle, callbacks).then((session) => {
-          if (timedOut) session.close();
+        const connectPromise = deps.connect(apiKey, model, handle, callbacks).then((session) => {
+          if (timedOut || cancelled) session.close();
           return session;
         });
-        candidate = await Promise.race([connectPromise, timedOutPromise, transportFailure]);
+        candidate = await Promise.race([
+          connectPromise,
+          timedOutPromise,
+          transportFailure,
+          cancelledPromise,
+        ]);
         if (candidate.setupComplete) setupResolve();
-        await Promise.race([setup, timedOutPromise, transportFailure]);
+        await Promise.race([setup, timedOutPromise, transportFailure, cancelledPromise]);
         if (wasClosed) throw new LiveSttError('Live STT connection closed before setup completed.', true);
         if (version !== connectionVersion) throw new Error('Live STT connection was replaced.');
         return { session: candidate };
       } catch (error) {
+        if (error instanceof Error && error.name === 'AbortError') throw error;
         timedOut = true;
         connectionVersion++;
         try {
@@ -287,17 +409,16 @@ export function createLiveStt(deps: LiveSttDependencies) {
         throw normalizeConnectError(error);
       } finally {
         if (timeoutId) clearTimeout(timeoutId);
+        if (cancelConnecting === cancel) cancelConnecting = null;
       }
     };
 
-    if (connection && !reconnect) {
-      return 0;
-    }
     disconnect();
     reconnect = false;
     try {
       connection = await open(sessionHandle);
     } catch (error) {
+      if (error instanceof Error && error.name === 'AbortError') throw error;
       if (!sessionHandle || (error instanceof LiveSttError && error.retryable)) throw error;
       sessionHandle = undefined;
       connection = await open();
@@ -305,9 +426,31 @@ export function createLiveStt(deps: LiveSttDependencies) {
     return Math.round(performance.now() - startedAt);
   }
 
-  async function transcribe(
+  function connectSession(model: LiveModel): Promise<number> {
+    if (connection && !reconnect) return Promise.resolve(0);
+    if (connecting) return connecting;
+    let active: Promise<number>;
+    active = connectSessionOnce(model).finally(() => {
+      if (connecting === active) connecting = null;
+    });
+    connecting = active;
+    return active;
+  }
+
+  async function prepare(): Promise<number> {
+    activeCall = true;
+    count('live_preconnect');
+    const activeResetVersion = resetVersion;
+    const elapsed = await connectSession(LIVE_MODELS[0]);
+    if (activeResetVersion !== resetVersion) throw abortError();
+    if (elapsed > 0) warmedConnectMs = elapsed;
+    return elapsed;
+  }
+
+  async function transcribeOnce(
     pcm: Float32Array,
     sampleRate: number,
+    model: LiveModel,
     signal?: AbortSignal,
   ): Promise<LiveSttResult> {
     if (signal?.aborted) throw abortError();
@@ -323,7 +466,7 @@ export function createLiveStt(deps: LiveSttDependencies) {
     let lastConnectError: unknown;
     for (let attempt = 0; attempt <= CONNECT_RETRIES; attempt++) {
       try {
-        connectMs = await connectSession();
+        connectMs = await connectSession(model);
         break;
       } catch (error) {
         lastConnectError = error;
@@ -342,6 +485,10 @@ export function createLiveStt(deps: LiveSttDependencies) {
       }
       throw normalizeConnectError(lastConnectError);
     }
+    if (connectMs === 0 && warmedConnectMs !== undefined) {
+      connectMs = warmedConnectMs;
+    }
+    warmedConnectMs = undefined;
     if (signal?.aborted) throw abortError();
     if (!connection) {
       disconnect();
@@ -361,7 +508,7 @@ export function createLiveStt(deps: LiveSttDependencies) {
           reconnect = true;
           disconnect();
           reject(new LiveSttError('Live STT transcription timed out.', true));
-        }, deps.timeoutMs ?? TRANSCRIPTION_TIMEOUT_MS);
+        }, deps.timeoutMs ?? Math.max(8_000, 6_000 + (audio.length / SAMPLE_RATE) * 1_000));
         request = { resolve, reject, transcript: '', timer, sentAt };
         pending = request;
       });
@@ -391,6 +538,7 @@ export function createLiveStt(deps: LiveSttDependencies) {
           connectMs,
           firstInterimMs: request.firstInterimMs,
           finalMs: Math.round(performance.now() - sentAt),
+          model,
         };
       } catch (error) {
         if (error instanceof Error && error.name === 'AbortError') throw error;
@@ -401,7 +549,7 @@ export function createLiveStt(deps: LiveSttDependencies) {
         if (failure.retryable && attempt < CONNECT_RETRIES) {
           await retryDelay(signal);
           if (signal?.aborted) throw abortError();
-          connectMs += await connectSession();
+          connectMs += await connectSession(model);
           continue;
         }
         consecutiveFailures++;
@@ -417,17 +565,62 @@ export function createLiveStt(deps: LiveSttDependencies) {
     }
   }
 
+  async function transcribe(
+    pcm: Float32Array,
+    sampleRate: number,
+    signal?: AbortSignal,
+  ): Promise<LiveSttResult> {
+    count('live_turn');
+    const startedAt = performance.now();
+    let lastError: unknown;
+    for (const model of LIVE_MODELS) {
+      if (Date.now() < (modelCooldown.get(model) ?? 0)) continue;
+      try {
+        const remaining = (deps.deadlineMs ?? OVERALL_DEADLINE_MS) - (performance.now() - startedAt);
+        if (remaining <= 0) throw new LiveSttError('Live STT overall deadline exceeded.', true);
+        const result = await withDeadline(transcribeOnce(pcm, sampleRate, model, signal), remaining);
+        return result;
+      } catch (error) {
+        lastError = error;
+        if (signal?.aborted) throw abortError();
+        const kind = modelErrorKind(error);
+        if (kind) {
+          modelCooldown.set(model, Date.now() + MODEL_COOLDOWN_MS[kind]);
+          count('live_model_switch');
+          continue;
+        }
+        count('live_fail');
+        throw error;
+      }
+    }
+    count('live_fail');
+    throw normalizeConnectError(lastError);
+  }
+
   return {
+    prepare,
+    warmup: prepare,
     transcribe,
     reset() {
+      const hadPending = Boolean(pending);
       if (pending) {
         const request = pending;
         clearPending(request);
         request.reject(abortError());
       }
+      cancelConnecting?.();
+      cancelConnecting = null;
+      connecting = null;
+      resetVersion++;
+      if (hadPending) count('live_abort_reconnect');
+      activeCall = false;
+      if (backgroundTimer) clearTimeout(backgroundTimer);
+      backgroundTimer = null;
+      backgroundAttempts = 0;
       disconnect();
       sessionHandle = undefined;
       reconnect = false;
+      warmedConnectMs = undefined;
       consecutiveFailures = 0;
       blockedUntil = 0;
     },
@@ -436,10 +629,10 @@ export function createLiveStt(deps: LiveSttDependencies) {
 
 export const liveStt = createLiveStt({
   getApiKey,
-  connect: async (apiKey, handle, callbacks) => {
+  connect: async (apiKey, model, handle, callbacks) => {
     const ai = new GoogleGenAI({ apiKey, httpOptions: { apiVersion: 'v1beta' } });
     return ai.live.connect({
-      model: MODEL,
+      model,
       config: buildLiveSttConfig(handle),
       callbacks,
     });

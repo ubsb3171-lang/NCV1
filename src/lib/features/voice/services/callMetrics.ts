@@ -4,6 +4,9 @@
  *
  * One "turn" = the user finished speaking → Nova's first sound is heard. Stages (ms):
  *   endpoint       quiet time Silero waited before deciding the user was done (silenceMs)
+ *   live_connect   Live WebSocket setup time (including a connection prepared at call start)
+ *   live_interim   audio sent → first interim transcript (when provided by the service)
+ *   live_final     audio sent → final transcript
  *   stt            utterance sent → transcript ready
  *   llm_ttft       transcript ready → first answer chunk from Gemini
  *   sentence_wait  first chunk → first sentence complete and handed to TTS
@@ -13,6 +16,7 @@
  *
  * Direct audio (one request: transcript + answer): the transcript only appears together with the first
  * answer text, so `stt` covers request → first token and `llm_ttft` is close to 0.
+ * Live timings overlap: setup is prepared at call start; interim/final are contained in `stt`.
  *
  * In the DevTools console:  __novaMetrics.report()   |   copy(__novaMetrics.report())   |   __novaMetrics.reset()
  */
@@ -22,6 +26,9 @@ const counters = new Map<string, number>();
 
 export const STAGES = [
   'endpoint',
+  'live_connect',
+  'live_interim',
+  'live_final',
   'stt',
   'llm_ttft',
   'sentence_wait',
@@ -34,6 +41,7 @@ export type Stage = (typeof STAGES)[number];
 export interface TurnTiming {
   n: number;
   audioMs?: number;
+  model?: string;
   stages: Partial<Record<Stage, number>>;
 }
 
@@ -47,7 +55,13 @@ export interface StageSummary {
 
 const MAX_TURNS = 200;
 const turns: TurnTiming[] = [];
-let current: { endpointMs?: number; audioMs?: number; done: boolean } | null = null;
+let current: {
+  endpointMs?: number;
+  audioMs?: number;
+  model?: string;
+  stages: Partial<Record<Stage, number>>;
+  done: boolean;
+} | null = null;
 let turnNumber = 0;
 
 export function mark(name: string): void {
@@ -91,12 +105,43 @@ export function count(name: string): void {
   console.debug(`[call-metrics] ${name} = ${total}`);
 }
 
+function pacificDate(): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Los_Angeles',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date());
+}
+
+export function countDaily(name: string): void {
+  if (!enabled || typeof localStorage === 'undefined') return;
+  try {
+    const key = `nova-daily:${pacificDate()}`;
+    const data = JSON.parse(localStorage.getItem(key) ?? '{}') as Record<string, number>;
+    data[name] = (data[name] ?? 0) + 1;
+    localStorage.setItem(key, JSON.stringify(data));
+  } catch {
+    // Metrics must never affect the call.
+  }
+}
+
 /** A new utterance starts being processed: forget the previous turn's marks. */
 export function beginTurn(info: { endpointMs?: number } = {}): void {
   if (!enabled) return;
   marks.clear();
-  current = { endpointMs: info.endpointMs, done: false };
+  current = { endpointMs: info.endpointMs, stages: {}, done: false };
   mark('utterance_end');
+}
+
+export function setStageTiming(stage: Stage, durationMs: number | undefined): void {
+  if (!enabled || !current || durationMs === undefined || !Number.isFinite(durationMs)) return;
+  current.stages[stage] = Math.max(0, Math.round(durationMs));
+}
+
+export function setLiveModel(model: string): void {
+  if (!enabled || !current) return;
+  current.model = model;
 }
 
 /** Length of the audio sent to speech-to-text (after merging and trimming). */
@@ -151,6 +196,7 @@ export function formatReport(
         : `${stage} | 0 | n/a`,
     );
   }
+  lines.push('Live connect/interim/final timings overlap with the turn and are not additive.');
   const audio = list.map((t) => t.audioMs).filter((v): v is number => v !== undefined);
   if (audio.length) {
     lines.push(
@@ -160,13 +206,23 @@ export function formatReport(
   if (counts.size) {
     lines.push('counters: ' + [...counts.entries()].map(([k, v]) => `${k}=${v}`).join(' | '));
   }
+  try {
+    const key = `nova-daily:${pacificDate()}`;
+    const daily = JSON.parse(localStorage.getItem(key) ?? '{}') as Record<string, number>;
+    const entries = Object.entries(daily);
+    if (entries.length) {
+      lines.push('Pacific-day counters: ' + entries.map(([k, v]) => `${k}=${v}`).join(' | '));
+    }
+  } catch {
+    // Metrics must never affect the call.
+  }
   lines.push(
-    'per turn: # | audio | endpoint | stt | llm_ttft | sentence_wait | tts_synth | play_start | total',
+    'per turn: # | model | audio | endpoint | live_connect | live_interim | live_final | stt | llm_ttft | sentence_wait | tts_synth | play_start | total',
   );
   for (const t of list) {
     const s = t.stages;
     lines.push(
-      `${t.n} | ${ms(t.audioMs)} | ${ms(s.endpoint)} | ${ms(s.stt)} | ${ms(s.llm_ttft)} | ${ms(s.sentence_wait)} | ${ms(s.tts_synth)} | ${ms(s.play_start)} | ${ms(s.total)}`,
+      `${t.n} | ${t.model ?? 'n/a'} | ${ms(t.audioMs)} | ${ms(s.endpoint)} | ${ms(s.live_connect)} | ${ms(s.live_interim)} | ${ms(s.live_final)} | ${ms(s.stt)} | ${ms(s.llm_ttft)} | ${ms(s.sentence_wait)} | ${ms(s.tts_synth)} | ${ms(s.play_start)} | ${ms(s.total)}`,
     );
   }
   return lines.join('\n');
@@ -186,6 +242,7 @@ export function completeTurn(): void {
   const endpoint =
     current.endpointMs && current.endpointMs > 0 ? Math.round(current.endpointMs) : undefined;
   const stages: Partial<Record<Stage, number>> = {
+    ...current.stages,
     endpoint,
     stt: gap('utterance_end', 'stt_done'),
     llm_ttft: gap('stt_done', 'first_chunk'),
@@ -199,6 +256,7 @@ export function completeTurn(): void {
     if (stages[key] === undefined) delete stages[key];
   }
   const timing: TurnTiming = { n: ++turnNumber, audioMs: current.audioMs, stages };
+  if (current.model) timing.model = current.model;
   turns.push(timing);
   if (turns.length > MAX_TURNS) turns.shift();
   console.debug(

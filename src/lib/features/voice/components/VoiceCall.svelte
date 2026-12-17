@@ -12,8 +12,11 @@
     beginTurn,
     completeTurn,
     count,
+    countDaily,
     mark,
     markOnce,
+    setStageTiming,
+    setLiveModel,
     setTurnAudio,
     since,
   } from '../services/callMetrics';
@@ -204,6 +207,13 @@
       }
       silentGain.connect(context.destination);
       phase = 'listening';
+      if (voiceSettings.sttMode === 'live') {
+        void liveStt.warmup().catch((error: unknown) => {
+          if (isCurrentCall(generation)) {
+            errorMessage = `Live STT ကြိုတင်ချိတ်ဆက်မရပါ: ${errorText(error)}`;
+          }
+        });
+      }
     } catch (error) {
       if (!isCurrentCall(generation)) return;
       phase = 'error';
@@ -392,7 +402,12 @@
       let liveTranscript = '';
       if (voiceSettings.sttMode === 'live') {
         try {
-          liveTranscript = (await liveStt.transcribe(pcm, sampleRate, turn.signal)).text;
+          const liveResult = await liveStt.transcribe(pcm, sampleRate, turn.signal);
+          liveTranscript = liveResult.text;
+          setStageTiming('live_connect', liveResult.connectMs);
+          setStageTiming('live_interim', liveResult.firstInterimMs);
+          setStageTiming('live_final', liveResult.finalMs);
+          setLiveModel(liveResult.model);
         } catch (error) {
           if (!isLive()) return;
           liveFallbackNote =
@@ -410,6 +425,7 @@
               history,
               { systemPrompt: PHONE_SYSTEM_PROMPT, signal: turn.signal },
             );
+            countDaily('chat_request');
             return { transcript, answer, note: liveFallbackNote };
           })()
         : await directAudio.answer(pcm, sampleRate, {
@@ -558,8 +574,11 @@
   });
 
   onDestroy(() => {
+    window.removeEventListener('beforeunload', resetLiveStt);
     stopCall();
   });
+
+  window.addEventListener('beforeunload', resetLiveStt);
 </script>
 
 <ChatWindow title="PHONE" isVisible={uiState.isVoiceCallOpen} onClose={closeCall}>
