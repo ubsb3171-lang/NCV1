@@ -3,7 +3,7 @@
   import type { ConversationTurn } from '$lib/features/chat/services/geminiService';
   import { resetCloudStt } from '../services/speechToText';
   import { directAudio, resetDirectAudio } from '../services/directAudio';
-  import { liveStt, resetLiveStt } from '../services/liveStt';
+  import { liveStt, resetLiveStt, warmupLiveStt } from '../services/liveStt';
   import { chatService } from '$lib/features/chat/services/chatService';
   import { tts } from '../services/ttsService';
   import { VoiceActivityDetector } from '../services/voiceActivity';
@@ -12,11 +12,9 @@
     beginTurn,
     completeTurn,
     count,
-    countDaily,
     mark,
     markOnce,
-    setStageTiming,
-    setLiveModel,
+    recordLiveTurn,
     setTurnAudio,
     since,
   } from '../services/callMetrics';
@@ -172,6 +170,8 @@
         return;
       }
       microphone = stream;
+      // Open the Live STT socket while the audio graph starts, so the first utterance does not pay for it.
+      if (voiceSettings.sttMode === 'live') void warmupLiveStt();
 
       await context.resume();
       if (!isCurrentCall(generation)) return;
@@ -216,13 +216,6 @@
       }
       silentGain.connect(context.destination);
       phase = 'listening';
-      if (voiceSettings.sttMode === 'live') {
-        void liveStt.warmup().catch((error: unknown) => {
-          if (isCurrentCall(generation)) {
-            errorMessage = `Live STT ကြိုတင်ချိတ်ဆက်မရပါ: ${errorText(error)}`;
-          }
-        });
-      }
     } catch (error) {
       if (!isCurrentCall(generation)) return;
       phase = 'error';
@@ -421,17 +414,18 @@
       let liveFailed = false;
       if (voiceSettings.sttMode === 'live') {
         try {
-          const liveResult = await liveStt.transcribe(pcm, sampleRate, turn.signal);
-          liveTranscript = liveResult.text;
-          setStageTiming('live_connect', liveResult.connectMs);
-          setStageTiming('live_interim', liveResult.firstInterimMs);
-          setStageTiming('live_final', liveResult.finalMs);
-          setLiveModel(liveResult.model);
+          const live = await liveStt.transcribe(pcm, sampleRate, turn.signal);
+          liveTranscript = live.text;
+          recordLiveTurn({
+            model: live.model,
+            connectMs: live.connectMs,
+            firstInterimMs: live.firstInterimMs,
+            finalMs: live.finalMs,
+          });
         } catch (error) {
           if (!isLive()) return;
           liveFailed = true;
-          liveFallbackNote =
-            `Live STT မအောင်မြင်လို့ Cloud STT သို့ ပြောင်းသုံးထားသည်: ${errorText(error)}`;
+          liveFallbackNote = `Live STT မအောင်မြင်လို့ Cloud STT သို့ ပြောင်းသုံးထားသည်: ${errorText(error)}`;
         }
       }
 
@@ -452,13 +446,11 @@
             const transformed = callbacks.onTranscript(liveTranscript);
             if (!transformed) return { transcript: '', answer: '', note: liveFallbackNote };
             if (!isLive()) return { transcript: '', answer: '', note: liveFallbackNote };
-            await chatService.sendMessageStream(
-              transcript,
-              callbacks.onAnswer,
-              history,
-              { systemPrompt: PHONE_SYSTEM_PROMPT, signal: turn.signal },
-            );
-            countDaily('chat_request');
+            count('chat_request');
+            await chatService.sendMessageStream(transcript, callbacks.onAnswer, history, {
+              systemPrompt: PHONE_SYSTEM_PROMPT,
+              signal: turn.signal,
+            });
             return { transcript, answer, note: liveFallbackNote };
           })()
         : await directAudio.answer(pcm, sampleRate, {
@@ -608,11 +600,8 @@
   });
 
   onDestroy(() => {
-    window.removeEventListener('beforeunload', resetLiveStt);
     stopCall();
   });
-
-  window.addEventListener('beforeunload', resetLiveStt);
 </script>
 
 <ChatWindow title="PHONE" isVisible={uiState.isVoiceCallOpen} onClose={closeCall}>

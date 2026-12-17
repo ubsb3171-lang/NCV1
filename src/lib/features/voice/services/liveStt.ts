@@ -2,12 +2,17 @@ import { GoogleGenAI, Modality } from '@google/genai';
 import type { LiveCallbacks, LiveConnectConfig, LiveServerMessage, Session } from '@google/genai';
 import { getApiKey } from '$lib/features/chat/services/geminiService';
 import { count } from './callMetrics';
+import { classifyGeminiError } from './geminiError';
 
-export const LIVE_MODELS = [
+/**
+ * Live transcription models in the order they are tried. The first one that is not cooling down
+ * is used; a model Google rejects (quota, not found, policy) is parked and the next one takes over.
+ * To change the primary model, only this list needs to change.
+ */
+export const LIVE_MODELS: readonly string[] = [
   'gemini-3.5-transcribe-live',
   'gemini-transcribe-live-1',
-] as const;
-export type LiveModel = (typeof LIVE_MODELS)[number];
+];
 const SAMPLE_RATE = 16_000;
 const CHUNK_SAMPLES = 1_600;
 const CONNECT_TIMEOUT_MS = 12_000;
@@ -15,65 +20,33 @@ const CONNECT_RETRIES = 1;
 const RETRY_DELAY_MS = 500;
 const BREAKER_FAILURES = 2;
 const BREAKER_MS = 60_000;
-const OVERALL_DEADLINE_MS = 15_000;
-const MODEL_COOLDOWN_MS = {
+/** One transcribe() call gives up after this + 0.5 s per second of audio (capped), whatever the retries. */
+const TOTAL_BASE_MS = 15_000;
+const TOTAL_MAX_MS = 45_000;
+/** Per-attempt wait for the final transcript: max(8 s, 5 s + 0.5 s per second of audio). */
+const WAIT_MIN_MS = 8_000;
+const WAIT_BASE_MS = 5_000;
+/** A retry needs at least this much of the deadline left, otherwise fail now and let the fallback run. */
+const MIN_RETRY_MS = 2_500;
+/** A new socket is not opened sooner than this after the previous one was closed (avoids 409 / slot races). */
+const REOPEN_GAP_MS = 250;
+const COOLDOWN_MS = {
   quota: 60_000,
-  missing: 600_000,
+  rejected: 60_000,
   server: 30_000,
+  model_missing: 600_000,
 } as const;
+/** Two transcription failures in a row on one model park it like a server error. */
+const MODEL_STRIKES = 2;
+/** Idle reconnect: at most this many background attempts until the next real turn succeeds. */
+const BACKGROUND_DELAYS_MS = [250, 2_000, 8_000] as const;
 
 export interface LiveSttResult {
   text: string;
+  model: string;
   connectMs: number;
   firstInterimMs?: number;
   finalMs: number;
-  model: LiveModel;
-}
-
-function modelErrorKind(error: unknown): keyof typeof MODEL_COOLDOWN_MS | null {
-  const value = error && typeof error === 'object' ? error : undefined;
-  const status =
-    value && 'status' in value && typeof value.status === 'number' ? value.status : undefined;
-  const message =
-    error instanceof Error ? error.message.toLowerCase() : typeof error === 'string' ? error.toLowerCase() : '';
-  if (
-    status === 429 ||
-    message.includes('429') ||
-    message.includes('quota') ||
-    message.includes('resource exhausted')
-  ) {
-    return 'quota';
-  }
-  if (
-    status === 404 ||
-    message.includes('404') ||
-    message.includes('model not found') ||
-    message.includes('not allowed') ||
-    message.includes('not available')
-  ) {
-    return 'missing';
-  }
-  if (status === undefined || status >= 500 || message.includes('server')) return 'server';
-  return null;
-}
-
-function withDeadline<T>(promise: Promise<T>, ms: number): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(
-      () => reject(new LiveSttError('Live STT overall deadline exceeded.', true)),
-      ms,
-    );
-    promise.then(
-      (value) => {
-        clearTimeout(timer);
-        resolve(value);
-      },
-      (error) => {
-        clearTimeout(timer);
-        reject(error);
-      },
-    );
-  });
 }
 
 export function buildLiveSttConfig(handle?: string): LiveConnectConfig {
@@ -86,6 +59,7 @@ export function buildLiveSttConfig(handle?: string): LiveConnectConfig {
 
 interface LiveSttConnection {
   session: Session;
+  model: string;
 }
 
 interface PendingTranscription {
@@ -101,18 +75,35 @@ interface LiveSttDependencies {
   getApiKey: () => Promise<string>;
   connect: (
     apiKey: string,
-    model: LiveModel,
     handle: string | undefined,
     callbacks: LiveCallbacks,
+    model: string,
   ) => Promise<Session>;
+  /** Overrides both the connect timeout and the transcription wait (tests). */
   timeoutMs?: number;
+  /** Overrides the total time budget of one transcribe() call (tests). */
   deadlineMs?: number;
+  /** Models in priority order (tests). */
+  models?: readonly string[];
+}
+
+/**
+ * quota / model_missing / rejected / server: the model itself was refused, so the next model is tried at once.
+ * network: transport trouble (VPN, timeout, dropped socket). auth: key or region problem, nothing to rotate.
+ */
+type LiveFailureKind = 'quota' | 'model_missing' | 'rejected' | 'server' | 'network' | 'auth';
+type SwitchableKind = keyof typeof COOLDOWN_MS;
+
+function isSwitchable(kind: LiveFailureKind): kind is SwitchableKind {
+  return kind in COOLDOWN_MS;
 }
 
 class LiveSttError extends Error {
+  model?: string;
   constructor(
     message: string,
     readonly retryable: boolean,
+    readonly kind: LiveFailureKind = 'network',
   ) {
     super(message);
     this.name = 'LiveSttError';
@@ -134,14 +125,50 @@ function normalizeConnectError(error: unknown): LiveSttError {
   const message = sanitizeErrorMessage(
     error instanceof Error ? error.message : typeof error === 'string' ? error : '',
   );
-  const retryable =
-    status === undefined
-      ? true
-      : status === 408 || status === 429 || status >= 500;
+  const classified = classifyGeminiError(error).kind;
+  const kind: LiveFailureKind =
+    classified === 'quota'
+      ? 'quota'
+      : classified === 'model_missing'
+        ? 'model_missing'
+        : classified === 'server'
+          ? 'server'
+          : classified === 'bad_request'
+            ? 'rejected'
+            : classified === 'auth' || classified === 'unsupported_location'
+              ? 'auth'
+              : 'network';
   return new LiveSttError(
-    message || (status ? `Live STT connection rejected (HTTP ${status}).` : 'Live STT connection failed.'),
-    retryable,
+    message ||
+      (status ? `Live STT connection rejected (HTTP ${status}).` : 'Live STT connection failed.'),
+    kind === 'network',
+    kind,
   );
+}
+
+/** Why the socket closed. Before setup completed a close usually means the model was refused. */
+function classifyClose(code: number, reason: string, beforeSetup: boolean): LiveFailureKind {
+  if (!beforeSetup) return 'network';
+  if (
+    /quota|resource.?exhausted|rate.?limit|exceeded|too many requests|\b429\b|billing/i.test(reason)
+  ) {
+    return 'quota';
+  }
+  if (
+    /not found|does not exist|unknown model|invalid model|not supported for|permission|not allowed|not enabled|requires billing|\b40[34]\b/i.test(
+      reason,
+    )
+  ) {
+    return 'model_missing';
+  }
+  if (code === 1006) return 'network';
+  if (code >= 1011) return 'server';
+  if (code === 1002 || code === 1003 || code === 1007 || code === 1008) return 'rejected';
+  return 'network';
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function retryDelay(signal?: AbortSignal): Promise<void> {
@@ -166,7 +193,12 @@ export function resamplePcm(
   inputRate: number,
   outputRate = SAMPLE_RATE,
 ): Float32Array {
-  if (!Number.isFinite(inputRate) || inputRate <= 0 || !Number.isFinite(outputRate) || outputRate <= 0) {
+  if (
+    !Number.isFinite(inputRate) ||
+    inputRate <= 0 ||
+    !Number.isFinite(outputRate) ||
+    outputRate <= 0
+  ) {
     throw new Error('Audio sample rate must be a positive number.');
   }
   if (inputRate === outputRate) return samples;
@@ -217,21 +249,25 @@ function abortError(): Error {
 }
 
 export function createLiveStt(deps: LiveSttDependencies) {
+  const models = deps.models ?? LIVE_MODELS;
   let connection: LiveSttConnection | null = null;
   let sessionHandle: string | undefined;
+  /** The model that issued `sessionHandle`; a handle is only valid for the same model. */
+  let handleModel: string | undefined;
   let reconnect = false;
   let connectionVersion = 0;
-  let resetVersion = 0;
   let pending: PendingTranscription | null = null;
-  let connecting: Promise<number> | null = null;
-  let cancelConnecting: (() => void) | null = null;
-  let warmedConnectMs: number | undefined;
-  const modelCooldown = new Map<LiveModel, number>();
-  let activeCall = false;
-  let backgroundAttempts = 0;
-  let backgroundTimer: ReturnType<typeof setTimeout> | null = null;
   let consecutiveFailures = 0;
   let blockedUntil = 0;
+  let inflight: Promise<number> | null = null;
+  let lastDisconnectAt = 0;
+  let callActive = false;
+  let backgroundAttempts = 0;
+  /** Bumped by reset() so a connect that was still starting when the call ended never opens a socket. */
+  let epoch = 0;
+  let backgroundTimer: ReturnType<typeof setTimeout> | null = null;
+  const modelBlockedUntil = new Map<string, number>();
+  const modelStrikes = new Map<string, number>();
 
   function clearPending(request: PendingTranscription) {
     clearTimeout(request.timer);
@@ -250,6 +286,7 @@ export function createLiveStt(deps: LiveSttDependencies) {
     const active = connection;
     connection = null;
     if (!active) return;
+    lastDisconnectAt = performance.now();
     try {
       active.session.close();
     } catch {
@@ -257,200 +294,311 @@ export function createLiveStt(deps: LiveSttDependencies) {
     }
   }
 
+  function blockModel(model: string, kind: SwitchableKind) {
+    modelBlockedUntil.set(model, Date.now() + COOLDOWN_MS[kind]);
+  }
+
+  /** Available models in priority order. `exclude` is a preference for this call, not a block. */
+  function candidateModels(exclude: ReadonlySet<string>): string[] {
+    const now = Date.now();
+    const available = models.filter((model) => (modelBlockedUntil.get(model) ?? 0) <= now);
+    const preferred = available.filter((model) => !exclude.has(model));
+    return preferred.length ? preferred : available;
+  }
+
+  function handleFor(model: string): string | undefined {
+    return handleModel === model ? sessionHandle : undefined;
+  }
+
   function scheduleBackgroundReconnect() {
-    if (!activeCall || pending || backgroundAttempts >= 3 || backgroundTimer) return;
-    const delay = 250 * 2 ** backgroundAttempts;
-    backgroundTimer = setTimeout(async () => {
+    if (!callActive || pending || inflight || backgroundTimer) return;
+    if (backgroundAttempts >= BACKGROUND_DELAYS_MS.length) return;
+    const delay = BACKGROUND_DELAYS_MS[backgroundAttempts++];
+    backgroundTimer = setTimeout(() => {
       backgroundTimer = null;
-      if (!activeCall || pending) return;
-      backgroundAttempts++;
+      if (!callActive || pending || inflight || (connection && !reconnect)) return;
       count('live_reconnect_bg');
-      try {
-        await connectSession(LIVE_MODELS[0]);
-        backgroundAttempts = 0;
-      } catch {
-        scheduleBackgroundReconnect();
-      }
+      connectSession(new Set(), CONNECT_TIMEOUT_MS).catch(() => scheduleBackgroundReconnect());
     }, delay);
   }
 
-  async function connectSessionOnce(model: LiveModel): Promise<number> {
-    const startedAt = performance.now();
-    const activeResetVersion = resetVersion;
-    const apiKey = (await deps.getApiKey()).trim();
-    if (activeResetVersion !== resetVersion) throw abortError();
-    if (!apiKey) throw new LiveSttError('Gemini API key is missing.', false);
-
-    const open = async (handle?: string): Promise<LiveSttConnection> => {
-      const version = ++connectionVersion;
-      let setupResolve!: () => void;
-      let setupReject!: (error: Error) => void;
-      let wasClosed = false;
-      const setup = new Promise<void>((resolve, reject) => {
-        setupResolve = resolve;
-        setupReject = reject;
-      });
-      void setup.catch(() => undefined);
-      let rejectTransport!: (error: LiveSttError) => void;
-      const transportFailure = new Promise<never>((_, reject) => {
-        rejectTransport = reject;
-      });
-      void transportFailure.catch(() => undefined);
-      let candidate: Session | undefined;
-      let timedOut = false;
-      let cancelled = false;
-      let rejectCancelled!: (error: Error) => void;
-      const cancelledPromise = new Promise<never>((_, reject) => {
-        rejectCancelled = reject;
-      });
-      void cancelledPromise.catch(() => undefined);
-      const cancel = () => {
-        if (cancelled) return;
-        cancelled = true;
-        rejectCancelled(abortError());
+  async function open(
+    model: string,
+    key: string,
+    handle: string | undefined,
+    timeoutMs: number,
+  ): Promise<LiveSttConnection> {
+    const version = ++connectionVersion;
+    let setupResolve!: () => void;
+    let setupReject!: (error: Error) => void;
+    let wasClosed = false;
+    let setupDone = false;
+    const setup = new Promise<void>((resolve, reject) => {
+      setupResolve = () => {
+        setupDone = true;
+        resolve();
       };
-      cancelConnecting = cancel;
-      let timeoutId: ReturnType<typeof setTimeout> | null = null;
-      const timedOutPromise = new Promise<never>((_, reject) => {
-        timeoutId = setTimeout(() => {
-          timedOut = true;
-          const error = new LiveSttError('Live STT connection timed out. Check the VPN/network.', true);
-          setupReject(error);
-          reject(error);
-        }, deps.timeoutMs ?? CONNECT_TIMEOUT_MS);
-      });
-
-      const callbacks: LiveCallbacks = {
-        onmessage: (message: LiveServerMessage) => {
-          if (version !== connectionVersion) return;
-          if (message.setupComplete) setupResolve();
-          const update = message.sessionResumptionUpdate;
-          if (update?.resumable && update.newHandle) sessionHandle = update.newHandle;
-          if (message.goAway) {
-            reconnect = true;
-            count('live_goaway');
-            scheduleBackgroundReconnect();
-          }
-
-          const content = message.serverContent;
-          if (!content) return;
-          if (content.inputTranscription) {
-            count('live_input_message');
-            if (!pending) {
-              count('live_late_message');
-              return;
-            }
-          }
-          if (!pending) return;
-          if (content.interimInputTranscription?.text && pending.firstInterimMs === undefined) {
-            pending.firstInterimMs = performance.now() - pending.sentAt;
-          }
-          if (content.inputTranscription) {
-            pending.transcript = content.inputTranscription.text ?? '';
-            const request = pending;
-            clearPending(request);
-            request.resolve(request.transcript.trim());
-          }
-        },
-        onerror: () => {
-          if (version !== connectionVersion) return;
-          reconnect = true;
-          const error = new LiveSttError(
-            'Live WebSocket transport error. Check that the VPN is connected and allows WebSocket traffic.',
-            true,
-          );
-          setupReject(error);
-          rejectTransport(error);
-          failPending(error.message);
-        },
-        onclose: (event) => {
-          if (version !== connectionVersion) return;
-          wasClosed = true;
-          const reason = sanitizeErrorMessage(event.reason.trim());
-          const detail = reason ? `: ${reason}` : '';
-          const error = new LiveSttError(
-            `Live WebSocket closed (code ${event.code}${detail}). Check the VPN/network and Gemini API access.`,
-            event.code === 1006 || event.code >= 1011,
-          );
-          setupReject(error);
-          rejectTransport(error);
-          warmedConnectMs = undefined;
-          if (candidate && connection?.session === candidate) connection = null;
-          failPending(error.message);
-          if (!pending) scheduleBackgroundReconnect();
-        },
-      };
-
-      try {
-        const connectPromise = deps.connect(apiKey, model, handle, callbacks).then((session) => {
-          if (timedOut || cancelled) session.close();
-          return session;
-        });
-        candidate = await Promise.race([
-          connectPromise,
-          timedOutPromise,
-          transportFailure,
-          cancelledPromise,
-        ]);
-        if (candidate.setupComplete) setupResolve();
-        await Promise.race([setup, timedOutPromise, transportFailure, cancelledPromise]);
-        if (wasClosed) throw new LiveSttError('Live STT connection closed before setup completed.', true);
-        if (version !== connectionVersion) throw new Error('Live STT connection was replaced.');
-        return { session: candidate };
-      } catch (error) {
-        if (error instanceof Error && error.name === 'AbortError') throw error;
+      setupReject = reject;
+    });
+    void setup.catch(() => undefined);
+    let rejectTransport!: (error: LiveSttError) => void;
+    const transportFailure = new Promise<never>((_, reject) => {
+      rejectTransport = reject;
+    });
+    void transportFailure.catch(() => undefined);
+    let candidate: Session | undefined;
+    let timedOut = false;
+    let timeoutId: ReturnType<typeof setTimeout> | null = null;
+    const timedOutPromise = new Promise<never>((_, reject) => {
+      timeoutId = setTimeout(() => {
         timedOut = true;
-        connectionVersion++;
-        try {
-          candidate?.close();
-        } catch {
-          // The socket may already have closed.
+        const error = new LiveSttError(
+          'Live STT connection timed out. Check the VPN/network.',
+          true,
+        );
+        setupReject(error);
+        reject(error);
+      }, timeoutMs);
+    });
+
+    const callbacks: LiveCallbacks = {
+      onmessage: (message: LiveServerMessage) => {
+        if (version !== connectionVersion) return;
+        if (message.setupComplete) setupResolve();
+        const update = message.sessionResumptionUpdate;
+        if (update?.resumable && update.newHandle) {
+          sessionHandle = update.newHandle;
+          handleModel = model;
         }
-        throw normalizeConnectError(error);
-      } finally {
-        if (timeoutId) clearTimeout(timeoutId);
-        if (cancelConnecting === cancel) cancelConnecting = null;
-      }
+        if (message.goAway) {
+          reconnect = true;
+          count('live_goaway');
+          scheduleBackgroundReconnect();
+        }
+
+        const content = message.serverContent;
+        if (!content) return;
+        if (!pending) {
+          // A transcript with nobody waiting: either a late part of a split final or a stale one.
+          if (content.inputTranscription) count('live_late_message');
+          return;
+        }
+        if (content.interimInputTranscription?.text && pending.firstInterimMs === undefined) {
+          pending.firstInterimMs = performance.now() - pending.sentAt;
+        }
+        if (content.inputTranscription) {
+          pending.transcript = content.inputTranscription.text ?? '';
+          const request = pending;
+          clearPending(request);
+          request.resolve(request.transcript.trim());
+        }
+      },
+      onerror: () => {
+        if (version !== connectionVersion) return;
+        reconnect = true;
+        const error = new LiveSttError(
+          'Live WebSocket transport error. Check that the VPN is connected and allows WebSocket traffic.',
+          true,
+        );
+        setupReject(error);
+        rejectTransport(error);
+        const idle = !pending;
+        failPending(error.message);
+        if (idle) scheduleBackgroundReconnect();
+      },
+      onclose: (event) => {
+        if (version !== connectionVersion) return;
+        wasClosed = true;
+        const reason = sanitizeErrorMessage(event.reason.trim());
+        const detail = reason ? `: ${reason}` : '';
+        const kind = classifyClose(event.code, reason, !setupDone);
+        const error = new LiveSttError(
+          `Live WebSocket closed (code ${event.code}${detail}). Check the VPN/network and Gemini API access.`,
+          kind === 'network' && (event.code === 1006 || event.code >= 1011),
+          kind,
+        );
+        setupReject(error);
+        rejectTransport(error);
+        if (candidate && connection?.session === candidate) connection = null;
+        const idle = !pending;
+        failPending(error.message);
+        if (idle) scheduleBackgroundReconnect();
+      },
     };
 
+    try {
+      const connectPromise = deps.connect(key, handle, callbacks, model).then((session) => {
+        if (timedOut) session.close();
+        return session;
+      });
+      candidate = await Promise.race([connectPromise, timedOutPromise, transportFailure]);
+      if (candidate.setupComplete) setupResolve();
+      await Promise.race([setup, timedOutPromise, transportFailure]);
+      if (wasClosed)
+        throw new LiveSttError('Live STT connection closed before setup completed.', true);
+      if (version !== connectionVersion) throw new Error('Live STT connection was replaced.');
+      return { session: candidate, model };
+    } catch (error) {
+      timedOut = true;
+      connectionVersion++;
+      try {
+        candidate?.close();
+      } catch {
+        // The socket may already have closed.
+      }
+      throw normalizeConnectError(error);
+    } finally {
+      if (timeoutId) clearTimeout(timeoutId);
+    }
+  }
+
+  async function connectModel(
+    model: string,
+    key: string,
+    timeoutMs: number,
+  ): Promise<LiveSttConnection> {
+    const handle = handleFor(model);
+    try {
+      return await open(model, key, handle, timeoutMs);
+    } catch (error) {
+      // A network problem is retried by the caller. Anything else with a stored handle may mean the
+      // handle is stale, so try once without it before judging the model.
+      if (!handle || (error instanceof LiveSttError && error.kind === 'network')) throw error;
+      sessionHandle = undefined;
+      handleModel = undefined;
+      return await open(model, key, undefined, timeoutMs);
+    }
+  }
+
+  async function doConnect(exclude: ReadonlySet<string>, timeoutMs: number): Promise<number> {
+    const startedAt = performance.now();
+    const startedEpoch = epoch;
+    const key = (await deps.getApiKey()).trim();
+    if (!key) throw new LiveSttError('Gemini API key is missing.', false, 'auth');
+
+    const wait = REOPEN_GAP_MS - (performance.now() - lastDisconnectAt);
+    if (wait > 0 && lastDisconnectAt > 0) await sleep(wait);
+    if (startedEpoch !== epoch) throw new LiveSttError('Live STT was reset.', false);
     disconnect();
     reconnect = false;
+
+    const candidates = candidateModels(exclude);
+    if (!candidates.length) {
+      throw new LiveSttError(
+        'Every Live STT model is cooling down after an error.',
+        false,
+        'rejected',
+      );
+    }
+    let lastError: LiveSttError | undefined;
+    for (const model of candidates) {
+      try {
+        connection = await connectModel(model, key, timeoutMs);
+        return Math.round(performance.now() - startedAt);
+      } catch (error) {
+        const failure = normalizeConnectError(error);
+        failure.model = model;
+        lastError = failure;
+        if (!isSwitchable(failure.kind)) throw failure;
+        blockModel(model, failure.kind);
+        count('live_model_switch');
+      }
+    }
+    throw lastError ?? new LiveSttError('No Live STT model is available.', false, 'rejected');
+  }
+
+  /** Opens (or reuses) the socket. Concurrent callers share one attempt so a warm-up is never torn down. */
+  function connectSession(exclude: ReadonlySet<string>, timeoutMs: number): Promise<number> {
+    if (inflight) {
+      const joinedAt = performance.now();
+      return inflight.then(() => Math.round(performance.now() - joinedAt));
+    }
+    if (connection && !reconnect) return Promise.resolve(0);
+    const run: Promise<number> = doConnect(exclude, timeoutMs).finally(() => {
+      if (inflight === run) inflight = null;
+    });
+    inflight = run;
+    return run;
+  }
+
+  async function sendAndWait(
+    audio: Float32Array,
+    signal: AbortSignal | undefined,
+    waitMs: number,
+  ): Promise<{ text: string; model: string; firstInterimMs?: number; finalMs: number }> {
+    if (signal?.aborted) throw abortError();
+    const active = connection;
+    if (!active) throw new LiveSttError('Live STT connection is not open.', true);
+    const sentAt = performance.now();
+    let request!: PendingTranscription;
+    const result = new Promise<string>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        clearPending(request);
+        sessionHandle = undefined;
+        reconnect = true;
+        disconnect();
+        reject(new LiveSttError('Live STT transcription timed out.', true));
+      }, waitMs);
+      request = { resolve, reject, transcript: '', timer, sentAt };
+      pending = request;
+    });
+    const onAbort = () => {
+      if (pending !== request) return;
+      clearPending(request);
+      sessionHandle = undefined;
+      reconnect = true;
+      count('live_abort_reconnect');
+      disconnect();
+      request.reject(abortError());
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+
     try {
-      connection = await open(sessionHandle);
+      count('live_turn');
+      for (let offset = 0; offset < audio.length; offset += CHUNK_SAMPLES) {
+        if (signal?.aborted) throw abortError();
+        const chunk = audio.subarray(offset, Math.min(offset + CHUNK_SAMPLES, audio.length));
+        active.session.sendRealtimeInput({
+          audio: { data: toBase64Pcm(chunk), mimeType: 'audio/pcm;rate=16000' },
+        });
+      }
+      active.session.sendRealtimeInput({ audioStreamEnd: true });
+      const text = await result;
+      return {
+        text,
+        model: active.model,
+        firstInterimMs: request.firstInterimMs,
+        finalMs: Math.round(performance.now() - sentAt),
+      };
     } catch (error) {
       if (error instanceof Error && error.name === 'AbortError') throw error;
-      if (!sessionHandle || (error instanceof LiveSttError && error.retryable)) throw error;
+      const failure = normalizeConnectError(error);
+      failure.model = active.model;
       sessionHandle = undefined;
-      connection = await open();
+      reconnect = true;
+      disconnect();
+      throw failure;
+    } finally {
+      signal?.removeEventListener('abort', onAbort);
+      if (pending === request) clearPending(request);
     }
-    return Math.round(performance.now() - startedAt);
   }
 
-  function connectSession(model: LiveModel): Promise<number> {
-    if (connection && !reconnect) return Promise.resolve(0);
-    if (connecting) return connecting;
-    let active: Promise<number>;
-    active = connectSessionOnce(model).finally(() => {
-      if (connecting === active) connecting = null;
-    });
-    connecting = active;
-    return active;
+  function recordTranscriptionFailure(model: string | undefined) {
+    if (!model) return;
+    const strikes = (modelStrikes.get(model) ?? 0) + 1;
+    if (strikes >= MODEL_STRIKES) {
+      modelStrikes.delete(model);
+      blockModel(model, 'server');
+      count('live_model_switch');
+    } else {
+      modelStrikes.set(model, strikes);
+    }
   }
 
-  async function prepare(): Promise<number> {
-    activeCall = true;
-    count('live_preconnect');
-    const activeResetVersion = resetVersion;
-    const elapsed = await connectSession(LIVE_MODELS[0]);
-    if (activeResetVersion !== resetVersion) throw abortError();
-    if (elapsed > 0) warmedConnectMs = elapsed;
-    return elapsed;
-  }
-
-  async function transcribeOnce(
+  async function transcribe(
     pcm: Float32Array,
     sampleRate: number,
-    model: LiveModel,
     signal?: AbortSignal,
   ): Promise<LiveSttResult> {
     if (signal?.aborted) throw abortError();
@@ -462,174 +610,103 @@ export function createLiveStt(deps: LiveSttDependencies) {
       throw new Error('No speech audio was captured.');
     }
 
-    let connectMs: number | undefined;
-    let lastConnectError: unknown;
-    for (let attempt = 0; attempt <= CONNECT_RETRIES; attempt++) {
+    callActive = true;
+    const audioSeconds = audio.length / SAMPLE_RATE;
+    const deadline =
+      performance.now() +
+      (deps.deadlineMs ?? Math.min(TOTAL_BASE_MS + audioSeconds * 500, TOTAL_MAX_MS));
+    const remaining = () => deadline - performance.now();
+    const excluded = new Set<string>();
+    let connectMs = 0;
+
+    for (let attempt = 0; ; attempt++) {
+      if (signal?.aborted) throw abortError();
       try {
-        connectMs = await connectSession(model);
-        break;
-      } catch (error) {
-        lastConnectError = error;
+        if (remaining() <= 0) throw new LiveSttError('Live STT took too long.', false);
+        connectMs += await connectSession(
+          excluded,
+          deps.timeoutMs ?? Math.max(1_000, Math.min(CONNECT_TIMEOUT_MS, remaining())),
+        );
         if (signal?.aborted) throw abortError();
-        if (!(error instanceof LiveSttError) || !error.retryable || attempt === CONNECT_RETRIES) {
-          break;
+        const waitMs =
+          deps.timeoutMs ??
+          Math.max(
+            1_000,
+            Math.min(remaining(), Math.max(WAIT_MIN_MS, WAIT_BASE_MS + audioSeconds * 500)),
+          );
+        const result = await sendAndWait(audio, signal, waitMs);
+        consecutiveFailures = 0;
+        backgroundAttempts = 0;
+        modelStrikes.delete(result.model);
+        if (reconnect) scheduleBackgroundReconnect();
+        return { ...result, connectMs };
+      } catch (error) {
+        if (error instanceof Error && error.name === 'AbortError') throw error;
+        if (signal?.aborted) throw abortError();
+        const failure = normalizeConnectError(error);
+        if (failure.model && failure.kind === 'network') {
+          excluded.add(failure.model);
+          recordTranscriptionFailure(failure.model);
+        }
+        if (!failure.retryable || attempt >= CONNECT_RETRIES || remaining() < MIN_RETRY_MS) {
+          consecutiveFailures++;
+          count('live_fail');
+          if (consecutiveFailures >= BREAKER_FAILURES) {
+            blockedUntil = Date.now() + BREAKER_MS;
+            consecutiveFailures = 0;
+          }
+          throw failure;
         }
         await retryDelay(signal);
       }
     }
-    if (connectMs === undefined) {
-      consecutiveFailures++;
-      if (consecutiveFailures >= BREAKER_FAILURES) {
-        blockedUntil = Date.now() + BREAKER_MS;
-        consecutiveFailures = 0;
-      }
-      throw normalizeConnectError(lastConnectError);
-    }
-    if (connectMs === 0 && warmedConnectMs !== undefined) {
-      connectMs = warmedConnectMs;
-    }
-    warmedConnectMs = undefined;
-    if (signal?.aborted) throw abortError();
-    if (!connection) {
-      disconnect();
-      throw new Error('Live STT connection is not open.');
-    }
-
-    for (let attempt = 0; ; attempt++) {
-      if (signal?.aborted) throw abortError();
-      const activeSession = connection?.session;
-      if (!activeSession) throw new LiveSttError('Live STT connection is not open.', true);
-      const sentAt = performance.now();
-      let request!: PendingTranscription;
-      const result = new Promise<string>((resolve, reject) => {
-        const timer = setTimeout(() => {
-          clearPending(request);
-          sessionHandle = undefined;
-          reconnect = true;
-          disconnect();
-          reject(new LiveSttError('Live STT transcription timed out.', true));
-        }, deps.timeoutMs ?? Math.max(8_000, 6_000 + (audio.length / SAMPLE_RATE) * 1_000));
-        request = { resolve, reject, transcript: '', timer, sentAt };
-        pending = request;
-      });
-      const onAbort = () => {
-        if (pending !== request) return;
-        clearPending(request);
-        sessionHandle = undefined;
-        reconnect = true;
-        disconnect();
-        request.reject(abortError());
-      };
-      signal?.addEventListener('abort', onAbort, { once: true });
-
-      try {
-        for (let offset = 0; offset < audio.length; offset += CHUNK_SAMPLES) {
-          if (signal?.aborted) throw abortError();
-          const chunk = audio.subarray(offset, Math.min(offset + CHUNK_SAMPLES, audio.length));
-          activeSession.sendRealtimeInput({
-            audio: { data: toBase64Pcm(chunk), mimeType: 'audio/pcm;rate=16000' },
-          });
-        }
-        activeSession.sendRealtimeInput({ audioStreamEnd: true });
-        const text = await result;
-        consecutiveFailures = 0;
-        return {
-          text,
-          connectMs,
-          firstInterimMs: request.firstInterimMs,
-          finalMs: Math.round(performance.now() - sentAt),
-          model,
-        };
-      } catch (error) {
-        if (error instanceof Error && error.name === 'AbortError') throw error;
-        const failure = normalizeConnectError(error);
-        sessionHandle = undefined;
-        reconnect = true;
-        disconnect();
-        if (failure.retryable && attempt < CONNECT_RETRIES) {
-          await retryDelay(signal);
-          if (signal?.aborted) throw abortError();
-          connectMs += await connectSession(model);
-          continue;
-        }
-        consecutiveFailures++;
-        if (consecutiveFailures >= BREAKER_FAILURES) {
-          blockedUntil = Date.now() + BREAKER_MS;
-          consecutiveFailures = 0;
-        }
-        throw failure;
-      } finally {
-        signal?.removeEventListener('abort', onAbort);
-        if (pending === request) clearPending(request);
-      }
-    }
   }
 
-  async function transcribe(
-    pcm: Float32Array,
-    sampleRate: number,
-    signal?: AbortSignal,
-  ): Promise<LiveSttResult> {
-    count('live_turn');
-    const startedAt = performance.now();
-    let lastError: unknown;
-    for (const model of LIVE_MODELS) {
-      if (Date.now() < (modelCooldown.get(model) ?? 0)) continue;
-      try {
-        const remaining = (deps.deadlineMs ?? OVERALL_DEADLINE_MS) - (performance.now() - startedAt);
-        if (remaining <= 0) throw new LiveSttError('Live STT overall deadline exceeded.', true);
-        const result = await withDeadline(transcribeOnce(pcm, sampleRate, model, signal), remaining);
-        return result;
-      } catch (error) {
-        lastError = error;
-        if (signal?.aborted) throw abortError();
-        const kind = modelErrorKind(error);
-        if (kind) {
-          modelCooldown.set(model, Date.now() + MODEL_COOLDOWN_MS[kind]);
-          count('live_model_switch');
-          continue;
-        }
-        count('live_fail');
-        throw error;
-      }
+  /** Opens the socket before the first utterance. Never throws and never trips the breaker. */
+  async function warmup(): Promise<void> {
+    callActive = true;
+    if (pending || Date.now() < blockedUntil) return;
+    if (connection && !reconnect) return;
+    count('live_preconnect');
+    try {
+      await connectSession(new Set(), deps.timeoutMs ?? CONNECT_TIMEOUT_MS);
+    } catch {
+      // The first real turn connects again and reports the error if it persists.
     }
-    count('live_fail');
-    throw normalizeConnectError(lastError);
   }
 
   return {
-    prepare,
-    warmup: prepare,
     transcribe,
+    warmup,
     reset() {
-      const hadPending = Boolean(pending);
+      epoch++;
+      callActive = false;
+      backgroundAttempts = 0;
+      if (backgroundTimer) {
+        clearTimeout(backgroundTimer);
+        backgroundTimer = null;
+      }
+      inflight = null;
       if (pending) {
         const request = pending;
         clearPending(request);
         request.reject(abortError());
       }
-      cancelConnecting?.();
-      cancelConnecting = null;
-      connecting = null;
-      resetVersion++;
-      if (hadPending) count('live_abort_reconnect');
-      activeCall = false;
-      if (backgroundTimer) clearTimeout(backgroundTimer);
-      backgroundTimer = null;
-      backgroundAttempts = 0;
       disconnect();
       sessionHandle = undefined;
+      handleModel = undefined;
       reconnect = false;
-      warmedConnectMs = undefined;
       consecutiveFailures = 0;
       blockedUntil = 0;
+      modelStrikes.clear();
+      // Model cooldowns are kept on purpose: a model Google rejected a moment ago is not re-probed by the next call.
     },
   };
 }
 
 export const liveStt = createLiveStt({
   getApiKey,
-  connect: async (apiKey, model, handle, callbacks) => {
+  connect: async (apiKey, handle, callbacks, model) => {
     const ai = new GoogleGenAI({ apiKey, httpOptions: { apiVersion: 'v1beta' } });
     return ai.live.connect({
       model,
@@ -640,3 +717,9 @@ export const liveStt = createLiveStt({
 });
 
 export const resetLiveStt = () => liveStt.reset();
+export const warmupLiveStt = () => liveStt.warmup();
+
+// Closing the window must not leave a socket open for Google to time out (a lingering slot can refuse the next call).
+if (typeof window !== 'undefined') {
+  window.addEventListener('pagehide', () => liveStt.reset());
+}

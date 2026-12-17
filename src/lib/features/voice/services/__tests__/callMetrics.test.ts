@@ -5,10 +5,12 @@ import {
   count,
   formatReport,
   mark,
+  pacificDate,
+  readDailyUsage,
+  recordLiveTurn,
   markOnce,
   percentile,
   resetMetrics,
-  setStageTiming,
   setTurnAudio,
   since,
   summarize,
@@ -46,9 +48,6 @@ describe('callMetrics', () => {
     vi.spyOn(performance, 'now').mockImplementation(() => now);
     beginTurn({ endpointMs: 800 });
     setTurnAudio(2500);
-    setStageTiming('live_connect', 45);
-    setStageTiming('live_interim', 160);
-    setStageTiming('live_final', 275);
     now += 500;
     mark('stt_done');
     now += 600;
@@ -70,9 +69,6 @@ describe('callMetrics', () => {
     expect(turns[0].audioMs).toBe(2500);
     expect(turns[0].stages).toEqual({
       endpoint: 800,
-      live_connect: 45,
-      live_interim: 160,
-      live_final: 275,
       stt: 500,
       llm_ttft: 600,
       sentence_wait: 100,
@@ -81,7 +77,6 @@ describe('callMetrics', () => {
       total: 1470 + 800,
     });
     expect(w.__novaMetrics.report()).toContain('turns: 1');
-    expect(w.__novaMetrics.report()).toContain('live_connect | 1 | 45');
   });
 
   it('markOnce keeps the first value and beginTurn starts clean', () => {
@@ -119,5 +114,46 @@ describe('callMetrics', () => {
     expect(text).toContain('fewer than 20 turns');
     expect(text).toContain('stt_call=3');
     count('x');
+  });
+
+  it('uses the Pacific calendar day, which is when Google resets daily quotas', () => {
+    expect(pacificDate(Date.UTC(2026, 11, 17, 6, 59))).toBe('2026-12-16');
+    expect(pacificDate(Date.UTC(2026, 11, 17, 8, 1))).toBe('2026-12-17');
+  });
+
+  it('keeps per-day request counts only for the quota-relevant counters', () => {
+    localStorage.clear();
+    count('live_turn');
+    count('live_turn');
+    count('chat_request');
+    count('turn_interrupted');
+
+    const usage = readDailyUsage();
+    expect(usage.counts).toEqual({ live_turn: 2, chat_request: 1 });
+    expect(usage.date).toBe(pacificDate());
+  });
+
+  it('starts a new day from zero and survives unreadable storage', () => {
+    localStorage.setItem(
+      'nova.callMetrics.daily.v1',
+      JSON.stringify({ date: '2020-01-01', counts: { live_turn: 99 } }),
+    );
+    expect(readDailyUsage().counts).toEqual({});
+
+    localStorage.setItem('nova.callMetrics.daily.v1', '{not json');
+    expect(readDailyUsage().counts).toEqual({});
+    expect(() => count('live_turn')).not.toThrow();
+  });
+
+  it('reports Live STT turns and the daily usage', () => {
+    recordLiveTurn({ model: 'model-x', connectMs: 0, firstInterimMs: 120, finalMs: 340 });
+    const text = formatReport([], new Map(), {
+      live: [{ model: 'model-x', connectMs: 0, firstInterimMs: 120, finalMs: 340 }],
+      daily: { date: '2026-12-17', counts: { live_turn: 4, chat_request: 3 } },
+    });
+
+    expect(text).toContain('live STT: # | model | connect | first_interim | final');
+    expect(text).toContain('1 | model-x | 0 | 120 | 340');
+    expect(text).toContain('today (Pacific 2026-12-17): live_turn=4 | chat_request=3');
   });
 });
