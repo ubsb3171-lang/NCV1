@@ -52,6 +52,27 @@ describe('directAudio', () => {
     expect(onAnswer.mock.calls.map(([text]) => text).join('')).toBe('Hi there');
   });
 
+  it('does not speak an answer when the transcript callback drops it as echo', async () => {
+    const generate = vi
+      .fn<DirectGenerate>()
+      .mockResolvedValue(streamOf('U: Nova echo', '\nA: echoed answer'));
+    const onAnswer = vi.fn();
+    const direct = createDirectAudio({
+      generate,
+      local: vi.fn(),
+    });
+
+    await expect(
+      direct.answer(pcm(), 16000, {
+        callbacks: {
+          onTranscript: () => '',
+          onAnswer,
+        },
+      }),
+    ).resolves.toEqual({ transcript: '', answer: '', source: 'cloud' });
+    expect(onAnswer).not.toHaveBeenCalled();
+  });
+
   const pcm = () => new Float32Array(16000).fill(0.2);
   const localResult = { transcript: 'local', answer: 'fallback', source: 'local' as const };
   const quotaError = () => Object.assign(new Error('quota'), { status: 429 });

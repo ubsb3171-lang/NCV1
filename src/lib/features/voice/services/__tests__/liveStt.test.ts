@@ -567,6 +567,7 @@ describe('liveStt rotation, deadline and warm-up', () => {
 
     const api = (window as unknown as { __novaMetrics: { report: () => string } }).__novaMetrics;
     expect(api.report()).toContain('live_late_message=1');
+    expect(api.report()).toContain('live_input_message=2');
   });
 
   it('keeps a resumption handle only for the model that issued it', async () => {

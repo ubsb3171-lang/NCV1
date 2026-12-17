@@ -152,6 +152,7 @@ export function createDirectAudio(deps: {
     let raw = '';
     let emittedAnswer = '';
     let emittedTranscript = false;
+    let droppedTranscript = false;
     let transcript = '';
     try {
       const stream = await deps.generate({
@@ -172,9 +173,14 @@ export function createDirectAudio(deps: {
           emittedTranscript = true;
           progress.started = true;
           const transformed = options.callbacks?.onTranscript?.(partial.transcript);
-          transcript = typeof transformed === 'string' ? transformed : partial.transcript;
+          if (typeof transformed === 'string') {
+            transcript = transformed;
+            droppedTranscript = transformed.length === 0;
+          } else {
+            transcript = partial.transcript;
+          }
         }
-        if (partial.answer.length > emittedAnswer.length) {
+        if (!droppedTranscript && partial.answer.length > emittedAnswer.length) {
           const delta = partial.answer.slice(emittedAnswer.length);
           emittedAnswer = partial.answer;
           progress.started = true;
@@ -185,9 +191,18 @@ export function createDirectAudio(deps: {
       if (!emittedTranscript) {
         progress.started = true;
         const transformed = options.callbacks?.onTranscript?.(parsed.transcript);
-        transcript = typeof transformed === 'string' ? transformed : parsed.transcript;
+        if (typeof transformed === 'string') {
+          transcript = transformed;
+          droppedTranscript = transformed.length === 0;
+        } else {
+          transcript = parsed.transcript;
+        }
       }
-      return { ...parsed, transcript, source: 'cloud' };
+      return {
+        transcript,
+        answer: droppedTranscript ? '' : parsed.answer,
+        source: 'cloud',
+      };
     } finally {
       timeout.clear();
     }

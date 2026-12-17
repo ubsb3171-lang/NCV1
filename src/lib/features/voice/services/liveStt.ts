@@ -395,6 +395,7 @@ export function createLiveStt(deps: LiveSttDependencies) {
 
         const content = message.serverContent;
         if (!content) return;
+        if (content.inputTranscription) count('live_input_message');
         if (!pending) {
           // A transcript with nobody waiting: either a late part of a split final or a stale one.
           if (content.inputTranscription) count('live_late_message');
@@ -847,7 +848,6 @@ export function createLiveStt(deps: LiveSttDependencies) {
         if (streamError) throw streamError;
         if (!sessionReady) throw new LiveSttError('Live STT connection is not open.', true);
 
-        const finishSentAt = performance.now();
         const waitMs =
           deps.timeoutMs ??
           Math.max(
@@ -879,7 +879,7 @@ export function createLiveStt(deps: LiveSttDependencies) {
           model: activeModel,
           connectMs,
           firstInterimMs: firstInterimMs ?? streamRequest?.firstInterimMs,
-          finalMs: Math.round(performance.now() - finishSentAt),
+          finalMs: Math.round(performance.now() - (firstAudioSentAt ?? performance.now())),
         };
       } catch (error) {
         if (error instanceof Error && error.name === 'AbortError') throw error;
