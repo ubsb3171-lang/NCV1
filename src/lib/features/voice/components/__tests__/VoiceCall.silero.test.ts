@@ -308,9 +308,26 @@ describe('VoiceCall with Silero VAD', () => {
     expect(lastCall[0]).toBe('wait');
     expect(lastCall[2]).toEqual([
       { role: 'user', text: 'hello' },
-      { role: 'assistant', text: 'First sentence.' },
+      { role: 'assistant', text: 'First sentence. [interrupted by the user]' },
     ]);
     finishAnswer();
+  });
+
+  it('returns silently for an empty Live transcript without calling direct audio', async () => {
+    voiceSettings.setSttMode('live');
+    h.liveTranscribe.mockResolvedValue({
+      text: '',
+      connectMs: 20,
+      finalMs: 45,
+      model: 'gemini-3.5-transcribe-live',
+    });
+    await startCall();
+    await feed([...speech(12), ...quiet(30)]);
+    await settle();
+
+    expect(h.liveTranscribe).toHaveBeenCalledTimes(1);
+    expect(h.directAudio).not.toHaveBeenCalled();
+    expect(h.sendMessageStream).not.toHaveBeenCalled();
   });
 
   it('barge-in: a short blip restores the volume and does not interrupt', async () => {

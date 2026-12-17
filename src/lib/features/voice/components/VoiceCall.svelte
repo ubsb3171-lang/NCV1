@@ -27,10 +27,12 @@
     actionOnSpeechStart,
     concatPcm,
     heardText,
+    isTranscriptEcho,
     mergeTranscripts,
     shouldFeedVad,
     trimTrailingSilence,
     type CallPhase,
+    type SpokenAnswer,
   } from '../services/callFlow';
   import { callSettings } from '$lib/features/settings/stores/callSettingsStore.svelte';
   import { voiceSettings } from '$lib/features/settings/stores/voiceSettingsStore.svelte';
@@ -43,6 +45,7 @@
     levelFactor: 1 + (index % 4),
   }));
   const SAMPLE_RATE = 16_000;
+  const LIVE_EMPTY_FALLBACK = false;
   /** Nova's volume while a possible interruption is being confirmed. */
   const DUCK_VOLUME = 0.25;
   /** Phone only: short spoken-style answers. Sent as the 3rd (systemPrompt) argument; Chat is unaffected. */
@@ -50,7 +53,8 @@
     'You are in a live voice phone call. Reply in the same language the user speaks. ' +
     'Keep answers short and conversational (one to three sentences) unless asked for detail. ' +
     'Write plain spoken text only: no Markdown, no bullet lists, no headings, no emoji, no code blocks. ' +
-    'If the user continues or corrects an earlier message that was not answered yet, answer the combined request.';
+    'If the user continues or corrects an earlier message that was not answered yet, answer the combined request. ' +
+    'An assistant message ending with [interrupted by the user] was cut off while speaking; do not repeat what was already said unless asked, answer the newest message directly, and continue from where it stopped when asked.';
 
   let phase = $state<CallPhase>('idle');
   let audioLevel = $state(0);
@@ -78,6 +82,8 @@
   let turnTranscript = '';
   let turnAssistantIndex = -1;
   let startedSentences: string[] = [];
+  let spokenAnswers: SpokenAnswer[] = [];
+  let lastTtsEndedAt = 0;
   let previousOnSentence: typeof tts.onSentence = null;
   /** Quiet time the VAD waited before the last utterance ended (dev latency metrics only). */
   let lastQuietMs = 0;
@@ -128,6 +134,8 @@
     carryText = '';
     inflightPcm = null;
     startedSentences = [];
+    spokenAnswers = [];
+    lastTtsEndedAt = 0;
     bargePolicy.reset();
     if (!sentenceHooked) {
       previousOnSentence = tts.onSentence;
@@ -136,6 +144,7 @@
     tts.onSentence = (event) => {
       if (event.type !== 'start') return;
       startedSentences.push(event.text);
+      spokenAnswers = [...spokenAnswers, { text: event.text, at: performance.now() }].slice(-2);
       markOnce('first_audio');
       completeTurn();
     };
@@ -329,7 +338,7 @@
       history = [
         ...history,
         { role: 'user', text: turnTranscript },
-        { role: 'assistant', text: heard },
+        { role: 'assistant', text: `${heard} [interrupted by the user]` },
       ];
       messages = messages.map((message, index) =>
         index === turnAssistantIndex ? { role: 'assistant', text: heard } : message,
@@ -366,6 +375,15 @@
       const callbacks = {
         onTranscript: (text: string) => {
           if (!isLive()) return '';
+          const now = performance.now();
+          if (
+            (phase === 'speaking' || now - lastTtsEndedAt <= 3_000) &&
+            isTranscriptEcho(text, spokenAnswers, now)
+          ) {
+            count('echo_dropped');
+            phase = 'listening';
+            return '';
+          }
           transcript = carryText ? mergeTranscripts(carryText, text) : text;
           carryText = '';
           messages = [
@@ -400,6 +418,7 @@
 
       let liveFallbackNote = '';
       let liveTranscript = '';
+      let liveFailed = false;
       if (voiceSettings.sttMode === 'live') {
         try {
           const liveResult = await liveStt.transcribe(pcm, sampleRate, turn.signal);
@@ -410,14 +429,28 @@
           setLiveModel(liveResult.model);
         } catch (error) {
           if (!isLive()) return;
+          liveFailed = true;
           liveFallbackNote =
             `Live STT မအောင်မြင်လို့ Cloud STT သို့ ပြောင်းသုံးထားသည်: ${errorText(error)}`;
         }
       }
 
+      if (
+        voiceSettings.sttMode === 'live' &&
+        !liveFailed &&
+        !liveTranscript.trim() &&
+        !LIVE_EMPTY_FALLBACK
+      ) {
+        count('live_empty');
+        phase = 'listening';
+        resumeCarry(generation);
+        return;
+      }
+
       const result = liveTranscript.trim()
         ? await (async () => {
-            callbacks.onTranscript(liveTranscript);
+            const transformed = callbacks.onTranscript(liveTranscript);
+            if (!transformed) return { transcript: '', answer: '', note: liveFallbackNote };
             if (!isLive()) return { transcript: '', answer: '', note: liveFallbackNote };
             await chatService.sendMessageStream(
               transcript,
@@ -444,6 +477,7 @@
       }
 
       await tts.flush();
+      lastTtsEndedAt = performance.now();
       if (!isLive()) return;
 
       if (answer.trim()) {

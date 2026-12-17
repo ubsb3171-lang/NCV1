@@ -75,3 +75,40 @@ export function concatPcm(
 export function heardText(startedSentences: readonly string[]): string {
   return startedSentences.join('').trim();
 }
+
+export interface SpokenAnswer {
+  text: string;
+  at: number;
+}
+
+function normalise(text: string): string {
+  return text.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+}
+
+function bigrams(text: string): Set<string> {
+  const out = new Set<string>();
+  for (let i = 0; i < text.length - 1; i++) out.add(text.slice(i, i + 2));
+  return out;
+}
+
+export function isTranscriptEcho(
+  transcript: string,
+  answers: readonly SpokenAnswer[],
+  now: number,
+  echoWindowMs = 3_000,
+): boolean {
+  const text = normalise(transcript);
+  if (text.length < 8) return false;
+  for (const answer of answers) {
+    if (now - answer.at > echoWindowMs) continue;
+    const target = normalise(answer.text);
+    if (target.length < 8) continue;
+    const left = bigrams(text);
+    const right = bigrams(target);
+    let overlap = 0;
+    for (const gram of left) if (right.has(gram)) overlap++;
+    const dice = (2 * overlap) / (left.size + right.size);
+    if (dice >= 0.75) return true;
+  }
+  return false;
+}
