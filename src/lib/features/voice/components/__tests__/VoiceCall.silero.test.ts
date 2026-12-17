@@ -16,6 +16,7 @@ const h = vi.hoisted(() => {
     livePrepare: vi.fn(),
     liveWarmup: vi.fn(),
     liveTranscribe: vi.fn(),
+    liveWarmup: vi.fn(),
     speechToText: vi.fn(),
     sendMessageStream: vi.fn(),
     vadReset: vi.fn(),
@@ -36,6 +37,7 @@ vi.mock('../../services/directAudio', () => ({
 vi.mock('../../services/liveStt', () => ({
   liveStt: { prepare: h.livePrepare, warmup: h.liveWarmup, transcribe: h.liveTranscribe },
   resetLiveStt: vi.fn(),
+  warmupLiveStt: h.liveWarmup,
 }));
 vi.mock('$lib/features/chat/services/chatService', () => ({
   chatService: { sendMessageStream: h.sendMessageStream },
@@ -120,6 +122,7 @@ describe('VoiceCall with Silero VAD', () => {
     h.liveWarmup.mockResolvedValue(20);
     h.liveTranscribe.mockResolvedValue({
       text: 'live transcript',
+      model: 'test-model',
       connectMs: 20,
       finalMs: 45,
     });
@@ -213,6 +216,18 @@ describe('VoiceCall with Silero VAD', () => {
     expect(options.systemPrompt).toMatch(/phone call/i);
     expect(options.signal).toBeInstanceOf(AbortSignal);
     expect(h.ttsMock.push).toHaveBeenCalledWith('Hi there. ');
+  });
+
+  it('opens the Live socket at call start in Live mode and not in cloud mode', async () => {
+    await startCall();
+    expect(h.liveWarmup).not.toHaveBeenCalled();
+    cleanup();
+    uiState.isVoiceCallOpen = false;
+    await settle();
+
+    voiceSettings.setSttMode('live');
+    await startCall();
+    expect(h.liveWarmup).toHaveBeenCalledTimes(1);
   });
 
   it('uses Live transcription first and keeps the existing Gemini reply flow', async () => {
