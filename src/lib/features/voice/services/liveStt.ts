@@ -5,6 +5,7 @@ import { getApiKey } from '$lib/features/chat/services/geminiService';
 const MODEL = 'gemini-transcribe-live-1';
 const SAMPLE_RATE = 16_000;
 const CHUNK_SAMPLES = 1_600;
+const STREAM_CHUNK_SAMPLES = 1_024;
 const CONNECT_TIMEOUT_MS = 12_000;
 const TRANSCRIPTION_TIMEOUT_MS = 20_000;
 const CONNECT_RETRIES = 1;
@@ -17,6 +18,18 @@ export interface LiveSttResult {
   connectMs: number;
   firstInterimMs?: number;
   finalMs: number;
+}
+
+export interface LiveSttStreamOptions {
+  sampleRate?: number;
+  signal?: AbortSignal;
+  onInterim?: (text: string) => void;
+}
+
+export interface LiveSttStream {
+  push(pcm: Float32Array): void;
+  finish(signal?: AbortSignal): Promise<LiveSttResult>;
+  abort(): void;
 }
 
 export function buildLiveSttConfig(handle?: string): LiveConnectConfig {
@@ -38,11 +51,16 @@ interface PendingTranscription {
   timer: ReturnType<typeof setTimeout>;
   firstInterimMs?: number;
   sentAt: number;
+  onInterim?: (text: string) => void;
 }
 
 interface LiveSttDependencies {
   getApiKey: () => Promise<string>;
-  connect: (apiKey: string, handle: string | undefined, callbacks: LiveCallbacks) => Promise<Session>;
+  connect: (
+    apiKey: string,
+    handle: string | undefined,
+    callbacks: LiveCallbacks,
+  ) => Promise<Session>;
   timeoutMs?: number;
 }
 
@@ -71,12 +89,10 @@ function normalizeConnectError(error: unknown): LiveSttError {
   const message = sanitizeErrorMessage(
     error instanceof Error ? error.message : typeof error === 'string' ? error : '',
   );
-  const retryable =
-    status === undefined
-      ? true
-      : status === 408 || status === 429 || status >= 500;
+  const retryable = status === undefined ? true : status === 408 || status === 429 || status >= 500;
   return new LiveSttError(
-    message || (status ? `Live STT connection rejected (HTTP ${status}).` : 'Live STT connection failed.'),
+    message ||
+      (status ? `Live STT connection rejected (HTTP ${status}).` : 'Live STT connection failed.'),
     retryable,
   );
 }
@@ -103,7 +119,12 @@ export function resamplePcm(
   inputRate: number,
   outputRate = SAMPLE_RATE,
 ): Float32Array {
-  if (!Number.isFinite(inputRate) || inputRate <= 0 || !Number.isFinite(outputRate) || outputRate <= 0) {
+  if (
+    !Number.isFinite(inputRate) ||
+    inputRate <= 0 ||
+    !Number.isFinite(outputRate) ||
+    outputRate <= 0
+  ) {
     throw new Error('Audio sample rate must be a positive number.');
   }
   if (inputRate === outputRate) return samples;
@@ -144,9 +165,11 @@ function toBase64Pcm(samples: Float32Array): string {
     const sample = Math.max(-1, Math.min(1, samples[i]));
     view.setInt16(i * 2, sample < 0 ? sample * 0x8000 : sample * 0x7fff, true);
   }
-  let binary = '';
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary);
+  const chunks: string[] = [];
+  for (let offset = 0; offset < bytes.length; offset += 8192) {
+    chunks.push(String.fromCharCode(...bytes.subarray(offset, offset + 8192)));
+  }
+  return btoa(chunks.join(''));
 }
 
 function abortError(): Error {
@@ -230,7 +253,10 @@ export function createLiveStt(deps: LiveSttDependencies) {
       const timedOutPromise = new Promise<never>((_, reject) => {
         timeoutId = setTimeout(() => {
           timedOut = true;
-          const error = new LiveSttError('Live STT connection timed out. Check the VPN/network.', true);
+          const error = new LiveSttError(
+            'Live STT connection timed out. Check the VPN/network.',
+            true,
+          );
           setupReject(error);
           reject(error);
         }, deps.timeoutMs ?? CONNECT_TIMEOUT_MS);
@@ -246,8 +272,11 @@ export function createLiveStt(deps: LiveSttDependencies) {
 
           const content = message.serverContent;
           if (!content || !pending) return;
-          if (content.interimInputTranscription?.text && pending.firstInterimMs === undefined) {
-            pending.firstInterimMs = performance.now() - pending.sentAt;
+          if (content.interimInputTranscription?.text) {
+            if (pending.firstInterimMs === undefined) {
+              pending.firstInterimMs = Math.max(0, Math.round(performance.now() - pending.sentAt));
+            }
+            pending.onInterim?.(content.interimInputTranscription.text);
           }
           if (content.inputTranscription) {
             pending.transcript = content.inputTranscription.text ?? '';
@@ -297,7 +326,8 @@ export function createLiveStt(deps: LiveSttDependencies) {
         ]);
         if (candidate.setupComplete) setupResolve();
         await Promise.race([setup, timedOutPromise, transportFailure, cancelledPromise]);
-        if (wasClosed) throw new LiveSttError('Live STT connection closed before setup completed.', true);
+        if (wasClosed)
+          throw new LiveSttError('Live STT connection closed before setup completed.', true);
         if (version !== connectionVersion) throw new Error('Live STT connection was replaced.');
         return { session: candidate };
       } catch (error) {
@@ -464,8 +494,208 @@ export function createLiveStt(deps: LiveSttDependencies) {
     }
   }
 
+  function beginStream(options: LiveSttStreamOptions = {}): LiveSttStream {
+    const inputRate = options.sampleRate ?? SAMPLE_RATE;
+    let streamAborted = Boolean(options.signal?.aborted);
+    let streamFinished = false;
+    let audioSent = false;
+    let streamError: Error | null = null;
+    let connectMs: number | undefined;
+    let firstInterimMs: number | undefined;
+    let firstAudioSentAt: number | undefined;
+    let queued = new Float32Array(0);
+    let sessionReady: Session | null = null;
+    let resolveFinal!: (text: string) => void;
+    let rejectFinal!: (error: Error) => void;
+    let pendingTimer: ReturnType<typeof setTimeout> | null = null;
+    let streamRequest: PendingTranscription | null = null;
+
+    const finalPromise = new Promise<string>((resolve, reject) => {
+      resolveFinal = resolve;
+      rejectFinal = reject;
+    });
+    void finalPromise.catch(() => undefined);
+
+    const failStream = (error: Error) => {
+      if (streamError) return;
+      streamError = error;
+      if (pendingTimer) {
+        clearTimeout(pendingTimer);
+        pendingTimer = null;
+      }
+      if (streamRequest && pending === streamRequest) {
+        clearPending(streamRequest);
+      }
+      rejectFinal(error);
+    };
+
+    const onExternalAbort = () => abort();
+    options.signal?.addEventListener('abort', onExternalAbort, { once: true });
+
+    const connectReady = (async () => {
+      if (streamAborted) throw abortError();
+      if (Date.now() < blockedUntil) {
+        throw new Error('Live STT is temporarily unavailable.');
+      }
+      const elapsed = await connectSession();
+      if (streamAborted) throw abortError();
+      connectMs = elapsed === 0 && warmedConnectMs !== undefined ? warmedConnectMs : elapsed;
+      warmedConnectMs = undefined;
+      const session = connection?.session;
+      if (!session) throw new LiveSttError('Live STT connection is not open.', true);
+      if (pending) throw new Error('Live STT is already processing an utterance.');
+
+      const startedAt = performance.now();
+      firstAudioSentAt = startedAt;
+      const timer = setTimeout(
+        () => {
+          if (!streamRequest || pending !== streamRequest) return;
+          clearPending(streamRequest);
+          sessionHandle = undefined;
+          reconnect = true;
+          disconnect();
+          failStream(new LiveSttError('Live STT transcription timed out.', true));
+        },
+        (deps.timeoutMs ?? TRANSCRIPTION_TIMEOUT_MS) + 20_000,
+      );
+      pendingTimer = timer;
+      streamRequest = {
+        resolve: (text) => resolveFinal(text),
+        reject: (err) => failStream(err),
+        transcript: '',
+        timer,
+        sentAt: startedAt,
+        onInterim: (text) => {
+          if (firstInterimMs === undefined && firstAudioSentAt !== undefined) {
+            firstInterimMs = Math.max(0, Math.round(performance.now() - firstAudioSentAt));
+          }
+          options.onInterim?.(text);
+        },
+      };
+      pending = streamRequest;
+      sessionReady = session;
+      flushQueuedChunks(false);
+    })().catch((err) => {
+      const normalized =
+        err instanceof Error && err.name === 'AbortError' ? err : normalizeConnectError(err);
+      failStream(normalized);
+      return undefined;
+    });
+
+    function flushQueuedChunks(drainTail: boolean) {
+      if (!sessionReady || streamAborted || streamError) return;
+      let offset = 0;
+      while (queued.length - offset >= STREAM_CHUNK_SAMPLES) {
+        const chunk = queued.subarray(offset, offset + STREAM_CHUNK_SAMPLES);
+        sessionReady.sendRealtimeInput({
+          audio: { data: toBase64Pcm(chunk), mimeType: 'audio/pcm;rate=16000' },
+        });
+        audioSent = true;
+        offset += STREAM_CHUNK_SAMPLES;
+      }
+      if (offset > 0) {
+        queued = queued.slice(offset);
+      }
+      if (drainTail && queued.length > 0) {
+        sessionReady.sendRealtimeInput({
+          audio: { data: toBase64Pcm(queued), mimeType: 'audio/pcm;rate=16000' },
+        });
+        audioSent = true;
+        queued = new Float32Array(0);
+      }
+    }
+
+    function push(pcm: Float32Array): void {
+      if (streamAborted || streamFinished || streamError || pcm.length === 0) return;
+      const resampled = resamplePcm(pcm, inputRate);
+      if (!resampled.length) return;
+      const next = new Float32Array(queued.length + resampled.length);
+      next.set(queued, 0);
+      next.set(resampled, queued.length);
+      queued = next;
+      flushQueuedChunks(false);
+    }
+
+    async function finish(signal?: AbortSignal): Promise<LiveSttResult> {
+      if (streamAborted || signal?.aborted) {
+        abort();
+        throw abortError();
+      }
+      streamFinished = true;
+      const onFinishAbort = () => abort();
+      signal?.addEventListener('abort', onFinishAbort, { once: true });
+      try {
+        await connectReady;
+        if (streamAborted || signal?.aborted) throw abortError();
+        if (streamError) throw streamError;
+        if (!sessionReady) throw new LiveSttError('Live STT connection is not open.', true);
+
+        const finishSentAt = performance.now();
+        if (streamRequest) {
+          clearTimeout(streamRequest.timer);
+          streamRequest.timer = setTimeout(() => {
+            if (streamRequest && pending === streamRequest) clearPending(streamRequest);
+            sessionHandle = undefined;
+            reconnect = true;
+            disconnect();
+            failStream(new LiveSttError('Live STT transcription timed out.', true));
+          }, deps.timeoutMs ?? TRANSCRIPTION_TIMEOUT_MS);
+          pendingTimer = streamRequest.timer;
+        }
+        flushQueuedChunks(true);
+        if (!audioSent) {
+          throw new Error('No speech audio was captured.');
+        }
+        sessionReady.sendRealtimeInput({ audioStreamEnd: true });
+        const text = await finalPromise;
+        consecutiveFailures = 0;
+        return {
+          text,
+          connectMs: connectMs ?? 0,
+          firstInterimMs: firstInterimMs ?? streamRequest?.firstInterimMs,
+          finalMs: Math.round(performance.now() - finishSentAt),
+        };
+      } catch (error) {
+        if (error instanceof Error && error.name === 'AbortError') throw error;
+        const failure = normalizeConnectError(error);
+        sessionHandle = undefined;
+        reconnect = true;
+        disconnect();
+        consecutiveFailures++;
+        if (consecutiveFailures >= BREAKER_FAILURES) {
+          blockedUntil = Date.now() + BREAKER_MS;
+          consecutiveFailures = 0;
+        }
+        throw failure;
+      } finally {
+        options.signal?.removeEventListener('abort', onExternalAbort);
+        signal?.removeEventListener('abort', onFinishAbort);
+        if (streamRequest && pending === streamRequest) clearPending(streamRequest);
+      }
+    }
+
+    function abort(): void {
+      if (streamAborted) return;
+      streamAborted = true;
+      options.signal?.removeEventListener('abort', onExternalAbort);
+      queued = new Float32Array(0);
+      if (streamRequest && pending === streamRequest) {
+        clearPending(streamRequest);
+      }
+      if (audioSent) {
+        // Discard any partial audio already streamed into the server's input buffer.
+        reconnect = true;
+        disconnect();
+      }
+      failStream(abortError());
+    }
+
+    return { push, finish, abort };
+  }
+
   return {
     prepare,
+    beginStream,
     transcribe,
     reset() {
       if (pending) {

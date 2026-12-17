@@ -45,7 +45,8 @@ export interface SileroOptions {
   batchFrames?: number;
   /** if inference falls this many batches behind, treat it as a failure */
   maxBacklogBatches?: number;
-  onSpeechStart?: () => void;
+  onSpeechStart?: (initialPcm: Float32Array) => void;
+  onSpeechFrame?: (frame: Float32Array) => void;
   onFrame?: (info: VadFrameInfo) => void;
   onUtterance?: (pcm: Float32Array) => void;
   onMisfire?: () => void;
@@ -126,6 +127,15 @@ export class SileroVad {
       this.dispatch(this.ready.splice(0, this.o.batchFrames));
   }
 
+  /** Ends the current utterance early (if enough voiced audio was captured). Returns true if flushed. */
+  flushEarly(): boolean {
+    if (this.failed || !this.speaking || this.voicedFrames * FRAME_MS < this.o.minUtteranceMs) {
+      return false;
+    }
+    this.finish();
+    return true;
+  }
+
   /** Drop everything in flight and return to idle (also resets the model state). */
   reset(): void {
     this.epoch++;
@@ -204,7 +214,7 @@ export class SileroVad {
         this.ring = [];
         this.voicedFrames = this.voicedRun;
         this.quietFrames = 0;
-        this.o.onSpeechStart?.();
+        this.o.onSpeechStart?.(this.joinFrames(this.buffer));
         this.emitFrame(prob);
       } else {
         this.emitFrame(prob);
@@ -213,6 +223,7 @@ export class SileroVad {
     }
 
     this.buffer.push(frame);
+    this.o.onSpeechFrame?.(frame);
     if (prob >= endThreshold) {
       this.voicedFrames++;
       this.quietFrames = 0;
@@ -251,9 +262,14 @@ export class SileroVad {
       this.o.onFrame?.({ state: 'idle', voicedMs: 0, quietMs: 0, prob: 0 });
       return;
     }
-    const pcm = new Float32Array(frames.length * FRAME_SAMPLES);
-    frames.forEach((f, i) => pcm.set(f, i * FRAME_SAMPLES));
+    const pcm = this.joinFrames(frames);
     this.o.onUtterance?.(pcm);
     this.o.onFrame?.({ state: 'idle', voicedMs: 0, quietMs: 0, prob: 0 });
+  }
+
+  private joinFrames(frames: readonly Float32Array[]): Float32Array {
+    const pcm = new Float32Array(frames.length * FRAME_SAMPLES);
+    frames.forEach((f, i) => pcm.set(f, i * FRAME_SAMPLES));
+    return pcm;
   }
 }

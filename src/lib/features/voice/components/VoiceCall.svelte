@@ -3,7 +3,7 @@
   import type { ConversationTurn } from '$lib/features/chat/services/geminiService';
   import { resetCloudStt } from '../services/speechToText';
   import { directAudio, resetDirectAudio } from '../services/directAudio';
-  import { liveStt, resetLiveStt } from '../services/liveStt';
+  import { liveStt, resetLiveStt, type LiveSttStream } from '../services/liveStt';
   import { chatService } from '$lib/features/chat/services/chatService';
   import { tts } from '../services/ttsService';
   import { VoiceActivityDetector } from '../services/voiceActivity';
@@ -41,6 +41,7 @@
     levelFactor: 1 + (index % 4),
   }));
   const SAMPLE_RATE = 16_000;
+  const EARLY_ENDPOINT_PUNCTUATION = /[။!?.]$/;
   /** Nova's volume while a possible interruption is being confirmed. */
   const DUCK_VOLUME = 0.25;
   /** Phone only: short spoken-style answers. Sent as the 3rd (systemPrompt) argument; Chat is unaffected. */
@@ -80,6 +81,9 @@
   /** Quiet time the VAD waited before the last utterance ended (dev latency metrics only). */
   let lastQuietMs = 0;
   let sentenceHooked = false;
+  let activeLiveStream: LiveSttStream | null = null;
+  let liveInterimText = $state('');
+  let lastInterimAt = 0;
   const turns = createTurnManager();
   let previousTtsErrorHandler: ((error: unknown) => void) | null = null;
 
@@ -126,6 +130,7 @@
     carryText = '';
     inflightPcm = null;
     startedSentences = [];
+    cancelActiveLiveStream();
     bargePolicy.reset();
     if (!sentenceHooked) {
       previousOnSentence = tts.onSentence;
@@ -233,22 +238,57 @@
     return new SileroVad({
       infer: vadProcess,
       resetModel: vadReset,
-      onSpeechStart: () => {
-        if (isCurrentCall(generation)) handleSpeechStart();
+      onSpeechStart: (initialPcm) => {
+        if (!isCurrentCall(generation)) return;
+        const wasListening = phase === 'listening';
+        handleSpeechStart();
+        if (
+          wasListening &&
+          voiceSettings.sttMode === 'live' &&
+          !carryAudio &&
+          !carryText &&
+          typeof liveStt.beginStream === 'function'
+        ) {
+          cancelActiveLiveStream();
+          const stream = liveStt.beginStream({
+            sampleRate: SAMPLE_RATE,
+            onInterim: (text) => {
+              if (!isCurrentCall(generation) || activeLiveStream !== stream) return;
+              liveInterimText = text;
+              lastInterimAt = performance.now();
+            },
+          });
+          stream.push(initialPcm);
+          activeLiveStream = stream;
+        }
+      },
+      onSpeechFrame: (frame) => {
+        if (isCurrentCall(generation)) activeLiveStream?.push(frame);
       },
       onFrame: (info) => {
         if (isCurrentCall(generation)) handleVadFrame(info);
       },
       onUtterance: (pcm) => {
         // Only a "listening" call takes a new utterance; echo of Nova's own voice is dropped.
-        if (!isCurrentCall(generation) || phase !== 'listening') return;
+        const stream = activeLiveStream;
+        activeLiveStream = null;
+        liveInterimText = '';
+        lastInterimAt = 0;
+        if (!isCurrentCall(generation) || phase !== 'listening') {
+          stream?.abort();
+          return;
+        }
         audioLevel = 0;
-        void processUtterance(pcm, SAMPLE_RATE, generation);
+        void processUtterance(pcm, SAMPLE_RATE, generation, stream);
       },
       // Noise, not speech: whatever was cancelled to wait for the user's "continuation" is sent now.
-      onMisfire: () => resumeCarry(generation),
+      onMisfire: () => {
+        cancelActiveLiveStream();
+        resumeCarry(generation);
+      },
       onFailure: (error) => {
         console.warn('Silero VAD failed, falling back to RMS detector', error);
+        cancelActiveLiveStream();
         silero = null;
         tts.setVolume(1);
         bargePolicy.reset();
@@ -308,8 +348,33 @@
     }
   }
 
+  function cancelActiveLiveStream() {
+    if (activeLiveStream) {
+      activeLiveStream.abort();
+      activeLiveStream = null;
+    }
+    liveInterimText = '';
+    lastInterimAt = 0;
+  }
+
   function handleVadFrame(info: VadFrameInfo) {
     lastQuietMs = info.quietMs;
+    if (
+      phase === 'listening' &&
+      activeLiveStream &&
+      info.state === 'speaking' &&
+      info.voicedMs >= 256 &&
+      info.quietMs >= 320
+    ) {
+      const interim = liveInterimText.trim();
+      if (
+        interim &&
+        (EARLY_ENDPOINT_PUNCTUATION.test(interim) || performance.now() - lastInterimAt >= 280)
+      ) {
+        silero?.flushEarly();
+        return;
+      }
+    }
     const action = bargePolicy.step(info, callSettings.bargeIn && phase === 'speaking');
     if (action === 'duck') tts.setVolume(DUCK_VOLUME);
     else if (action === 'unduck') tts.setVolume(1, 120);
@@ -344,7 +409,12 @@
     return generation === callGeneration && uiState.isVoiceCallOpen;
   }
 
-  async function processUtterance(samples: Float32Array, sampleRate: number, generation: number) {
+  async function processUtterance(
+    samples: Float32Array,
+    sampleRate: number,
+    generation: number,
+    liveStream: LiveSttStream | null = null,
+  ) {
     const turn = turns.begin();
     const isLive = () => isCurrentCall(generation) && turn.isCurrent();
     beginTurn({ endpointMs: lastQuietMs });
@@ -357,6 +427,10 @@
     inflightPcm = pcm;
     startedSentences = [];
     phase = 'transcribing';
+    if (merged && liveStream) {
+      liveStream.abort();
+      liveStream = null;
+    }
     try {
       let assistantIndex = -1;
       let answer = '';
@@ -400,7 +474,9 @@
       let liveTranscript = '';
       if (voiceSettings.sttMode === 'live') {
         try {
-          const liveResult = await liveStt.transcribe(pcm, sampleRate, turn.signal);
+          const liveResult = liveStream
+            ? await liveStream.finish(turn.signal)
+            : await liveStt.transcribe(pcm, sampleRate, turn.signal);
           liveTranscript = liveResult.text;
           setStageTiming('live_connect', liveResult.connectMs);
           setStageTiming('live_interim', liveResult.firstInterimMs);
@@ -508,6 +584,7 @@
   function stopCall() {
     callGeneration += 1;
     turns.cancel();
+    cancelActiveLiveStream();
     resetLiveStt();
     tts.stop();
     if (previousTtsErrorHandler) {
@@ -615,6 +692,12 @@
           <p>{message.text || (phase === 'thinking' || phase === 'speaking' ? '…' : '')}</p>
         </article>
       {/each}
+      {#if liveInterimText.trim() && phase === 'listening'}
+        <article class="message user interim">
+          <span class="message-role">သင်</span>
+          <p>{liveInterimText}</p>
+        </article>
+      {/if}
     </div>
 
     <footer class="call-footer">
@@ -749,6 +832,11 @@
     background: rgba(164, 255, 207, 0.07);
     border-left: 0;
     border-right: 2px solid rgba(164, 255, 207, 0.7);
+  }
+
+  .message.interim {
+    opacity: 0.72;
+    border-right-style: dashed;
   }
 
   .message-role {

@@ -176,4 +176,23 @@ describe('SileroVad', () => {
     await settle();
     expect(events.utterance).toHaveBeenCalledTimes(1);
   });
+
+  it('emits initial PCM on start, streams speech frames, and supports flushEarly()', async () => {
+    const frames: Float32Array[] = [];
+    const { vad, events } = make({
+      silenceMs: 1_000,
+      onSpeechFrame: (frame) => frames.push(frame),
+    });
+    vad.push(audio([...quiet(4), ...speech(10), ...quiet(2)]));
+    await settle();
+    expect(events.start).toHaveBeenCalledTimes(1);
+    const initial = events.start.mock.calls[0][0] as Float32Array;
+    expect(initial.length).toBeGreaterThanOrEqual(3 * FRAME_SAMPLES);
+    expect(frames.length).toBeGreaterThanOrEqual(9);
+    expect(events.utterance).not.toHaveBeenCalled();
+
+    expect(vad.flushEarly()).toBe(true);
+    expect(events.utterance).toHaveBeenCalledTimes(1);
+    expect(vad.flushEarly()).toBe(false);
+  });
 });
