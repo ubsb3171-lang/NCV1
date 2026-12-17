@@ -29,10 +29,15 @@ const gainNode = {
   connect: vi.fn(),
 };
 
+const contextOptions: Array<AudioContextOptions | undefined> = [];
+
 class FakeAudioContext {
   state = 'running';
   currentTime = 0;
   destination = {};
+  constructor(options?: AudioContextOptions) {
+    contextOptions.push(options);
+  }
   resume = async () => {};
   createBuffer(_c: number, length: number, rate: number) {
     return { duration: length / rate, copyToChannel: vi.fn() };
@@ -67,6 +72,7 @@ const flushMicrotasks = () => new Promise((r) => setTimeout(r, 0));
 describe('ttsService', () => {
   beforeEach(() => {
     sources.length = 0;
+    contextOptions.length = 0;
     invokeMock.mockReset();
     invokeMock.mockImplementation(async () => wav());
     gainNode.gain.linearRampToValueAtTime.mockClear();
@@ -138,6 +144,23 @@ describe('ttsService', () => {
     expect(gainNode.gain.linearRampToValueAtTime).toHaveBeenLastCalledWith(1, 0);
   });
 
+  it('splits the first clause at a comma before the sentence ends and matches AudioContext sampleRate', async () => {
+    const tts = await loadTts();
+    tts.push('This is a fairly long opening clause, and it continues on');
+    await flushMicrotasks();
+    expect(invokeMock).toHaveBeenCalledTimes(1);
+    expect(invokeMock).toHaveBeenCalledWith('tts_synthesize', {
+      text: 'This is a fairly long opening clause,',
+      turnKey: expect.any(String),
+    });
+    expect(contextOptions[0]).toEqual({ sampleRate: 10 });
+    tts.push(' until the end.');
+    void tts.flush();
+    await flushMicrotasks();
+    expect(invokeMock).toHaveBeenCalledTimes(2);
+    tts.stop();
+  });
+
   it('reports a desktop-only error in a plain browser', async () => {
     vi.resetModules();
     delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
@@ -148,5 +171,55 @@ describe('ttsService', () => {
     void tts.flush();
     expect(onError).toHaveBeenCalled();
     expect(invokeMock).not.toHaveBeenCalled();
+  });
+
+  it('uses AudioWorklet ring-buffer playback when available and cancels Rust TTS on stop()', async () => {
+    vi.resetModules();
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+    const addModule = vi.fn().mockResolvedValue(undefined);
+    const posted: Array<{ type: string; id?: number }> = [];
+    const ports: Array<{
+      onmessage: ((e: { data: { type: 'start' | 'end'; id: number } }) => void) | null;
+      postMessage: ReturnType<typeof vi.fn>;
+    }> = [];
+
+    class WorkletAudioContext extends FakeAudioContext {
+      audioWorklet = { addModule };
+    }
+    class FakeWorkletNode {
+      port = {
+        onmessage: null as ((e: { data: { type: 'start' | 'end'; id: number } }) => void) | null,
+        postMessage: vi.fn((msg: { type: string; id?: number }) => posted.push(msg)),
+      };
+      connect = vi.fn();
+      constructor() {
+        ports.push(this.port);
+      }
+    }
+
+    (globalThis as unknown as Record<string, unknown>).AudioContext = WorkletAudioContext;
+    (globalThis as unknown as Record<string, unknown>).AudioWorkletNode = FakeWorkletNode;
+
+    const { tts } = await import('../ttsService');
+    const events: string[] = [];
+    tts.onSentence = (e) => events.push(`${e.type}:${e.index}`);
+    tts.push('One.');
+    const flushPromise = tts.flush();
+    await flushMicrotasks();
+
+    expect(addModule).toHaveBeenCalledWith('/worklets/playback.js');
+    const enqueueMsg = posted.find((m) => m.type === 'enqueue');
+    expect(enqueueMsg).toBeDefined();
+
+    ports[0]?.onmessage?.({ data: { type: 'start', id: enqueueMsg!.id! } });
+    ports[0]?.onmessage?.({ data: { type: 'end', id: enqueueMsg!.id! } });
+    await flushPromise;
+    expect(events).toEqual(['start:0', 'end:0']);
+
+    tts.stop();
+    await flushMicrotasks();
+    expect(posted.some((m) => m.type === 'clear')).toBe(true);
+    expect(invokeMock).toHaveBeenCalledWith('tts_cancel', { turnKey: expect.any(String) });
+    delete (globalThis as unknown as Record<string, unknown>).AudioWorkletNode;
   });
 });

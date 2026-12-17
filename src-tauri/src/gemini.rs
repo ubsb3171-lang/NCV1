@@ -28,10 +28,24 @@ pub struct TestApiKeyResult {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+struct ThinkingConfig<'a> {
+    thinking_level: &'a str,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GenerationConfig<'a> {
+    thinking_config: ThinkingConfig<'a>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct GenerateContentRequest<'a> {
     contents: &'a [GeminiContent],
     #[serde(skip_serializing_if = "Option::is_none")]
     system_instruction: Option<SystemInstruction<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    generation_config: Option<GenerationConfig<'a>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -169,6 +183,7 @@ fn read_sse_stream<R: BufRead>(
 fn build_request_body<'a>(
     contents: &'a [GeminiContent],
     system_prompt: Option<&'a str>,
+    thinking_level: Option<&'a str>,
 ) -> Result<String, String> {
     let system_instruction = system_prompt
         .map(str::trim)
@@ -176,9 +191,16 @@ fn build_request_body<'a>(
         .map(|text| SystemInstruction {
             parts: [GeminiPartRef { text }],
         });
+    let generation_config = thinking_level
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|thinking_level| GenerationConfig {
+            thinking_config: ThinkingConfig { thinking_level },
+        });
     let payload = GenerateContentRequest {
         contents,
         system_instruction,
+        generation_config,
     };
     serde_json::to_string(&payload).map_err(|e| format!("Failed to serialize Gemini request: {e}"))
 }
@@ -252,7 +274,7 @@ pub async fn gemini_generate_content(
             "API Key is missing. Please set your Gemini API Key in Settings.".to_string()
         })?;
     let model_id = normalize_model_id(&model)?.to_string();
-    let request_body = build_request_body(&contents, system_prompt.as_deref())?;
+    let request_body = build_request_body(&contents, system_prompt.as_deref(), None)?;
 
     tauri::async_runtime::spawn_blocking(move || {
         let agent = build_agent(Some(Duration::from_secs(120)));
@@ -290,6 +312,7 @@ pub async fn gemini_generate_content_stream(
     model: String,
     contents: Vec<GeminiContent>,
     system_prompt: Option<String>,
+    thinking_level: Option<String>,
     on_chunk: Channel<String>,
 ) -> Result<String, String> {
     let api_key = crate::read_api_key_from_keyring()?
@@ -299,7 +322,11 @@ pub async fn gemini_generate_content_stream(
             "API Key is missing. Please set your Gemini API Key in Settings.".to_string()
         })?;
     let model_id = normalize_model_id(&model)?.to_string();
-    let request_body = build_request_body(&contents, system_prompt.as_deref())?;
+    let request_body = build_request_body(
+        &contents,
+        system_prompt.as_deref(),
+        thinking_level.as_deref(),
+    )?;
 
     tauri::async_runtime::spawn_blocking(move || {
         let agent = build_agent(None);
@@ -359,12 +386,13 @@ mod tests {
                 text: "Hello".to_string(),
             }],
         }];
-        let body = build_request_body(&contents, Some("Be brief")).unwrap();
+        let body = build_request_body(&contents, Some("Be brief"), Some("MINIMAL")).unwrap();
         let json: serde_json::Value = serde_json::from_str(&body).unwrap();
 
         assert_eq!(json["contents"][0]["role"], "user");
         assert_eq!(json["contents"][0]["parts"][0]["text"], "Hello");
         assert_eq!(json["systemInstruction"]["parts"][0]["text"], "Be brief");
+        assert_eq!(json["generationConfig"]["thinkingConfig"]["thinkingLevel"], "MINIMAL");
     }
 
     #[test]

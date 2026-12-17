@@ -113,19 +113,31 @@ export function createDirectAudio(deps: {
     return parsed;
   }
 
-  function buildContents(pcm: Float32Array, rate: number, priorText?: string): unknown[] {
-    const contents: unknown[] = [{ text: DIRECT_PROMPT }];
+  function buildContents(
+    pcm: Float32Array,
+    rate: number,
+    priorText?: string,
+    history?: ConversationTurn[],
+  ): unknown[] {
+    const parts: unknown[] = [{ text: DIRECT_PROMPT }];
     const prior = priorText?.trim();
     if (prior) {
-      contents.push({
+      parts.push({
         text:
           `Earlier part of the same message, already transcribed: "${prior}"\n` +
           'The audio below continues it. After "U:" write only the words spoken in the audio, ' +
           'but answer the whole message.',
       });
     }
-    contents.push({ inlineData: { mimeType: 'audio/wav', data: pcmToWavBase64(pcm, rate) } });
-    return contents;
+    parts.push({ inlineData: { mimeType: 'audio/wav', data: pcmToWavBase64(pcm, rate) } });
+    if (!history?.length) return parts;
+    return [
+      ...history.map((turn) => ({
+        role: turn.role === 'assistant' ? 'model' : 'user',
+        parts: [{ text: turn.text }],
+      })),
+      { role: 'user', parts },
+    ];
   }
 
   /** One request to one model. `progress.started` flips once transcript/answer reached the caller. */
@@ -144,7 +156,7 @@ export function createDirectAudio(deps: {
     try {
       const stream = await deps.generate({
         model,
-        contents: buildContents(pcm, rate, options.priorText),
+        contents: buildContents(pcm, rate, options.priorText, options.history),
         config: {
           abortSignal: timeout.signal,
           ...(options.systemPrompt ? { systemInstruction: options.systemPrompt } : {}),

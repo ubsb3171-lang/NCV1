@@ -1,6 +1,7 @@
 use keyring::Entry;
 
 mod gemini;
+mod voice_audio;
 mod voice_stt;
 mod voice_tts;
 mod voice_vad;
@@ -57,6 +58,7 @@ pub fn run() {
         voice_stt::init(app)?;
         voice_tts::init(app)?;
         voice_vad::init(app)?;
+        voice_audio::init(app)?;
         Ok(())
     });
 
@@ -76,8 +78,13 @@ pub fn run() {
         gesture_web_tab::close_gesture_web_tab,
         voice_stt::stt_transcribe,
         voice_tts::tts_synthesize,
+        voice_tts::tts_cancel,
         voice_vad::vad_process,
-        voice_vad::vad_reset
+        voice_vad::vad_reset,
+        voice_audio::audio_native_available,
+        voice_audio::audio_native_start,
+        voice_audio::audio_native_stop,
+        voice_audio::audio_native_push_render
     ]);
 
     #[cfg(not(all(
@@ -93,8 +100,13 @@ pub fn run() {
         gemini::gemini_generate_content_stream,
         voice_stt::stt_transcribe,
         voice_tts::tts_synthesize,
+        voice_tts::tts_cancel,
         voice_vad::vad_process,
-        voice_vad::vad_reset
+        voice_vad::vad_reset,
+        voice_audio::audio_native_available,
+        voice_audio::audio_native_start,
+        voice_audio::audio_native_stop,
+        voice_audio::audio_native_push_render
     ]);
 
     builder

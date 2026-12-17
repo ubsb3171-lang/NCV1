@@ -3,6 +3,7 @@ import {
   actionOnSpeechStart,
   concatPcm,
   heardText,
+  isTranscriptEcho,
   mergeTranscripts,
   shouldFeedVad,
   trimTrailingSilence,
@@ -58,5 +59,19 @@ describe('callFlow', () => {
   it('heardText joins started sentences', () => {
     expect(heardText(['Hello. ', 'How are you?'])).toBe('Hello. How are you?');
     expect(heardText([])).toBe('');
+  });
+
+  it('drops English and Burmese echoes without dropping short real replies', () => {
+    const answers = [{ text: 'The weather is sunny today.', at: 100 }];
+    expect(isTranscriptEcho('the weather is sunny today', answers, 200)).toBe(true);
+    expect(isTranscriptEcho('ယနေ့ ရာသီဥတု ပူပါသည်', [{ text: 'ယနေ့ ရာသီဥတု ပူပါသည်', at: 100 }], 200)).toBe(true);
+    expect(isTranscriptEcho('ဟုတ်', answers, 200)).toBe(false);
+  });
+
+  it('detects partial echoes and ignores unrelated or expired speech', () => {
+    const answers = [{ text: 'Please remember to call me tomorrow.', at: 100 }];
+    expect(isTranscriptEcho('remember to call me tomorrow', answers, 200)).toBe(true);
+    expect(isTranscriptEcho('What is for dinner?', answers, 200)).toBe(false);
+    expect(isTranscriptEcho('Please remember to call me tomorrow.', answers, 4_000)).toBe(false);
   });
 });

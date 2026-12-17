@@ -3,7 +3,7 @@
   import type { ConversationTurn } from '$lib/features/chat/services/geminiService';
   import { resetCloudStt } from '../services/speechToText';
   import { directAudio, resetDirectAudio } from '../services/directAudio';
-  import { liveStt, resetLiveStt } from '../services/liveStt';
+  import { liveStt, resetLiveStt, warmupLiveStt, type LiveSttStream } from '../services/liveStt';
   import { chatService } from '$lib/features/chat/services/chatService';
   import { tts } from '../services/ttsService';
   import { VoiceActivityDetector } from '../services/voiceActivity';
@@ -14,7 +14,7 @@
     count,
     mark,
     markOnce,
-    setStageTiming,
+    recordLiveTurn,
     setTurnAudio,
     since,
   } from '../services/callMetrics';
@@ -25,10 +25,12 @@
     actionOnSpeechStart,
     concatPcm,
     heardText,
+    isTranscriptEcho,
     mergeTranscripts,
     shouldFeedVad,
     trimTrailingSilence,
     type CallPhase,
+    type SpokenAnswer,
   } from '../services/callFlow';
   import { callSettings } from '$lib/features/settings/stores/callSettingsStore.svelte';
   import { voiceSettings } from '$lib/features/settings/stores/voiceSettingsStore.svelte';
@@ -41,6 +43,8 @@
     levelFactor: 1 + (index % 4),
   }));
   const SAMPLE_RATE = 16_000;
+  const LIVE_EMPTY_FALLBACK = false;
+  const EARLY_ENDPOINT_PUNCTUATION = /[။!?.]$/;
   /** Nova's volume while a possible interruption is being confirmed. */
   const DUCK_VOLUME = 0.25;
   /** Phone only: short spoken-style answers. Sent as the 3rd (systemPrompt) argument; Chat is unaffected. */
@@ -48,7 +52,8 @@
     'You are in a live voice phone call. Reply in the same language the user speaks. ' +
     'Keep answers short and conversational (one to three sentences) unless asked for detail. ' +
     'Write plain spoken text only: no Markdown, no bullet lists, no headings, no emoji, no code blocks. ' +
-    'If the user continues or corrects an earlier message that was not answered yet, answer the combined request.';
+    'If the user continues or corrects an earlier message that was not answered yet, answer the combined request. ' +
+    'An assistant message ending with [interrupted by the user] was cut off while speaking; do not repeat what was already said unless asked, answer the newest message directly, and continue from where it stopped when asked.';
 
   let phase = $state<CallPhase>('idle');
   let audioLevel = $state(0);
@@ -67,7 +72,7 @@
   let detector: VoiceActivityDetector | null = null;
   // Silero (desktop only). When it is not running, the RMS detector above behaves exactly as before.
   let silero: SileroVad | null = null;
-  const bargePolicy = new BargeInPolicy();
+  const bargePolicy = new BargeInPolicy({ confirmMs: 280 });
   let callGeneration = 0;
   // Per-turn bookkeeping for merging utterances and for barge-in.
   let carryAudio: Float32Array | null = null;
@@ -76,10 +81,14 @@
   let turnTranscript = '';
   let turnAssistantIndex = -1;
   let startedSentences: string[] = [];
+  let spokenAnswers: SpokenAnswer[] = [];
+  let lastTtsEndedAt = 0;
   let previousOnSentence: typeof tts.onSentence = null;
   /** Quiet time the VAD waited before the last utterance ended (dev latency metrics only). */
   let lastQuietMs = 0;
   let sentenceHooked = false;
+  let activeLiveStream: LiveSttStream | null = null;
+  let liveInterimText = $state('');
   const turns = createTurnManager();
   let previousTtsErrorHandler: ((error: unknown) => void) | null = null;
 
@@ -126,6 +135,9 @@
     carryText = '';
     inflightPcm = null;
     startedSentences = [];
+    spokenAnswers = [];
+    lastTtsEndedAt = 0;
+    cancelActiveLiveStream();
     bargePolicy.reset();
     if (!sentenceHooked) {
       previousOnSentence = tts.onSentence;
@@ -134,6 +146,7 @@
     tts.onSentence = (event) => {
       if (event.type !== 'start') return;
       startedSentences.push(event.text);
+      spokenAnswers = [...spokenAnswers, { text: event.text, at: performance.now() }].slice(-2);
       markOnce('first_audio');
       completeTurn();
     };
@@ -161,6 +174,8 @@
         return;
       }
       microphone = stream;
+      // Open the Live STT socket while the audio graph starts, so the first utterance does not pay for it.
+      if (voiceSettings.sttMode === 'live') void warmupLiveStt();
 
       await context.resume();
       if (!isCurrentCall(generation)) return;
@@ -205,19 +220,32 @@
       }
       silentGain.connect(context.destination);
       phase = 'listening';
-      if (voiceSettings.sttMode === 'live') {
-        void liveStt.prepare().catch((error: unknown) => {
-          if (isCurrentCall(generation)) {
-            errorMessage = `Live STT ကြိုတင်ချိတ်ဆက်မရပါ: ${errorText(error)}`;
-          }
-        });
-      }
     } catch (error) {
       if (!isCurrentCall(generation)) return;
       phase = 'error';
       errorMessage = errorText(error);
       releaseAudio();
     }
+  }
+
+  function startLiveSpeechStream(initialPcm: Float32Array, generation: number) {
+    if (
+      voiceSettings.sttMode !== 'live' ||
+      carryAudio ||
+      typeof liveStt.beginStream !== 'function'
+    ) {
+      return;
+    }
+    cancelActiveLiveStream();
+    const stream = liveStt.beginStream({
+      sampleRate: SAMPLE_RATE,
+      onInterim: (text) => {
+        if (!isCurrentCall(generation) || activeLiveStream !== stream) return;
+        liveInterimText = text;
+      },
+    });
+    if (initialPcm.length > 0) stream.push(initialPcm);
+    activeLiveStream = stream;
   }
 
   /** Silero needs the desktop app, 16 kHz audio and a loadable model; any failure means "use RMS". */
@@ -233,22 +261,38 @@
     return new SileroVad({
       infer: vadProcess,
       resetModel: vadReset,
-      onSpeechStart: () => {
-        if (isCurrentCall(generation)) handleSpeechStart();
+      onSpeechStart: (initialPcm) => {
+        if (!isCurrentCall(generation)) return;
+        const wasListening = phase === 'listening';
+        handleSpeechStart();
+        if (wasListening) startLiveSpeechStream(initialPcm, generation);
+      },
+      onSpeechFrame: (frame) => {
+        if (isCurrentCall(generation)) activeLiveStream?.push(frame);
       },
       onFrame: (info) => {
-        if (isCurrentCall(generation)) handleVadFrame(info);
+        if (isCurrentCall(generation)) handleVadFrame(info, generation);
       },
       onUtterance: (pcm) => {
         // Only a "listening" call takes a new utterance; echo of Nova's own voice is dropped.
-        if (!isCurrentCall(generation) || phase !== 'listening') return;
+        const stream = activeLiveStream;
+        activeLiveStream = null;
+        liveInterimText = '';
+        if (!isCurrentCall(generation) || phase !== 'listening') {
+          stream?.abort();
+          return;
+        }
         audioLevel = 0;
-        void processUtterance(pcm, SAMPLE_RATE, generation);
+        void processUtterance(pcm, SAMPLE_RATE, generation, stream);
       },
       // Noise, not speech: whatever was cancelled to wait for the user's "continuation" is sent now.
-      onMisfire: () => resumeCarry(generation),
+      onMisfire: () => {
+        cancelActiveLiveStream();
+        resumeCarry(generation);
+      },
       onFailure: (error) => {
         console.warn('Silero VAD failed, falling back to RMS detector', error);
+        cancelActiveLiveStream();
         silero = null;
         tts.setVolume(1);
         bargePolicy.reset();
@@ -308,16 +352,37 @@
     }
   }
 
-  function handleVadFrame(info: VadFrameInfo) {
+  function cancelActiveLiveStream() {
+    if (activeLiveStream) {
+      activeLiveStream.abort();
+      activeLiveStream = null;
+    }
+    liveInterimText = '';
+  }
+
+  function handleVadFrame(info: VadFrameInfo, generation: number) {
     lastQuietMs = info.quietMs;
+    if (
+      phase === 'listening' &&
+      activeLiveStream &&
+      info.state === 'speaking' &&
+      info.voicedMs >= 256 &&
+      info.quietMs >= 320
+    ) {
+      const interim = liveInterimText.trim();
+      if (interim && EARLY_ENDPOINT_PUNCTUATION.test(interim)) {
+        silero?.flushEarly();
+        return;
+      }
+    }
     const action = bargePolicy.step(info, callSettings.bargeIn && phase === 'speaking');
     if (action === 'duck') tts.setVolume(DUCK_VOLUME);
     else if (action === 'unduck') tts.setVolume(1, 120);
-    else if (action === 'interrupt') interruptSpeaking();
+    else if (action === 'interrupt') interruptSpeaking(generation);
   }
 
   /** Confirmed barge-in: stop Nova and remember only what the user actually heard. */
-  function interruptSpeaking() {
+  function interruptSpeaking(generation: number) {
     count('turn_interrupted');
     turns.cancel();
     tts.stop();
@@ -327,7 +392,7 @@
       history = [
         ...history,
         { role: 'user', text: turnTranscript },
-        { role: 'assistant', text: heard },
+        { role: 'assistant', text: `${heard} [interrupted by the user]` },
       ];
       messages = messages.map((message, index) =>
         index === turnAssistantIndex ? { role: 'assistant', text: heard } : message,
@@ -338,13 +403,21 @@
     }
     errorMessage = '';
     phase = 'listening';
+    if (silero?.isSpeaking) {
+      startLiveSpeechStream(silero.currentPcm(), generation);
+    }
   }
 
   function isCurrentCall(generation: number): boolean {
     return generation === callGeneration && uiState.isVoiceCallOpen;
   }
 
-  async function processUtterance(samples: Float32Array, sampleRate: number, generation: number) {
+  async function processUtterance(
+    samples: Float32Array,
+    sampleRate: number,
+    generation: number,
+    liveStream: LiveSttStream | null = null,
+  ) {
     const turn = turns.begin();
     const isLive = () => isCurrentCall(generation) && turn.isCurrent();
     beginTurn({ endpointMs: lastQuietMs });
@@ -357,6 +430,10 @@
     inflightPcm = pcm;
     startedSentences = [];
     phase = 'transcribing';
+    if (merged && liveStream) {
+      liveStream.abort();
+      liveStream = null;
+    }
     try {
       let assistantIndex = -1;
       let answer = '';
@@ -364,6 +441,15 @@
       const callbacks = {
         onTranscript: (text: string) => {
           if (!isLive()) return '';
+          const now = performance.now();
+          if (
+            (phase === 'speaking' || now - lastTtsEndedAt <= 3_000) &&
+            isTranscriptEcho(text, spokenAnswers, now)
+          ) {
+            count('echo_dropped');
+            phase = 'listening';
+            return '';
+          }
           transcript = carryText ? mergeTranscripts(carryText, text) : text;
           carryText = '';
           messages = [
@@ -398,30 +484,49 @@
 
       let liveFallbackNote = '';
       let liveTranscript = '';
+      let liveFailed = false;
       if (voiceSettings.sttMode === 'live') {
         try {
-          const liveResult = await liveStt.transcribe(pcm, sampleRate, turn.signal);
-          liveTranscript = liveResult.text;
-          setStageTiming('live_connect', liveResult.connectMs);
-          setStageTiming('live_interim', liveResult.firstInterimMs);
-          setStageTiming('live_final', liveResult.finalMs);
+          const live = liveStream
+            ? await liveStream.finish(turn.signal)
+            : await liveStt.transcribe(pcm, sampleRate, turn.signal);
+          liveTranscript = live.text;
+          recordLiveTurn({
+            model: live.model,
+            connectMs: live.connectMs,
+            firstInterimMs: live.firstInterimMs,
+            finalMs: live.finalMs,
+          });
         } catch (error) {
           if (!isLive()) return;
-          liveFallbackNote =
-            `Live STT မအောင်မြင်လို့ Cloud STT သို့ ပြောင်းသုံးထားသည်: ${errorText(error)}`;
+          liveFailed = true;
+          liveFallbackNote = `Live STT မအောင်မြင်လို့ Cloud STT သို့ ပြောင်းသုံးထားသည်: ${errorText(error)}`;
         }
+      }
+
+      if (
+        voiceSettings.sttMode === 'live' &&
+        !liveFailed &&
+        !liveTranscript.trim() &&
+        !LIVE_EMPTY_FALLBACK
+      ) {
+        count('live_empty');
+        phase = 'listening';
+        resumeCarry(generation);
+        return;
       }
 
       const result = liveTranscript.trim()
         ? await (async () => {
-            callbacks.onTranscript(liveTranscript);
+            const transformed = callbacks.onTranscript(liveTranscript);
+            if (!transformed) return { transcript: '', answer: '', note: liveFallbackNote };
             if (!isLive()) return { transcript: '', answer: '', note: liveFallbackNote };
-            await chatService.sendMessageStream(
-              transcript,
-              callbacks.onAnswer,
-              history,
-              { systemPrompt: PHONE_SYSTEM_PROMPT, signal: turn.signal },
-            );
+            count('chat_request');
+            await chatService.sendMessageStream(transcript, callbacks.onAnswer, history, {
+              systemPrompt: PHONE_SYSTEM_PROMPT,
+              signal: turn.signal,
+              minimalThinking: true,
+            });
             return { transcript, answer, note: liveFallbackNote };
           })()
         : await directAudio.answer(pcm, sampleRate, {
@@ -436,10 +541,12 @@
       errorMessage = [liveFallbackNote, result.note].filter(Boolean).join(' ');
       if (!transcript) {
         phase = 'listening';
+        resumeCarry(generation);
         return;
       }
 
       await tts.flush();
+      lastTtsEndedAt = performance.now();
       if (!isLive()) return;
 
       if (answer.trim()) {
@@ -510,6 +617,7 @@
   function stopCall() {
     callGeneration += 1;
     turns.cancel();
+    cancelActiveLiveStream();
     resetLiveStt();
     tts.stop();
     if (previousTtsErrorHandler) {
@@ -617,6 +725,12 @@
           <p>{message.text || (phase === 'thinking' || phase === 'speaking' ? '…' : '')}</p>
         </article>
       {/each}
+      {#if liveInterimText.trim() && phase === 'listening'}
+        <article class="message user interim">
+          <span class="message-role">သင်</span>
+          <p>{liveInterimText}</p>
+        </article>
+      {/if}
     </div>
 
     <footer class="call-footer">
@@ -751,6 +865,11 @@
     background: rgba(164, 255, 207, 0.07);
     border-left: 0;
     border-right: 2px solid rgba(164, 255, 207, 0.7);
+  }
+
+  .message.interim {
+    opacity: 0.72;
+    border-right-style: dashed;
   }
 
   .message-role {

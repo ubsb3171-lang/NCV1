@@ -7,6 +7,7 @@
 
 use std::path::Path;
 
+use ort::session::builder::GraphOptimizationLevel;
 use ort::session::Session;
 use ort::value::Tensor;
 
@@ -28,6 +29,8 @@ pub struct Vad {
 impl Vad {
     pub fn load(model: &Path) -> Result<Self> {
         let session = Session::builder()
+            .map_err(|e| e.to_string())?
+            .with_optimization_level(GraphOptimizationLevel::Level3)
             .map_err(|e| e.to_string())?
             .with_intra_threads(1)
             .map_err(|e| e.to_string())?
