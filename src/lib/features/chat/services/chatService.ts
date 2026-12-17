@@ -63,7 +63,7 @@ class ChatService {
     userMessage: string,
     onChunk: (chunk: string) => void,
     history: ConversationTurn[] = [],
-    options?: { systemPrompt?: string; signal?: AbortSignal },
+    options?: { systemPrompt?: string; signal?: AbortSignal; minimalThinking?: boolean },
   ): Promise<void> {
     if (APP_CONFIG.mockMode) {
       logger.info('Mock mode: simulating streaming response');
@@ -84,13 +84,14 @@ class ChatService {
 
     // Let errors propagate up to chatStore for proper UI handling
     // Callers without options (e.g. the Chat window) hit the exact same 4-argument call as before.
-    if (options?.systemPrompt || options?.signal) {
+    if (options?.systemPrompt || options?.signal || options?.minimalThinking) {
       await generateContentStream(
         userMessage,
         onChunk,
         options.systemPrompt,
         history,
         options.signal,
+        options.minimalThinking ? { minimalThinking: true } : undefined,
       );
       return;
     }

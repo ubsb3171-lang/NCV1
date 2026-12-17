@@ -15,6 +15,7 @@ const h = vi.hoisted(() => {
     directAudio: vi.fn(),
     liveWarmup: vi.fn(),
     liveTranscribe: vi.fn(),
+    liveBeginStream: vi.fn(),
     speechToText: vi.fn(),
     sendMessageStream: vi.fn(),
     vadReset: vi.fn(),
@@ -33,7 +34,10 @@ vi.mock('../../services/directAudio', () => ({
   resetDirectAudio: vi.fn(),
 }));
 vi.mock('../../services/liveStt', () => ({
-  liveStt: { transcribe: h.liveTranscribe },
+  liveStt: {
+    transcribe: h.liveTranscribe,
+    beginStream: h.liveBeginStream,
+  },
   resetLiveStt: vi.fn(),
   warmupLiveStt: h.liveWarmup,
 }));
@@ -123,6 +127,15 @@ describe('VoiceCall with Silero VAD', () => {
       connectMs: 20,
       finalMs: 45,
     });
+    h.liveBeginStream.mockImplementation(() => ({
+      push: vi.fn(),
+      finish: vi.fn().mockResolvedValue({
+        text: 'live transcript',
+        connectMs: 20,
+        finalMs: 15,
+      }),
+      abort: vi.fn(),
+    }));
     h.vadReset.mockResolvedValue(undefined);
     h.vadProcess.mockImplementation(async (frames: Float32Array) =>
       Array.from({ length: frames.length / FRAME }, (_, i) => frames[i * FRAME]),
@@ -234,19 +247,79 @@ describe('VoiceCall with Silero VAD', () => {
     await feed([...speech(12), ...quiet(30)]);
     await settle();
 
-    expect(h.liveTranscribe).toHaveBeenCalledTimes(1);
+    expect(h.liveBeginStream).toHaveBeenCalledTimes(1);
+    const stream = h.liveBeginStream.mock.results[0].value;
+    expect(stream.push).toHaveBeenCalled();
+    expect(stream.finish).toHaveBeenCalledTimes(1);
     expect(h.speechToText).not.toHaveBeenCalled();
     expect(h.sendMessageStream.mock.calls[0][0]).toBe('live transcript');
   });
 
+  it('aborts the active live stream on misfire without finishing', async () => {
+    voiceSettings.setSttMode('live');
+    await startCall();
+    await feed([...speech(4), ...quiet(30)]);
+    await settle();
+
+    expect(h.liveBeginStream).toHaveBeenCalledTimes(1);
+    const stream = h.liveBeginStream.mock.results[0].value;
+    expect(stream.abort).toHaveBeenCalledTimes(1);
+    expect(stream.finish).not.toHaveBeenCalled();
+    expect(h.sendMessageStream).not.toHaveBeenCalled();
+  });
+
+  it('ends early when interim transcript finishes with punctuation during a pause', async () => {
+    voiceSettings.setSttMode('live');
+    let emitInterim: ((text: string) => void) | undefined;
+    const finish = vi.fn().mockResolvedValue({ text: 'Hello.', connectMs: 10, finalMs: 10 });
+    h.liveBeginStream.mockImplementation((opts?: { onInterim?: (text: string) => void }) => {
+      emitInterim = opts?.onInterim;
+      return { push: vi.fn(), finish, abort: vi.fn() };
+    });
+    await startCall();
+    await feed(speech(10)); // 320 ms speech
+    emitInterim?.('Hello.');
+    await feed(quiet(10)); // 320 ms quiet (< 450 ms shortSilenceMs, >= 320 ms early threshold)
+    await settle();
+
+    expect(finish).toHaveBeenCalledTimes(1);
+    expect(h.sendMessageStream.mock.calls[0][0]).toBe('Hello.');
+  });
+
+  it('does not cut off early when interim transcript lacks sentence punctuation', async () => {
+    voiceSettings.setSttMode('live');
+    let emitInterim: ((text: string) => void) | undefined;
+    const finish = vi.fn().mockResolvedValue({ text: 'Hello world.', connectMs: 10, finalMs: 10 });
+    h.liveBeginStream.mockImplementation((opts?: { onInterim?: (text: string) => void }) => {
+      emitInterim = opts?.onInterim;
+      return { push: vi.fn(), finish, abort: vi.fn() };
+    });
+    await startCall();
+    await feed(speech(10)); // 320 ms speech
+    emitInterim?.('Hello'); // mid-sentence pause without punctuation
+    await feed(quiet(10)); // 320 ms quiet (< 450 ms shortSilenceMs)
+    await settle();
+
+    expect(finish).not.toHaveBeenCalled();
+
+    await feed(quiet(6)); // crosses shortSilenceMs
+    await settle();
+    expect(finish).toHaveBeenCalledTimes(1);
+    expect(h.sendMessageStream.mock.calls[0][0]).toBe('Hello world.');
+  });
+
   it('falls back to cloud STT when Live transcription fails', async () => {
     voiceSettings.setSttMode('live');
-    h.liveTranscribe.mockRejectedValue(new Error('socket failed'));
+    h.liveBeginStream.mockImplementation(() => ({
+      push: vi.fn(),
+      finish: vi.fn().mockRejectedValue(new Error('socket failed')),
+      abort: vi.fn(),
+    }));
     await startCall();
     await feed([...speech(12), ...quiet(30)]);
     await settle();
 
-    expect(h.liveTranscribe).toHaveBeenCalledTimes(1);
+    expect(h.liveBeginStream).toHaveBeenCalledTimes(1);
     expect(h.speechToText).toHaveBeenCalledTimes(1);
     expect(document.querySelector('[role="alert"]')?.textContent).toContain('Live STT မအောင်မြင်');
   });
@@ -325,19 +398,48 @@ describe('VoiceCall with Silero VAD', () => {
     finishAnswer();
   });
 
-  it('returns silently for an empty Live transcript without calling direct audio', async () => {
+  it('barge-in in Live mode streams the buffered interruption speech into liveBeginStream', async () => {
     voiceSettings.setSttMode('live');
-    h.liveTranscribe.mockResolvedValue({
-      text: '',
-      connectMs: 20,
-      finalMs: 45,
-      model: 'gemini-3.5-transcribe-live',
+    callSettings.setBargeIn(true);
+    let finishAnswer: () => void = () => {};
+    h.sendMessageStream.mockImplementation(async (_t: string, onChunk: (c: string) => void) => {
+      onChunk('First sentence. Second sentence. ');
+      await new Promise<void>((r) => (finishAnswer = r));
     });
     await startCall();
     await feed([...speech(12), ...quiet(30)]);
     await settle();
+    h.liveBeginStream.mockClear();
 
-    expect(h.liveTranscribe).toHaveBeenCalledTimes(1);
+    await feed(speech(12)); // triggers duck -> interrupt (280 ms)
+    await settle();
+    expect(h.liveBeginStream).toHaveBeenCalledTimes(1);
+    const stream = h.liveBeginStream.mock.results[0].value;
+    expect(stream.push).toHaveBeenCalled();
+
+    await feed(quiet(30));
+    await settle();
+    expect(stream.finish).toHaveBeenCalledTimes(1);
+    finishAnswer();
+  });
+
+  it('returns silently for an empty Live transcript without calling direct audio', async () => {
+    voiceSettings.setSttMode('live');
+    h.liveBeginStream.mockImplementation(() => ({
+      push: vi.fn(),
+      finish: vi.fn().mockResolvedValue({
+        text: '',
+        connectMs: 20,
+        finalMs: 45,
+        model: 'gemini-3.5-transcribe-live',
+      }),
+      abort: vi.fn(),
+    }));
+    await startCall();
+    await feed([...speech(12), ...quiet(30)]);
+    await settle();
+
+    expect(h.liveBeginStream).toHaveBeenCalledTimes(1);
     expect(h.directAudio).not.toHaveBeenCalled();
     expect(h.sendMessageStream).not.toHaveBeenCalled();
   });

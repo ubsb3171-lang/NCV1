@@ -6,19 +6,36 @@ const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
 
 /** ။ ! ? newline သို့ "." + space မှာ စာကြောင်းဆုံး ("2.5" ကို မဖြတ်) */
 const SENTENCE = /^[\s\S]*?(?:[။!?\n]|\.(?=\s))/;
+/** ပထမဆုံး chunk အတွက် clause ခွဲဖတ်ရန် (စကားသံ စထွက်ချိန် မြန်စေရန်) */
+const FIRST_CLAUSE_MIN = 24;
+const FIRST_CLAUSE_MAX = 96;
+const CLAUSE_BREAK = /[၊,;:\u2014]/;
 /** အဆုံးသတ် မပါဘဲ ဒီထက်ရှည်ရင် ၊ space သို့ syllable အစမှာ ဖြတ် (Rust limit 2000) */
 const LONG = 600;
 /** မြန်မာ syllable အစ။ syllable အလယ်မှာ ဖြတ်မိရင် အဲ့အပိုင်း အသံမထွက်ပါ */
 const SYLLABLE = /(?<!\u1039)[\u1000-\u102a\u103f](?![\u1037]?[\u103a\u1039])/g;
 
-function cutPoint(text: string): number {
-  const head = text.slice(0, LONG);
+function cutPoint(text: string, limit = LONG): number {
+  const head = text.slice(0, limit);
   const soft = Math.max(head.lastIndexOf('၊'), head.lastIndexOf(' ')) + 1;
   if (soft > 0) return soft;
-  const starts = [...text.slice(0, LONG + 3).matchAll(SYLLABLE)]
+  const starts = [...text.slice(0, limit + 3).matchAll(SYLLABLE)]
     .map((match) => match.index)
-    .filter((index) => index > 0 && index <= LONG);
-  return starts.at(-1) ?? LONG;
+    .filter((index) => index > 0 && index <= limit);
+  return starts.at(-1) ?? limit;
+}
+
+function firstClauseCutPoint(text: string): number {
+  if (text.length < FIRST_CLAUSE_MIN) return 0;
+  for (let i = FIRST_CLAUSE_MIN; i < Math.min(text.length, FIRST_CLAUSE_MAX); i++) {
+    if (CLAUSE_BREAK.test(text[i]) && /[\p{L}\p{N}]/u.test(text.slice(0, i + 1))) {
+      return i + 1;
+    }
+  }
+  if (text.length >= FIRST_CLAUSE_MAX) {
+    return cutPoint(text, FIRST_CLAUSE_MAX);
+  }
+  return 0;
 }
 
 export interface TtsSentenceEvent {
@@ -36,14 +53,22 @@ class TtsService {
 
   private context: AudioContext | null = null;
   private master: GainNode | null = null;
+  private workletNode: AudioWorkletNode | null = null;
+  private workletSetup: Promise<AudioWorkletNode | null> | null = null;
+  private workletSegments = new Map<number, { turn: number; index: number; text: string }>();
+  private nextSegmentId = 1;
+  private tauriInvoke: (<T>(cmd: string, args?: Record<string, unknown>) => Promise<T>) | null =
+    null;
   private sources = new Set<AudioBufferSourceNode>();
   private timers = new Set<ReturnType<typeof setTimeout>>();
   private idleWaiters: Array<() => void> = [];
   private queue: Promise<void> = Promise.resolve();
+  private readonly sessionPrefix = Math.random().toString(36).slice(2, 8);
   private turn = 0;
   private nextStart = 0;
   private pending = '';
   private sentenceIndex = 0;
+  private firstClausePending = true;
   private volume = 1;
 
   /** barge-in မှာ အသံကို ခဏ ချ (0..1)။ stop() ဒါမှမဟုတ် စကားပြောအသစ် စရင် 1 ပြန်ဖြစ် */
@@ -71,6 +96,9 @@ class TtsService {
     for (;;) {
       const match = SENTENCE.exec(this.pending);
       let end = match?.[0].length ?? 0;
+      if (!end && this.firstClausePending) {
+        end = firstClauseCutPoint(this.pending);
+      }
       if (!end || end > LONG) {
         if (this.pending.length <= LONG) break;
         end = cutPoint(this.pending);
@@ -85,17 +113,37 @@ class TtsService {
     const turn = this.turn;
     this.enqueue(this.pending);
     this.pending = '';
+    this.firstClausePending = true;
     await this.queue; // synthesize အားလုံး ပြီး (ဝါကျတိုင်းကို အစီအစဉ်ချပြီးသား)
     await this.whenIdle(turn); // ဖွင့်လက်စ အသံ ဆုံးတဲ့အထိ စောင့်
   }
 
+  private turnKeyFor(turn: number): string {
+    return `${this.sessionPrefix}:${turn}`;
+  }
+
   /** barge-in / stop ခလုတ် */
   stop(): void {
+    const cancelledTurnKey = this.turnKeyFor(this.turn);
     this.turn += 1;
     this.pending = '';
     this.queue = Promise.resolve();
     this.timers.forEach((timer) => clearTimeout(timer));
     this.timers.clear();
+    this.workletSegments.clear();
+    this.workletNode?.port.postMessage({ type: 'clear' });
+    if (isTauri) {
+      if (this.tauriInvoke) {
+        void this.tauriInvoke('tts_cancel', { turnKey: cancelledTurnKey }).catch(() => undefined);
+      } else {
+        void import('@tauri-apps/api/core')
+          .then(({ invoke }) => {
+            this.tauriInvoke = invoke;
+            return invoke('tts_cancel', { turnKey: cancelledTurnKey });
+          })
+          .catch(() => undefined);
+      }
+    }
     const stopped = [...this.sources];
     this.sources.clear();
     stopped.forEach((source) => {
@@ -108,12 +156,15 @@ class TtsService {
     });
     this.nextStart = 0;
     this.sentenceIndex = 0;
+    this.firstClausePending = true;
     this.setVolume(1, 0);
     this.releaseIdleWaiters();
   }
 
   private whenIdle(turn: number): Promise<void> {
-    if (turn !== this.turn || this.sources.size === 0) return Promise.resolve();
+    if (turn !== this.turn || (this.sources.size === 0 && this.workletSegments.size === 0)) {
+      return Promise.resolve();
+    }
     return new Promise<void>((resolve) => this.idleWaiters.push(resolve));
   }
 
@@ -125,17 +176,20 @@ class TtsService {
 
   private enqueue(sentence: string): void {
     if (!/[\p{L}\p{N}]/u.test(sentence)) return; // သင်္ကေတချည်း
+    this.firstClausePending = false;
     if (!isTauri) {
       this.onError(new Error('Voice က desktop app မှာသာ ရပါသည်'));
       return;
     }
     const turn = this.turn;
+    const turnKey = this.turnKeyFor(turn);
     this.queue = this.queue.then(async () => {
       if (turn !== this.turn) return;
       try {
-        const { invoke } = await import('@tauri-apps/api/core');
+        const invoke =
+          this.tauriInvoke ?? (this.tauriInvoke = (await import('@tauri-apps/api/core')).invoke);
         markOnce('tts_synth_start');
-        const data = await invoke<ArrayBuffer>('tts_synthesize', { text: sentence });
+        const data = await invoke<ArrayBuffer>('tts_synthesize', { text: sentence, turnKey });
         markOnce('tts_synth_done');
         if (turn === this.turn) await this.play(data, turn, sentence);
       } catch (error) {
@@ -144,26 +198,82 @@ class TtsService {
     });
   }
 
-  /** buffer ကို အစီအစဉ်ချ (gapless)။ ဖွင့်ပြီးတဲ့အထိ မစောင့်တာကြောင့် နောက်ဝါကျ ကြိုပြီး synthesize လုပ်နိုင် */
-  private async play(data: ArrayBuffer, turn: number, text: string): Promise<void> {
-    const sampleRate = new DataView(data).getUint32(0, true);
-    const samples = new Float32Array(data, 8);
-    if (!samples.length) return;
-    const context = (this.context ??= new AudioContext());
-    if (context.state === 'suspended') await context.resume();
-    if (turn !== this.turn) return;
-    const buffer = context.createBuffer(1, samples.length, sampleRate);
-    buffer.copyToChannel(samples, 0);
-    const source = context.createBufferSource();
-    source.buffer = buffer;
+  private ensureMaster(context: AudioContext): GainNode {
     if (!this.master) {
       this.master = context.createGain();
       this.master.gain.value = this.volume;
       this.master.connect(context.destination);
     }
-    source.connect(this.master);
-    this.sources.add(source);
+    return this.master;
+  }
+
+  private async ensurePlaybackWorklet(context: AudioContext): Promise<AudioWorkletNode | null> {
+    if (this.workletNode) return this.workletNode;
+    if (!context.audioWorklet || typeof AudioWorkletNode === 'undefined') return null;
+    if (!this.workletSetup) {
+      this.workletSetup = (async () => {
+        try {
+          await context.audioWorklet.addModule('/worklets/playback.js');
+          const node = new AudioWorkletNode(context, 'nova-playback', {
+            numberOfInputs: 0,
+            numberOfOutputs: 1,
+            outputChannelCount: [1],
+          });
+          node.port.onmessage = (event: MessageEvent<{ type: 'start' | 'end'; id: number }>) => {
+            const msg = event.data;
+            if (!msg) return;
+            const seg = this.workletSegments.get(msg.id);
+            if (!seg) return;
+            if (msg.type === 'start') {
+              if (seg.turn === this.turn) {
+                this.onSentence?.({ type: 'start', index: seg.index, text: seg.text });
+              }
+              return;
+            }
+            this.workletSegments.delete(msg.id);
+            if (seg.turn === this.turn) {
+              this.onSentence?.({ type: 'end', index: seg.index, text: seg.text });
+              if (this.workletSegments.size === 0 && this.sources.size === 0) {
+                this.releaseIdleWaiters();
+              }
+            }
+          };
+          node.connect(this.ensureMaster(context));
+          this.workletNode = node;
+          return node;
+        } catch {
+          return null;
+        }
+      })();
+    }
+    return this.workletSetup;
+  }
+
+  /** buffer ကို အစီအစဉ်ချ (gapless)။ ဖွင့်ပြီးတဲ့အထိ မစောင့်တာကြောင့် နောက်ဝါကျ ကြိုပြီး synthesize လုပ်နိုင် */
+  private async play(data: ArrayBuffer, turn: number, text: string): Promise<void> {
+    const sampleRate = new DataView(data).getUint32(0, true);
+    const samples = new Float32Array(data, 8);
+    if (!samples.length) return;
+    const context = (this.context ??= new AudioContext({ sampleRate }));
+    if (context.state === 'suspended') await context.resume();
+    if (turn !== this.turn) return;
+    const master = this.ensureMaster(context);
+    const worklet = await this.ensurePlaybackWorklet(context);
+    if (turn !== this.turn) return;
     const index = this.sentenceIndex++;
+    if (worklet) {
+      const id = this.nextSegmentId++;
+      this.workletSegments.set(id, { turn, index, text });
+      const copy = new Float32Array(samples);
+      worklet.port.postMessage({ type: 'enqueue', id, buffer: copy.buffer }, [copy.buffer]);
+      return;
+    }
+    const buffer = context.createBuffer(1, samples.length, sampleRate);
+    buffer.copyToChannel(samples, 0);
+    const source = context.createBufferSource();
+    source.buffer = buffer;
+    source.connect(master);
+    this.sources.add(source);
     const start = Math.max(context.currentTime, this.nextStart);
     this.nextStart = start + buffer.duration;
     const emit = (type: 'start' | 'end') => this.onSentence?.({ type, index, text });
@@ -171,7 +281,7 @@ class TtsService {
       if (turn !== this.turn) return;
       this.sources.delete(source);
       emit('end');
-      if (this.sources.size === 0) this.releaseIdleWaiters();
+      if (this.sources.size === 0 && this.workletSegments.size === 0) this.releaseIdleWaiters();
     };
     const timer = setTimeout(
       () => {

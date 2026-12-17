@@ -187,6 +187,27 @@ describe('directAudio', () => {
     expect(generate.mock.calls[1][0].contents).toHaveLength(2);
   });
 
+  it('includes prior conversation history in direct cloud requests', async () => {
+    const generate = vi.fn<DirectGenerate>().mockResolvedValue(streamOf('U: why\nA: because'));
+    const direct = createDirectAudio({ generate, local: vi.fn() });
+
+    await direct.answer(pcm(), 16000, {
+      history: [
+        { role: 'user', text: 'first question' },
+        { role: 'assistant', text: 'first answer' },
+      ],
+    });
+
+    expect(generate.mock.calls[0][0].contents).toEqual([
+      { role: 'user', parts: [{ text: 'first question' }] },
+      { role: 'model', parts: [{ text: 'first answer' }] },
+      {
+        role: 'user',
+        parts: expect.arrayContaining([{ text: expect.stringContaining('Transcribe the speech') }]),
+      },
+    ]);
+  });
+
   it('uses a minimal-thinking direct request', async () => {
     const generate = vi.fn<DirectGenerate>().mockResolvedValue(streamOf('U: hi\nA: hello'));
     const direct = createDirectAudio({ generate, local: vi.fn() });

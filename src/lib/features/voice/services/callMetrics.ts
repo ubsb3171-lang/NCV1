@@ -4,6 +4,9 @@
  *
  * One "turn" = the user finished speaking → Nova's first sound is heard. Stages (ms):
  *   endpoint       quiet time Silero waited before deciding the user was done (silenceMs)
+ *   live_connect   Live WebSocket setup time (including a connection prepared at call start)
+ *   live_interim   audio sent → first interim transcript (when provided by the service)
+ *   live_final     audio sent → final transcript
  *   stt            utterance sent → transcript ready
  *   llm_ttft       transcript ready → first answer chunk from Gemini
  *   sentence_wait  first chunk → first sentence complete and handed to TTS
@@ -13,6 +16,7 @@
  *
  * Direct audio (one request: transcript + answer): the transcript only appears together with the first
  * answer text, so `stt` covers request → first token and `llm_ttft` is close to 0.
+ * Live timings overlap: setup is prepared at call start; interim/final are contained in `stt`.
  *
  * In the DevTools console:  __novaMetrics.report()   |   copy(__novaMetrics.report())   |   __novaMetrics.reset()
  */
@@ -86,6 +90,9 @@ export function recordLiveTurn(info: LiveTurnInfo): void {
 
 export const STAGES = [
   'endpoint',
+  'live_connect',
+  'live_interim',
+  'live_final',
   'stt',
   'llm_ttft',
   'sentence_wait',
@@ -111,7 +118,12 @@ export interface StageSummary {
 
 const MAX_TURNS = 200;
 const turns: TurnTiming[] = [];
-let current: { endpointMs?: number; audioMs?: number; done: boolean } | null = null;
+let current: {
+  endpointMs?: number;
+  audioMs?: number;
+  stages: Partial<Record<Stage, number>>;
+  done: boolean;
+} | null = null;
 let turnNumber = 0;
 
 export function mark(name: string): void {
@@ -160,8 +172,13 @@ export function count(name: string): void {
 export function beginTurn(info: { endpointMs?: number } = {}): void {
   if (!enabled) return;
   marks.clear();
-  current = { endpointMs: info.endpointMs, done: false };
+  current = { endpointMs: info.endpointMs, stages: {}, done: false };
   mark('utterance_end');
+}
+
+export function setStageTiming(stage: Stage, durationMs: number | undefined): void {
+  if (!enabled || !current || durationMs === undefined || !Number.isFinite(durationMs)) return;
+  current.stages[stage] = Math.max(0, Math.round(durationMs));
 }
 
 /** Length of the audio sent to speech-to-text (after merging and trimming). */
@@ -222,6 +239,7 @@ export function formatReport(
         : `${stage} | 0 | n/a`,
     );
   }
+  lines.push('Live connect/interim/final timings overlap with the turn and are not additive.');
   const audio = list.map((t) => t.audioMs).filter((v): v is number => v !== undefined);
   if (audio.length) {
     lines.push(
@@ -249,12 +267,12 @@ export function formatReport(
     });
   }
   lines.push(
-    'per turn: # | audio | endpoint | stt | llm_ttft | sentence_wait | tts_synth | play_start | total',
+    'per turn: # | audio | endpoint | live_connect | live_interim | live_final | stt | llm_ttft | sentence_wait | tts_synth | play_start | total',
   );
   for (const t of list) {
     const s = t.stages;
     lines.push(
-      `${t.n} | ${ms(t.audioMs)} | ${ms(s.endpoint)} | ${ms(s.stt)} | ${ms(s.llm_ttft)} | ${ms(s.sentence_wait)} | ${ms(s.tts_synth)} | ${ms(s.play_start)} | ${ms(s.total)}`,
+      `${t.n} | ${ms(t.audioMs)} | ${ms(s.endpoint)} | ${ms(s.live_connect)} | ${ms(s.live_interim)} | ${ms(s.live_final)} | ${ms(s.stt)} | ${ms(s.llm_ttft)} | ${ms(s.sentence_wait)} | ${ms(s.tts_synth)} | ${ms(s.play_start)} | ${ms(s.total)}`,
     );
   }
   return lines.join('\n');
@@ -274,6 +292,7 @@ export function completeTurn(): void {
   const endpoint =
     current.endpointMs && current.endpointMs > 0 ? Math.round(current.endpointMs) : undefined;
   const stages: Partial<Record<Stage, number>> = {
+    ...current.stages,
     endpoint,
     stt: gap('utterance_end', 'stt_done'),
     llm_ttft: gap('stt_done', 'first_chunk'),

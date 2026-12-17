@@ -35,13 +35,18 @@ export interface SileroOptions {
   minUtteranceMs?: number;
   /** quiet needed to end an utterance */
   silenceMs?: number;
+  /** shorter quiet wait when the utterance has been brief so far */
+  shortSilenceMs?: number;
+  /** utterances up to this voiced duration use shortSilenceMs */
+  shortUtteranceMs?: number;
   maxUtteranceMs?: number;
   preRollMs?: number;
   /** frames sent to the model per call (more = fewer IPC calls, more latency) */
   batchFrames?: number;
   /** if inference falls this many batches behind, treat it as a failure */
   maxBacklogBatches?: number;
-  onSpeechStart?: () => void;
+  onSpeechStart?: (initialPcm: Float32Array) => void;
+  onSpeechFrame?: (frame: Float32Array) => void;
   onFrame?: (info: VadFrameInfo) => void;
   onUtterance?: (pcm: Float32Array) => void;
   onMisfire?: () => void;
@@ -57,6 +62,8 @@ export class SileroVad {
       | 'minSpeechMs'
       | 'minUtteranceMs'
       | 'silenceMs'
+      | 'shortSilenceMs'
+      | 'shortUtteranceMs'
       | 'maxUtteranceMs'
       | 'preRollMs'
       | 'batchFrames'
@@ -86,7 +93,9 @@ export class SileroVad {
       endThreshold: 0.35,
       minSpeechMs: 96,
       minUtteranceMs: 240,
-      silenceMs: 800,
+      silenceMs: 580,
+      shortSilenceMs: 450,
+      shortUtteranceMs: 1_200,
       maxUtteranceMs: 18_000,
       preRollMs: 256,
       batchFrames: 2,
@@ -103,6 +112,12 @@ export class SileroVad {
     return this.speaking;
   }
 
+  /** Copy of the audio buffered so far in the current utterance (empty when idle). */
+  currentPcm(): Float32Array {
+    if (!this.speaking || this.buffer.length === 0) return new Float32Array(0);
+    return this.joinFrames(this.buffer);
+  }
+
   /** Feed any amount of 16 kHz mono samples. The input array is copied. */
   push(samples: Float32Array): void {
     if (this.failed || samples.length === 0) return;
@@ -116,6 +131,15 @@ export class SileroVad {
     this.carry = all.slice(full * FRAME_SAMPLES);
     while (this.ready.length >= this.o.batchFrames)
       this.dispatch(this.ready.splice(0, this.o.batchFrames));
+  }
+
+  /** Ends the current utterance early (if enough voiced audio was captured). Returns true if flushed. */
+  flushEarly(): boolean {
+    if (this.failed || !this.speaking || this.voicedFrames * FRAME_MS < this.o.minUtteranceMs) {
+      return false;
+    }
+    this.finish();
+    return true;
   }
 
   /** Drop everything in flight and return to idle (also resets the model state). */
@@ -175,7 +199,15 @@ export class SileroVad {
   }
 
   private step(frame: Float32Array, prob: number): void {
-    const { startThreshold, endThreshold, minSpeechMs, silenceMs, maxUtteranceMs } = this.o;
+    const {
+      startThreshold,
+      endThreshold,
+      minSpeechMs,
+      silenceMs,
+      shortSilenceMs,
+      shortUtteranceMs,
+      maxUtteranceMs,
+    } = this.o;
 
     if (!this.speaking) {
       this.ring.push(frame);
@@ -188,7 +220,7 @@ export class SileroVad {
         this.ring = [];
         this.voicedFrames = this.voicedRun;
         this.quietFrames = 0;
-        this.o.onSpeechStart?.();
+        this.o.onSpeechStart?.(this.joinFrames(this.buffer));
         this.emitFrame(prob);
       } else {
         this.emitFrame(prob);
@@ -197,6 +229,7 @@ export class SileroVad {
     }
 
     this.buffer.push(frame);
+    this.o.onSpeechFrame?.(frame);
     if (prob >= endThreshold) {
       this.voicedFrames++;
       this.quietFrames = 0;
@@ -205,8 +238,12 @@ export class SileroVad {
     }
     this.emitFrame(prob);
 
+    const targetSilenceMs =
+      this.voicedFrames * FRAME_MS <= shortUtteranceMs
+        ? Math.min(silenceMs, shortSilenceMs)
+        : silenceMs;
     if (
-      this.quietFrames * FRAME_MS >= silenceMs ||
+      this.quietFrames * FRAME_MS >= targetSilenceMs ||
       this.buffer.length * FRAME_MS >= maxUtteranceMs
     ) {
       this.finish();
@@ -231,9 +268,14 @@ export class SileroVad {
       this.o.onFrame?.({ state: 'idle', voicedMs: 0, quietMs: 0, prob: 0 });
       return;
     }
-    const pcm = new Float32Array(frames.length * FRAME_SAMPLES);
-    frames.forEach((f, i) => pcm.set(f, i * FRAME_SAMPLES));
+    const pcm = this.joinFrames(frames);
     this.o.onUtterance?.(pcm);
     this.o.onFrame?.({ state: 'idle', voicedMs: 0, quietMs: 0, prob: 0 });
+  }
+
+  private joinFrames(frames: readonly Float32Array[]): Float32Array {
+    const pcm = new Float32Array(frames.length * FRAME_SAMPLES);
+    frames.forEach((f, i) => pcm.set(f, i * FRAME_SAMPLES));
+    return pcm;
   }
 }
