@@ -67,7 +67,7 @@
   let detector: VoiceActivityDetector | null = null;
   // Silero (desktop only). When it is not running, the RMS detector above behaves exactly as before.
   let silero: SileroVad | null = null;
-  const bargePolicy = new BargeInPolicy();
+  const bargePolicy = new BargeInPolicy({ confirmMs: 280 });
   let callGeneration = 0;
   // Per-turn bookkeeping for merging utterances and for barge-in.
   let carryAudio: Float32Array | null = null;
@@ -407,8 +407,7 @@
           setStageTiming('live_final', liveResult.finalMs);
         } catch (error) {
           if (!isLive()) return;
-          liveFallbackNote =
-            `Live STT မအောင်မြင်လို့ Cloud STT သို့ ပြောင်းသုံးထားသည်: ${errorText(error)}`;
+          liveFallbackNote = `Live STT မအောင်မြင်လို့ Cloud STT သို့ ပြောင်းသုံးထားသည်: ${errorText(error)}`;
         }
       }
 
@@ -416,12 +415,11 @@
         ? await (async () => {
             callbacks.onTranscript(liveTranscript);
             if (!isLive()) return { transcript: '', answer: '', note: liveFallbackNote };
-            await chatService.sendMessageStream(
-              transcript,
-              callbacks.onAnswer,
-              history,
-              { systemPrompt: PHONE_SYSTEM_PROMPT, signal: turn.signal },
-            );
+            await chatService.sendMessageStream(transcript, callbacks.onAnswer, history, {
+              systemPrompt: PHONE_SYSTEM_PROMPT,
+              signal: turn.signal,
+              minimalThinking: true,
+            });
             return { transcript, answer, note: liveFallbackNote };
           })()
         : await directAudio.answer(pcm, sampleRate, {

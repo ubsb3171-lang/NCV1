@@ -8,6 +8,7 @@ pub mod textnorm;
 
 use std::path::{Path, PathBuf};
 
+use ort::session::builder::GraphOptimizationLevel;
 use ort::session::Session;
 use ort::value::Tensor;
 
@@ -16,7 +17,7 @@ pub use frontend::{Frontend, Plan};
 pub type Result<T> = std::result::Result<T, String>;
 
 const LANGUAGE_BURMESE: i64 = 6;
-const SENTENCE_PAUSE: f32 = 0.30;
+const SENTENCE_PAUSE: f32 = 0.14;
 
 pub struct Paths {
     /// burmese_real_id_map_v5.json, G2P.fst, ipa_phoneme.syms, en_g2p_checkpoint20.npz
@@ -78,9 +79,13 @@ impl Tts {
             length: setting("length_scale", 1.0),
             noise_w: setting("noise_w", 0.8),
         };
+        let intra_threads = std::thread::available_parallelism()
+            .map_or(2, |n| (n.get() / 2).clamp(2, 4));
         let session = Session::builder()
             .map_err(|e| e.to_string())?
-            .with_intra_threads(1)
+            .with_optimization_level(GraphOptimizationLevel::Level3)
+            .map_err(|e| e.to_string())?
+            .with_intra_threads(intra_threads)
             .map_err(|e| e.to_string())?
             .with_inter_threads(1)
             .map_err(|e| e.to_string())?

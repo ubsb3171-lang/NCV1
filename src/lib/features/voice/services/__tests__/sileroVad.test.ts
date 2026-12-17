@@ -165,4 +165,15 @@ describe('SileroVad', () => {
     await settle();
     expect(events.failure).toHaveBeenCalledTimes(1);
   });
+
+  it('ends brief utterances sooner using shortSilenceMs', async () => {
+    const { vad, events } = make({
+      silenceMs: 640,
+      shortSilenceMs: 320,
+      shortUtteranceMs: 1_000,
+    });
+    vad.push(audio([...speech(10), ...quiet(10)]));
+    await settle();
+    expect(events.utterance).toHaveBeenCalledTimes(1);
+  });
 });

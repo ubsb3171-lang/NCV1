@@ -8,7 +8,7 @@
  * - In browser mode, falls back to minimal REST fetch when SDK fetch fails.
  */
 
-import { GoogleGenAI, type Content } from '@google/genai';
+import { GoogleGenAI, type Content, type ThinkingLevel } from '@google/genai';
 import { logger } from '$lib/utils/logger';
 import { GEMINI_MODELS } from './geminiModels';
 import { count as countMetric } from '$lib/features/voice/services/callMetrics';
@@ -117,11 +117,22 @@ function buildContents(userMessage: string, history: ConversationTurn[] = []): C
   return contents;
 }
 
-function buildRestRequestBody(contents: Content[], systemPrompt?: string): Record<string, unknown> {
+function thinkingLevelForModel(model: string): ThinkingLevel {
+  return (model.includes('flash-lite') ? 'MINIMAL' : 'LOW') as ThinkingLevel;
+}
+
+function buildRestRequestBody(
+  contents: Content[],
+  systemPrompt?: string,
+  thinkingLevel?: ThinkingLevel,
+): Record<string, unknown> {
   const body: Record<string, unknown> = { contents };
   const trimmedSystem = systemPrompt?.trim();
   if (trimmedSystem) {
     body.systemInstruction = { parts: [{ text: trimmedSystem }] };
+  }
+  if (thinkingLevel) {
+    body.generationConfig = { thinkingConfig: { thinkingLevel } };
   }
   return body;
 }
@@ -333,13 +344,14 @@ async function generateContentStreamRestFallback(
   onChunk: (chunk: string) => void,
   systemPrompt?: string,
   signal?: AbortSignal,
+  thinkingLevel?: ThinkingLevel,
 ): Promise<string> {
   const res = await fetch(
     `${GEMINI_API_BASE}/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(apiKey)}`,
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(buildRestRequestBody(contents, systemPrompt)),
+      body: JSON.stringify(buildRestRequestBody(contents, systemPrompt, thinkingLevel)),
       // Only attach `signal` when one was supplied, so existing callers send the same request as before.
       ...(signal ? { signal } : {}),
     },
@@ -473,6 +485,7 @@ export async function generateContentStream(
   systemPrompt?: string,
   history: ConversationTurn[] = [],
   signal?: AbortSignal,
+  options?: { minimalThinking?: boolean },
 ): Promise<string> {
   if (signal?.aborted) throw createAbortError();
   const contents = buildContents(userMessage, history);
@@ -483,17 +496,19 @@ export async function generateContentStream(
 
   const ai = getGenAI(apiKey);
   let lastError: unknown;
-
-  // `config` stays `undefined` unless a system prompt or abort signal is supplied (unchanged default).
-  const streamConfig =
-    systemPrompt || signal
-      ? {
-          ...(systemPrompt ? { systemInstruction: systemPrompt } : {}),
-          ...(signal ? { abortSignal: signal } : {}),
-        }
-      : undefined;
+  const minimalThinking = Boolean(options?.minimalThinking);
 
   for (const model of GEMINI_MODELS) {
+    const thinkingLevel = minimalThinking ? thinkingLevelForModel(model) : undefined;
+    // `config` stays `undefined` unless a system prompt, abort signal, or thinkingLevel is supplied.
+    const streamConfig =
+      systemPrompt || signal || thinkingLevel
+        ? {
+            ...(systemPrompt ? { systemInstruction: systemPrompt } : {}),
+            ...(signal ? { abortSignal: signal } : {}),
+            ...(thinkingLevel ? { thinkingConfig: { thinkingLevel } } : {}),
+          }
+        : undefined;
     let responseText = '';
     const emitChunk = (chunk: string) => {
       // After an abort, late chunks must never reach the caller.
@@ -547,6 +562,7 @@ export async function generateContentStream(
               contents,
               systemPrompt: systemPrompt ?? null,
               onChunk: channel,
+              ...(thinkingLevel ? { thinkingLevel } : {}),
             });
             if (signal?.aborted) throw createAbortError();
           } else {
@@ -557,6 +573,7 @@ export async function generateContentStream(
               emitChunk,
               systemPrompt,
               signal,
+              thinkingLevel,
             );
           }
           return response;

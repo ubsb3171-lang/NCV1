@@ -35,6 +35,10 @@ export interface SileroOptions {
   minUtteranceMs?: number;
   /** quiet needed to end an utterance */
   silenceMs?: number;
+  /** shorter quiet wait when the utterance has been brief so far */
+  shortSilenceMs?: number;
+  /** utterances up to this voiced duration use shortSilenceMs */
+  shortUtteranceMs?: number;
   maxUtteranceMs?: number;
   preRollMs?: number;
   /** frames sent to the model per call (more = fewer IPC calls, more latency) */
@@ -57,6 +61,8 @@ export class SileroVad {
       | 'minSpeechMs'
       | 'minUtteranceMs'
       | 'silenceMs'
+      | 'shortSilenceMs'
+      | 'shortUtteranceMs'
       | 'maxUtteranceMs'
       | 'preRollMs'
       | 'batchFrames'
@@ -86,7 +92,9 @@ export class SileroVad {
       endThreshold: 0.35,
       minSpeechMs: 96,
       minUtteranceMs: 240,
-      silenceMs: 800,
+      silenceMs: 580,
+      shortSilenceMs: 450,
+      shortUtteranceMs: 1_200,
       maxUtteranceMs: 18_000,
       preRollMs: 256,
       batchFrames: 2,
@@ -175,7 +183,15 @@ export class SileroVad {
   }
 
   private step(frame: Float32Array, prob: number): void {
-    const { startThreshold, endThreshold, minSpeechMs, silenceMs, maxUtteranceMs } = this.o;
+    const {
+      startThreshold,
+      endThreshold,
+      minSpeechMs,
+      silenceMs,
+      shortSilenceMs,
+      shortUtteranceMs,
+      maxUtteranceMs,
+    } = this.o;
 
     if (!this.speaking) {
       this.ring.push(frame);
@@ -205,8 +221,12 @@ export class SileroVad {
     }
     this.emitFrame(prob);
 
+    const targetSilenceMs =
+      this.voicedFrames * FRAME_MS <= shortUtteranceMs
+        ? Math.min(silenceMs, shortSilenceMs)
+        : silenceMs;
     if (
-      this.quietFrames * FRAME_MS >= silenceMs ||
+      this.quietFrames * FRAME_MS >= targetSilenceMs ||
       this.buffer.length * FRAME_MS >= maxUtteranceMs
     ) {
       this.finish();

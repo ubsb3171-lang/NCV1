@@ -6,19 +6,36 @@ const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
 
 /** ။ ! ? newline သို့ "." + space မှာ စာကြောင်းဆုံး ("2.5" ကို မဖြတ်) */
 const SENTENCE = /^[\s\S]*?(?:[။!?\n]|\.(?=\s))/;
+/** ပထမဆုံး chunk အတွက် clause ခွဲဖတ်ရန် (စကားသံ စထွက်ချိန် မြန်စေရန်) */
+const FIRST_CLAUSE_MIN = 24;
+const FIRST_CLAUSE_MAX = 96;
+const CLAUSE_BREAK = /[၊,;:\u2014]/;
 /** အဆုံးသတ် မပါဘဲ ဒီထက်ရှည်ရင် ၊ space သို့ syllable အစမှာ ဖြတ် (Rust limit 2000) */
 const LONG = 600;
 /** မြန်မာ syllable အစ။ syllable အလယ်မှာ ဖြတ်မိရင် အဲ့အပိုင်း အသံမထွက်ပါ */
 const SYLLABLE = /(?<!\u1039)[\u1000-\u102a\u103f](?![\u1037]?[\u103a\u1039])/g;
 
-function cutPoint(text: string): number {
-  const head = text.slice(0, LONG);
+function cutPoint(text: string, limit = LONG): number {
+  const head = text.slice(0, limit);
   const soft = Math.max(head.lastIndexOf('၊'), head.lastIndexOf(' ')) + 1;
   if (soft > 0) return soft;
-  const starts = [...text.slice(0, LONG + 3).matchAll(SYLLABLE)]
+  const starts = [...text.slice(0, limit + 3).matchAll(SYLLABLE)]
     .map((match) => match.index)
-    .filter((index) => index > 0 && index <= LONG);
-  return starts.at(-1) ?? LONG;
+    .filter((index) => index > 0 && index <= limit);
+  return starts.at(-1) ?? limit;
+}
+
+function firstClauseCutPoint(text: string): number {
+  if (text.length < FIRST_CLAUSE_MIN) return 0;
+  for (let i = FIRST_CLAUSE_MIN; i < Math.min(text.length, FIRST_CLAUSE_MAX); i++) {
+    if (CLAUSE_BREAK.test(text[i]) && /[\p{L}\p{N}]/u.test(text.slice(0, i + 1))) {
+      return i + 1;
+    }
+  }
+  if (text.length >= FIRST_CLAUSE_MAX) {
+    return cutPoint(text, FIRST_CLAUSE_MAX);
+  }
+  return 0;
 }
 
 export interface TtsSentenceEvent {
@@ -44,6 +61,7 @@ class TtsService {
   private nextStart = 0;
   private pending = '';
   private sentenceIndex = 0;
+  private firstClausePending = true;
   private volume = 1;
 
   /** barge-in မှာ အသံကို ခဏ ချ (0..1)။ stop() ဒါမှမဟုတ် စကားပြောအသစ် စရင် 1 ပြန်ဖြစ် */
@@ -71,6 +89,9 @@ class TtsService {
     for (;;) {
       const match = SENTENCE.exec(this.pending);
       let end = match?.[0].length ?? 0;
+      if (!end && this.firstClausePending) {
+        end = firstClauseCutPoint(this.pending);
+      }
       if (!end || end > LONG) {
         if (this.pending.length <= LONG) break;
         end = cutPoint(this.pending);
@@ -85,6 +106,7 @@ class TtsService {
     const turn = this.turn;
     this.enqueue(this.pending);
     this.pending = '';
+    this.firstClausePending = true;
     await this.queue; // synthesize အားလုံး ပြီး (ဝါကျတိုင်းကို အစီအစဉ်ချပြီးသား)
     await this.whenIdle(turn); // ဖွင့်လက်စ အသံ ဆုံးတဲ့အထိ စောင့်
   }
@@ -108,6 +130,7 @@ class TtsService {
     });
     this.nextStart = 0;
     this.sentenceIndex = 0;
+    this.firstClausePending = true;
     this.setVolume(1, 0);
     this.releaseIdleWaiters();
   }
@@ -125,6 +148,7 @@ class TtsService {
 
   private enqueue(sentence: string): void {
     if (!/[\p{L}\p{N}]/u.test(sentence)) return; // သင်္ကေတချည်း
+    this.firstClausePending = false;
     if (!isTauri) {
       this.onError(new Error('Voice က desktop app မှာသာ ရပါသည်'));
       return;
@@ -149,7 +173,7 @@ class TtsService {
     const sampleRate = new DataView(data).getUint32(0, true);
     const samples = new Float32Array(data, 8);
     if (!samples.length) return;
-    const context = (this.context ??= new AudioContext());
+    const context = (this.context ??= new AudioContext({ sampleRate }));
     if (context.state === 'suspended') await context.resume();
     if (turn !== this.turn) return;
     const buffer = context.createBuffer(1, samples.length, sampleRate);

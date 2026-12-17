@@ -29,10 +29,15 @@ const gainNode = {
   connect: vi.fn(),
 };
 
+const contextOptions: Array<AudioContextOptions | undefined> = [];
+
 class FakeAudioContext {
   state = 'running';
   currentTime = 0;
   destination = {};
+  constructor(options?: AudioContextOptions) {
+    contextOptions.push(options);
+  }
   resume = async () => {};
   createBuffer(_c: number, length: number, rate: number) {
     return { duration: length / rate, copyToChannel: vi.fn() };
@@ -67,6 +72,7 @@ const flushMicrotasks = () => new Promise((r) => setTimeout(r, 0));
 describe('ttsService', () => {
   beforeEach(() => {
     sources.length = 0;
+    contextOptions.length = 0;
     invokeMock.mockReset();
     invokeMock.mockImplementation(async () => wav());
     gainNode.gain.linearRampToValueAtTime.mockClear();
@@ -136,6 +142,22 @@ describe('ttsService', () => {
     expect(gainNode.gain.linearRampToValueAtTime).toHaveBeenLastCalledWith(0.25, 0.1);
     tts.stop();
     expect(gainNode.gain.linearRampToValueAtTime).toHaveBeenLastCalledWith(1, 0);
+  });
+
+  it('splits the first clause at a comma before the sentence ends and matches AudioContext sampleRate', async () => {
+    const tts = await loadTts();
+    tts.push('This is a fairly long opening clause, and it continues on');
+    await flushMicrotasks();
+    expect(invokeMock).toHaveBeenCalledTimes(1);
+    expect(invokeMock).toHaveBeenCalledWith('tts_synthesize', {
+      text: 'This is a fairly long opening clause,',
+    });
+    expect(contextOptions[0]).toEqual({ sampleRate: 10 });
+    tts.push(' until the end.');
+    void tts.flush();
+    await flushMicrotasks();
+    expect(invokeMock).toHaveBeenCalledTimes(2);
+    tts.stop();
   });
 
   it('reports a desktop-only error in a plain browser', async () => {

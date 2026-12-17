@@ -289,4 +289,32 @@ describe('geminiService', () => {
       expect(globalThis.fetch).not.toHaveBeenCalled();
     });
   });
+
+  describe('minimalThinking option', () => {
+    it('uses MINIMAL on flash-lite and LOW when falling back to 3.8-flash', async () => {
+      generateContentStreamMock
+        .mockRejectedValueOnce(Object.assign(new Error('quota'), { status: 429 }))
+        .mockRejectedValueOnce(Object.assign(new Error('quota'), { status: 429 }))
+        .mockResolvedValueOnce(
+          (async function* () {
+            yield { text: 'fast reply' };
+          })(),
+        );
+
+      const reply = await generateContentStream('hi', () => {}, 'Phone', [], undefined, {
+        minimalThinking: true,
+      });
+
+      expect(reply).toBe('fast reply');
+      expect(generateContentStreamMock.mock.calls[0][0].config.thinkingConfig).toEqual({
+        thinkingLevel: 'MINIMAL',
+      });
+      expect(generateContentStreamMock.mock.calls[1][0].config.thinkingConfig).toEqual({
+        thinkingLevel: 'MINIMAL',
+      });
+      expect(generateContentStreamMock.mock.calls[2][0].config.thinkingConfig).toEqual({
+        thinkingLevel: 'LOW',
+      });
+    });
+  });
 });
