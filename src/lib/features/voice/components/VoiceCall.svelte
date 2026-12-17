@@ -3,7 +3,7 @@
   import type { ConversationTurn } from '$lib/features/chat/services/geminiService';
   import { resetCloudStt } from '../services/speechToText';
   import { directAudio, resetDirectAudio } from '../services/directAudio';
-  import { liveStt, resetLiveStt } from '../services/liveStt';
+  import { liveStt, resetLiveStt, warmupLiveStt } from '../services/liveStt';
   import { chatService } from '$lib/features/chat/services/chatService';
   import { tts } from '../services/ttsService';
   import { VoiceActivityDetector } from '../services/voiceActivity';
@@ -14,6 +14,7 @@
     count,
     mark,
     markOnce,
+    recordLiveTurn,
     setTurnAudio,
     since,
   } from '../services/callMetrics';
@@ -160,6 +161,8 @@
         return;
       }
       microphone = stream;
+      // Open the Live STT socket while the audio graph starts, so the first utterance does not pay for it.
+      if (voiceSettings.sttMode === 'live') void warmupLiveStt();
 
       await context.resume();
       if (!isCurrentCall(generation)) return;
@@ -392,11 +395,17 @@
       let liveTranscript = '';
       if (voiceSettings.sttMode === 'live') {
         try {
-          liveTranscript = (await liveStt.transcribe(pcm, sampleRate, turn.signal)).text;
+          const live = await liveStt.transcribe(pcm, sampleRate, turn.signal);
+          liveTranscript = live.text;
+          recordLiveTurn({
+            model: live.model,
+            connectMs: live.connectMs,
+            firstInterimMs: live.firstInterimMs,
+            finalMs: live.finalMs,
+          });
         } catch (error) {
           if (!isLive()) return;
-          liveFallbackNote =
-            `Live STT မအောင်မြင်လို့ Cloud STT သို့ ပြောင်းသုံးထားသည်: ${errorText(error)}`;
+          liveFallbackNote = `Live STT မအောင်မြင်လို့ Cloud STT သို့ ပြောင်းသုံးထားသည်: ${errorText(error)}`;
         }
       }
 
@@ -404,12 +413,11 @@
         ? await (async () => {
             callbacks.onTranscript(liveTranscript);
             if (!isLive()) return { transcript: '', answer: '', note: liveFallbackNote };
-            await chatService.sendMessageStream(
-              transcript,
-              callbacks.onAnswer,
-              history,
-              { systemPrompt: PHONE_SYSTEM_PROMPT, signal: turn.signal },
-            );
+            count('chat_request');
+            await chatService.sendMessageStream(transcript, callbacks.onAnswer, history, {
+              systemPrompt: PHONE_SYSTEM_PROMPT,
+              signal: turn.signal,
+            });
             return { transcript, answer, note: liveFallbackNote };
           })()
         : await directAudio.answer(pcm, sampleRate, {
