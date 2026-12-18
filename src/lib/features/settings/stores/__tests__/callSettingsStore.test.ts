@@ -20,6 +20,8 @@ describe('CallSettingsStore', () => {
     expect(JSON.parse(localStorage.getItem(CALL_SETTINGS_STORAGE_KEY) ?? '{}')).toEqual({
       bargeIn: true,
       vadMode: 'rms',
+      bargeInMode: 'classic',
+      smartBargeInDryRun: false,
     });
     const again = new CallSettingsStore();
     expect(again.bargeIn).toBe(true);
@@ -42,6 +44,15 @@ describe('CallSettingsStore', () => {
     const s = new CallSettingsStore();
     expect(s.bargeIn).toBe(true);
     expect(s.vadMode).toBe('auto');
+  });
+
+  it('defaults smart mode to classic and restores smart opt-in', () => {
+    const s = new CallSettingsStore();
+    expect(s.bargeInMode).toBe('classic');
+    s.setBargeInMode('smart');
+    s.setSmartBargeInDryRun(true);
+    expect(new CallSettingsStore().bargeInMode).toBe('smart');
+    expect(new CallSettingsStore().smartBargeInDryRun).toBe(true);
   });
 
   it('keeps the choice for the session when storage throws', () => {

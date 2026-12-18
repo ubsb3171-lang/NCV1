@@ -12,6 +12,8 @@ const FIRST_CLAUSE_MAX = 96;
 const CLAUSE_BREAK = /[၊,;:\u2014]/;
 /** အဆုံးသတ် မပါဘဲ ဒီထက်ရှည်ရင် ၊ space သို့ syllable အစမှာ ဖြတ် (Rust limit 2000) */
 const LONG = 600;
+export const TTS_BASE_GAIN = 1.15;
+export const TTS_BOOST_GAIN = 1.3;
 /** မြန်မာ syllable အစ။ syllable အလယ်မှာ ဖြတ်မိရင် အဲ့အပိုင်း အသံမထွက်ပါ */
 const SYLLABLE = /(?<!\u1039)[\u1000-\u102a\u103f](?![\u1037]?[\u103a\u1039])/g;
 
@@ -53,6 +55,7 @@ class TtsService {
 
   private context: AudioContext | null = null;
   private master: GainNode | null = null;
+  private limiter: DynamicsCompressorNode | null = null;
   private workletNode: AudioWorkletNode | null = null;
   private workletSetup: Promise<AudioWorkletNode | null> | null = null;
   private workletSegments = new Map<number, { turn: number; index: number; text: string }>();
@@ -73,7 +76,12 @@ class TtsService {
 
   /** barge-in မှာ အသံကို ခဏ ချ (0..1)။ stop() ဒါမှမဟုတ် စကားပြောအသစ် စရင် 1 ပြန်ဖြစ် */
   setVolume(value: number, rampMs = 60): void {
-    this.volume = Math.min(1, Math.max(0, value));
+    this.setGain(Math.min(1, Math.max(0, value)), rampMs);
+  }
+
+  /** Smart barge-in gain. Values above 1 are limited before the destination. */
+  setGain(value: number, rampMs = 60): void {
+    this.volume = Math.min(1.3, Math.max(0, value));
     const context = this.context;
     const master = this.master;
     if (!context || !master) return;
@@ -202,7 +210,18 @@ class TtsService {
     if (!this.master) {
       this.master = context.createGain();
       this.master.gain.value = this.volume;
-      this.master.connect(context.destination);
+      if (typeof context.createDynamicsCompressor === 'function') {
+        this.limiter = context.createDynamicsCompressor();
+        this.limiter.threshold.value = -6;
+        this.limiter.knee.value = 6;
+        this.limiter.ratio.value = 12;
+        this.limiter.attack.value = 0.003;
+        this.limiter.release.value = 0.1;
+        this.master.connect(this.limiter);
+        this.limiter.connect(context.destination);
+      } else {
+        this.master.connect(context.destination);
+      }
     }
     return this.master;
   }

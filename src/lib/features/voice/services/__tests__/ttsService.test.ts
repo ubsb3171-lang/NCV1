@@ -144,6 +144,18 @@ describe('ttsService', () => {
     expect(gainNode.gain.linearRampToValueAtTime).toHaveBeenLastCalledWith(1, 0);
   });
 
+  it('setGain supports smart boost values without changing classic clamp', async () => {
+    const tts = await loadTts();
+    tts.push('One.');
+    void tts.flush();
+    await flushMicrotasks();
+    tts.setGain(1.3, 80);
+    expect(gainNode.gain.linearRampToValueAtTime).toHaveBeenLastCalledWith(1.3, 0.08);
+    tts.setVolume(1.8, 100);
+    expect(gainNode.gain.linearRampToValueAtTime).toHaveBeenLastCalledWith(1, 0.1);
+    tts.stop();
+  });
+
   it('splits the first clause at a comma before the sentence ends and matches AudioContext sampleRate', async () => {
     const tts = await loadTts();
     tts.push('This is a fairly long opening clause, and it continues on');

@@ -82,7 +82,10 @@ export interface SpokenAnswer {
 }
 
 function normalise(text: string): string {
-  return text.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+  return text
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, '');
 }
 
 function bigrams(text: string): Set<string> {
@@ -111,4 +114,20 @@ export function isTranscriptEcho(
     if (dice >= 0.75) return true;
   }
   return false;
+}
+
+/** Smart mode: compare against every sentence Nova has spoken in the current answer. */
+export function isTranscriptEchoAgainstAnswer(
+  transcript: string,
+  answerText: string,
+  minimumLength = 12,
+): boolean {
+  const text = normalise(transcript);
+  const target = normalise(answerText);
+  if (text.length < minimumLength || target.length < minimumLength) return false;
+  const left = bigrams(text);
+  const right = bigrams(target);
+  let overlap = 0;
+  for (const gram of left) if (right.has(gram)) overlap++;
+  return (2 * overlap) / (left.size + right.size) >= 0.75;
 }

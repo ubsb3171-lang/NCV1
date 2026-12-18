@@ -49,12 +49,21 @@
     </button>
     <button
       class="toggle-btn gesture-hoverable"
-      class:active={callSettings.bargeIn}
+      class:active={callSettings.bargeIn && callSettings.bargeInMode === 'classic'}
       type="button"
-      aria-pressed={callSettings.bargeIn}
-      onclick={() => callSettings.setBargeIn(true)}
+      aria-pressed={callSettings.bargeIn && callSettings.bargeInMode === 'classic'}
+      onclick={() => callSettings.setBargeInMode('classic')}
     >
-      On
+      Classic
+    </button>
+    <button
+      class="toggle-btn gesture-hoverable"
+      class:active={callSettings.bargeIn && callSettings.bargeInMode === 'smart'}
+      type="button"
+      aria-pressed={callSettings.bargeIn && callSettings.bargeInMode === 'smart'}
+      onclick={() => callSettings.setBargeInMode('smart')}
+    >
+      Smart
     </button>
   </div>
   {#if callSettings.bargeIn && callSettings.vadMode === 'rms'}

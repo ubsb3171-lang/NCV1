@@ -7,8 +7,9 @@ const speaking = (voicedMs: number, quietMs = 0): VadFrameInfo => ({
   voicedMs,
   quietMs,
   prob: 0.9,
+  rmsDb: -20,
 });
-const idle: VadFrameInfo = { state: 'idle', voicedMs: 0, quietMs: 0, prob: 0.01 };
+const idle: VadFrameInfo = { state: 'idle', voicedMs: 0, quietMs: 0, prob: 0.01, rmsDb: -60 };
 
 describe('BargeInPolicy', () => {
   it('does nothing while idle', () => {

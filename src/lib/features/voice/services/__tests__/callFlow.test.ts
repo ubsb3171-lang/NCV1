@@ -4,6 +4,7 @@ import {
   concatPcm,
   heardText,
   isTranscriptEcho,
+  isTranscriptEchoAgainstAnswer,
   mergeTranscripts,
   shouldFeedVad,
   trimTrailingSilence,
@@ -64,7 +65,9 @@ describe('callFlow', () => {
   it('drops English and Burmese echoes without dropping short real replies', () => {
     const answers = [{ text: 'The weather is sunny today.', at: 100 }];
     expect(isTranscriptEcho('the weather is sunny today', answers, 200)).toBe(true);
-    expect(isTranscriptEcho('ယနေ့ ရာသီဥတု ပူပါသည်', [{ text: 'ယနေ့ ရာသီဥတု ပူပါသည်', at: 100 }], 200)).toBe(true);
+    expect(
+      isTranscriptEcho('ယနေ့ ရာသီဥတု ပူပါသည်', [{ text: 'ယနေ့ ရာသီဥတု ပူပါသည်', at: 100 }], 200),
+    ).toBe(true);
     expect(isTranscriptEcho('ဟုတ်', answers, 200)).toBe(false);
   });
 
@@ -73,5 +76,15 @@ describe('callFlow', () => {
     expect(isTranscriptEcho('remember to call me tomorrow', answers, 200)).toBe(true);
     expect(isTranscriptEcho('What is for dinner?', answers, 200)).toBe(false);
     expect(isTranscriptEcho('Please remember to call me tomorrow.', answers, 4_000)).toBe(false);
+  });
+
+  it('compares smart transcripts with the whole current answer', () => {
+    expect(
+      isTranscriptEchoAgainstAnswer(
+        'The weather is sunny today',
+        'The weather is sunny today and tomorrow.',
+      ),
+    ).toBe(true);
+    expect(isTranscriptEchoAgainstAnswer('ဟုတ်', 'ယနေ့ ရာသီဥတု ပူပါသည်')).toBe(false);
   });
 });

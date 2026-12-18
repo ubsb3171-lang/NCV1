@@ -26,12 +26,18 @@
     concatPcm,
     heardText,
     isTranscriptEcho,
+    isTranscriptEchoAgainstAnswer,
     mergeTranscripts,
     shouldFeedVad,
     trimTrailingSilence,
     type CallPhase,
     type SpokenAnswer,
   } from '../services/callFlow';
+  import { EchoFloor } from '../services/echoFloor';
+  import { SmartBargeIn } from '../services/smartBargeIn';
+  import { matchesHardStop } from '../services/hardStop';
+  import { OverheardBuffer } from '../services/overheardBuffer';
+  import { parseDecisionTag } from '../services/decisionTag';
   import { callSettings } from '$lib/features/settings/stores/callSettingsStore.svelte';
   import { voiceSettings } from '$lib/features/settings/stores/voiceSettingsStore.svelte';
   import ChatWindow from '$lib/features/chat/components/ChatWindow.svelte';
@@ -47,12 +53,16 @@
   const EARLY_ENDPOINT_PUNCTUATION = /[။!?.]$/;
   /** Nova's volume while a possible interruption is being confirmed. */
   const DUCK_VOLUME = 0.25;
+  const SMART_BASE_GAIN = 1.15;
+  const SMART_BOOST_GAIN = 1.3;
+  const SMART_DECISION_MS = 4_000;
   /** Phone only: short spoken-style answers. Sent as the 3rd (systemPrompt) argument; Chat is unaffected. */
   const PHONE_SYSTEM_PROMPT =
     'You are in a live voice phone call. Reply in the same language the user speaks. ' +
     'Keep answers short and conversational (one to three sentences) unless asked for detail. ' +
     'Write plain spoken text only: no Markdown, no bullet lists, no headings, no emoji, no code blocks. ' +
     'If the user continues or corrects an earlier message that was not answered yet, answer the combined request. ' +
+    'Lines beginning "[overheard, not addressed to you]" are session memory only; use them only if the user asks about them. ' +
     'An assistant message ending with [interrupted by the user] was cut off while speaking; do not repeat what was already said unless asked, answer the newest message directly, and continue from where it stopped when asked.';
 
   let phase = $state<CallPhase>('idle');
@@ -73,6 +83,9 @@
   // Silero (desktop only). When it is not running, the RMS detector above behaves exactly as before.
   let silero: SileroVad | null = null;
   const bargePolicy = new BargeInPolicy({ confirmMs: 280 });
+  const echoFloor = new EchoFloor();
+  const smartBarge = new SmartBargeIn({ confirmMs: 280 });
+  const overheard = new OverheardBuffer();
   let callGeneration = 0;
   // Per-turn bookkeeping for merging utterances and for barge-in.
   let carryAudio: Float32Array | null = null;
@@ -88,6 +101,9 @@
   let lastQuietMs = 0;
   let sentenceHooked = false;
   let activeLiveStream: LiveSttStream | null = null;
+  let shadowLiveStream: LiveSttStream | null = null;
+  let shadowPcm = new Float32Array(0);
+  let smartDebug = $state('');
   let liveInterimText = $state('');
   const turns = createTurnManager();
   let previousTtsErrorHandler: ((error: unknown) => void) | null = null;
@@ -138,6 +154,10 @@
     spokenAnswers = [];
     lastTtsEndedAt = 0;
     cancelActiveLiveStream();
+    cancelShadowLiveStream();
+    smartBarge.reset();
+    echoFloor.reset();
+    overheard.clear();
     bargePolicy.reset();
     if (!sentenceHooked) {
       previousOnSentence = tts.onSentence;
@@ -145,6 +165,10 @@
     }
     tts.onSentence = (event) => {
       if (event.type !== 'start') return;
+      if (callSettings.bargeInMode === 'smart') {
+        tts.setGain(SMART_BASE_GAIN);
+        echoFloor.startTurn(performance.now(), -50);
+      }
       startedSentences.push(event.text);
       spokenAnswers = [...spokenAnswers, { text: event.text, at: performance.now() }].slice(-2);
       markOnce('first_audio');
@@ -268,12 +292,19 @@
         if (wasListening) startLiveSpeechStream(initialPcm, generation);
       },
       onSpeechFrame: (frame) => {
-        if (isCurrentCall(generation)) activeLiveStream?.push(frame);
+        if (isCurrentCall(generation)) {
+          activeLiveStream?.push(frame);
+          shadowLiveStream?.push(frame);
+        }
       },
       onFrame: (info) => {
         if (isCurrentCall(generation)) handleVadFrame(info, generation);
       },
       onUtterance: (pcm) => {
+        if (phase === 'speaking' && callSettings.bargeInMode === 'smart') {
+          void finishShadowCapture(pcm, generation);
+          return;
+        }
         // Only a "listening" call takes a new utterance; echo of Nova's own voice is dropped.
         const stream = activeLiveStream;
         activeLiveStream = null;
@@ -357,11 +388,39 @@
       activeLiveStream.abort();
       activeLiveStream = null;
     }
+
     liveInterimText = '';
+  }
+
+  function cancelShadowLiveStream() {
+    shadowLiveStream?.abort();
+    shadowLiveStream = null;
+    shadowPcm = new Float32Array(0);
   }
 
   function handleVadFrame(info: VadFrameInfo, generation: number) {
     lastQuietMs = info.quietMs;
+    if (callSettings.bargeInMode === 'smart' && phase === 'speaking') {
+      const now = performance.now();
+      const candidate = info.state === 'speaking';
+      echoFloor.observe(info.rmsDb, now, candidate);
+      if (candidate && echoFloor.isAboveFloor(info.rmsDb, now)) {
+        count('barge_candidate');
+        if (smartBarge.candidate(info.voicedMs, now)) {
+          count('barge_confirmed');
+          count('shadow_started');
+          tts.setGain(SMART_BOOST_GAIN);
+          shadowPcm = silero?.currentPcm() ?? new Float32Array(0);
+          if (voiceSettings.sttMode === 'live' && typeof liveStt.beginStream === 'function') {
+            shadowLiveStream = liveStt.beginStream({ sampleRate: SAMPLE_RATE });
+            if (shadowPcm.length) shadowLiveStream.push(shadowPcm);
+          }
+        }
+      } else if (candidate) {
+        count('barge_below_floor');
+      }
+      return;
+    }
     if (
       phase === 'listening' &&
       activeLiveStream &&
@@ -379,6 +438,113 @@
     if (action === 'duck') tts.setVolume(DUCK_VOLUME);
     else if (action === 'unduck') tts.setVolume(1, 120);
     else if (action === 'interrupt') interruptSpeaking(generation);
+  }
+
+  async function finishShadowCapture(pcm: Float32Array, generation: number) {
+    const stream = shadowLiveStream;
+    shadowLiveStream = null;
+    smartBarge.endpoint();
+    if (!stream || !isCurrentCall(generation)) {
+      cancelShadowLiveStream();
+      return;
+    }
+    try {
+      const result = await stream.finish();
+      const transcript = result.text.trim();
+      if (!transcript) {
+        count('shadow_empty');
+        smartBarge.decide('absorb');
+        return;
+      }
+      const answerText = startedSentences.join('');
+      if (isTranscriptEchoAgainstAnswer(transcript, answerText)) {
+        count('barge_echo_text');
+        smartBarge.decide('absorb');
+        return;
+      }
+      if (callSettings.smartBargeInDryRun) {
+        smartDebug = `dry-run: ${transcript}`;
+        smartBarge.decide('absorb');
+        return;
+      }
+      if (matchesHardStop(transcript)) {
+        interruptSpeaking(generation);
+        await processUtterance(pcm, SAMPLE_RATE, generation, null, transcript);
+        smartBarge.decide('interrupt');
+        return;
+      }
+      await decideSmartTranscript(transcript, pcm, generation);
+    } catch {
+      smartBarge.decide('absorb');
+    }
+  }
+
+  async function decideSmartTranscript(transcript: string, pcm: Float32Array, generation: number) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), SMART_DECISION_MS);
+    let answer = '';
+    let tag: ReturnType<typeof parseDecisionTag> | null = null;
+    let interrupted = false;
+    try {
+      await chatService.sendMessageStream(
+        `Previous user question: ${turnTranscript}\nNova is saying: ${heardText(startedSentences)}\nNew utterance: ${transcript}`,
+        (chunk) => {
+          answer += chunk;
+          tag ??= parseDecisionTag(answer);
+          if (tag === 'answer' && !interrupted) {
+            interruptSpeaking(generation);
+            interrupted = true;
+            const clean = answer.replace(/^<IGNORE>/, '').trim();
+            if (clean) tts.push(clean);
+          } else if (interrupted) {
+            tts.push(chunk);
+          }
+        },
+        history,
+        {
+          systemPrompt:
+            PHONE_SYSTEM_PROMPT +
+            ' Reply with the first token exactly <IGNORE> if the new utterance is unrelated and not addressed to Nova. Otherwise answer directly, taking the previous question and partial Nova answer into account.',
+          signal: controller.signal,
+          minimalThinking: true,
+        },
+      );
+    } catch {
+      if (phase === 'speaking') {
+        overheard.add(transcript, 'ignore');
+        smartBarge.decide('absorb');
+      } else {
+        await processUtterance(pcm, SAMPLE_RATE, generation, null, transcript);
+        smartBarge.decide('passthrough');
+      }
+      return;
+    } finally {
+      clearTimeout(timer);
+    }
+    if (tag === 'ignore') {
+      overheard.add(transcript, 'ignore');
+      smartBarge.decide('absorb');
+      return;
+    }
+    if (!isCurrentCall(generation)) return;
+    if (!interrupted) interruptSpeaking(generation);
+    const clean = answer.replace(/^<IGNORE>/, '').trim();
+    if (!clean) {
+      overheard.add(transcript, 'ignore');
+      smartBarge.decide('absorb');
+      return;
+    }
+    const assistantIndex = messages.length;
+    messages = [
+      ...messages,
+      { role: 'user', text: transcript },
+      { role: 'assistant', text: clean },
+    ];
+    turnAssistantIndex = assistantIndex + 1;
+    history = [...history, { role: 'user', text: transcript }, { role: 'assistant', text: clean }];
+    tts.push(clean);
+    await tts.flush();
+    smartBarge.decide('interrupt');
   }
 
   /** Confirmed barge-in: stop Nova and remember only what the user actually heard. */
@@ -417,6 +583,7 @@
     sampleRate: number,
     generation: number,
     liveStream: LiveSttStream | null = null,
+    transcriptOverride?: string,
   ) {
     const turn = turns.begin();
     const isLive = () => isCurrentCall(generation) && turn.isCurrent();
@@ -485,7 +652,9 @@
       let liveFallbackNote = '';
       let liveTranscript = '';
       let liveFailed = false;
-      if (voiceSettings.sttMode === 'live') {
+      if (voiceSettings.sttMode === 'live' && transcriptOverride) {
+        liveTranscript = transcriptOverride;
+      } else if (voiceSettings.sttMode === 'live') {
         try {
           const live = liveStream
             ? await liveStream.finish(turn.signal)
@@ -523,7 +692,7 @@
             if (!isLive()) return { transcript: '', answer: '', note: liveFallbackNote };
             count('chat_request');
             await chatService.sendMessageStream(transcript, callbacks.onAnswer, history, {
-              systemPrompt: PHONE_SYSTEM_PROMPT,
+              systemPrompt: phoneSystemPrompt(),
               signal: turn.signal,
               minimalThinking: true,
             });
@@ -531,7 +700,7 @@
           })()
         : await directAudio.answer(pcm, sampleRate, {
             history,
-            systemPrompt: PHONE_SYSTEM_PROMPT,
+            systemPrompt: phoneSystemPrompt(),
             signal: turn.signal,
             priorText: carryText,
             callbacks,
@@ -581,6 +750,11 @@
     detector?.reset();
     silero?.reset();
     bargePolicy.reset();
+  }
+
+  function phoneSystemPrompt(): string {
+    const lines = overheard.lines();
+    return lines.length ? `${PHONE_SYSTEM_PROMPT}\n${lines.join('\n')}` : PHONE_SYSTEM_PROMPT;
   }
 
   function releaseAudio() {
@@ -705,6 +879,9 @@
     {#if errorMessage}
       <p class="call-error" role="alert">{errorMessage}</p>
     {/if}
+    {#if import.meta.env.DEV && smartDebug}
+      <p class="smart-debug">{smartDebug}</p>
+    {/if}
 
     <div
       class="conversation"
@@ -816,6 +993,13 @@
     color: #00f3ff;
     text-align: center;
     font-size: 0.8rem;
+  }
+
+  .smart-debug {
+    margin: 0;
+    color: rgba(164, 255, 207, 0.7);
+    font-size: 0.68rem;
+    overflow-wrap: anywhere;
   }
 
   .call-hint {

@@ -20,6 +20,8 @@ export interface VadFrameInfo {
   /** ms of consecutive non-voiced audio at the end (0 while talking) */
   quietMs: number;
   prob: number;
+  /** RMS level for this 32 ms frame, in dBFS. */
+  rmsDb: number;
 }
 
 export interface SileroOptions {
@@ -251,11 +253,19 @@ export class SileroVad {
   }
 
   private emitFrame(prob: number): void {
+    const frame = this.speaking ? this.buffer.at(-1) : this.ring.at(-1);
+    let sum = 0;
+    if (frame) {
+      for (const sample of frame) sum += sample * sample;
+    }
+    const rms = frame?.length ? Math.sqrt(sum / frame.length) : 0;
+    const rmsDb = rms > 0 ? 20 * Math.log10(rms) : -120;
     this.o.onFrame?.({
       state: this.speaking ? 'speaking' : 'idle',
       voicedMs: this.speaking ? this.voicedFrames * FRAME_MS : 0,
       quietMs: this.speaking ? this.quietFrames * FRAME_MS : 0,
       prob,
+      rmsDb,
     });
   }
 
@@ -265,12 +275,12 @@ export class SileroVad {
     this.clearMachine();
     if (voicedMs < this.o.minUtteranceMs) {
       this.o.onMisfire?.();
-      this.o.onFrame?.({ state: 'idle', voicedMs: 0, quietMs: 0, prob: 0 });
+      this.o.onFrame?.({ state: 'idle', voicedMs: 0, quietMs: 0, prob: 0, rmsDb: -120 });
       return;
     }
     const pcm = this.joinFrames(frames);
     this.o.onUtterance?.(pcm);
-    this.o.onFrame?.({ state: 'idle', voicedMs: 0, quietMs: 0, prob: 0 });
+    this.o.onFrame?.({ state: 'idle', voicedMs: 0, quietMs: 0, prob: 0, rmsDb: -120 });
   }
 
   private joinFrames(frames: readonly Float32Array[]): Float32Array {
