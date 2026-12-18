@@ -10,8 +10,8 @@ import { classifyGeminiError } from './geminiError';
  * To change the primary model, only this list needs to change.
  */
 export const LIVE_MODELS: readonly string[] = [
-  'gemini-3.5-transcribe-live',
   'gemini-transcribe-live-1',
+  'gemini-3.5-transcribe-live',
 ];
 const SAMPLE_RATE = 16_000;
 const CHUNK_SAMPLES = 1_600;

@@ -295,8 +295,8 @@ describe('liveStt rotation, deadline and warm-up', () => {
     vi.useRealTimers();
   });
 
-  it('puts gemini-3.5-transcribe-live first and gemini-transcribe-live-1 second', () => {
-    expect(LIVE_MODELS).toEqual(['gemini-3.5-transcribe-live', 'gemini-transcribe-live-1']);
+  it('puts gemini-transcribe-live-1 first and gemini-3.5-transcribe-live second', () => {
+    expect(LIVE_MODELS).toEqual(['gemini-transcribe-live-1', 'gemini-3.5-transcribe-live']);
   });
 
   it('moves to the next model at once when the first is refused for quota', async () => {
