@@ -1,5 +1,11 @@
-import { GoogleGenAI, Modality } from '@google/genai';
-import type { LiveCallbacks, LiveConnectConfig, LiveServerMessage, Session } from '@google/genai';
+import { GoogleGenAI, Modality, ThinkingLevel } from '@google/genai';
+import type {
+  LiveCallbacks,
+  LiveConnectConfig,
+  LiveServerContent,
+  LiveServerMessage,
+  Session,
+} from '@google/genai';
 import { getApiKey } from '$lib/features/chat/services/geminiService';
 import { count } from './callMetrics';
 import { classifyGeminiError } from './geminiError';
@@ -8,10 +14,24 @@ import { classifyGeminiError } from './geminiError';
  * Live transcription models in the order they are tried. The first one that is not cooling down
  * is used; a model Google rejects (quota, not found, policy) is parked and the next one takes over.
  * To change the primary model, only this list needs to change.
+ *
+ * Order = quality of the transcription:
+ *  1-2. Dedicated speech-to-text models (text out, interim + final transcripts).
+ *  3-6. Conversational Live models. They hear the audio and also try to answer it, so Nova uses only
+ *       their input transcription and closes the socket after every turn (see isConversationalModel).
+ *       Newest first; the extended-thinking variant adds reasoning latency without hearing better,
+ *       so it sits after the plain 3.8 model. No public speech-recognition benchmark exists for
+ *       them, so this part of the order follows release date and Google's positioning, not a WER.
+ * Whether a model is free on the user's key is decided by Google at connect time: a refused model is
+ * parked by the cooldown logic and the next one takes over.
  */
 export const LIVE_MODELS: readonly string[] = [
   'gemini-transcribe-live-1',
   'gemini-3.5-transcribe-live',
+  'gemini-4-live',
+  'gemini-3.8-live',
+  'gemini-3.8-live-extended-thinking',
+  'gemini-3.1-flash-live-preview',
 ];
 const SAMPLE_RATE = 16_000;
 const CHUNK_SAMPLES = 1_600;
@@ -41,6 +61,10 @@ const COOLDOWN_MS = {
 const MODEL_STRIKES = 2;
 /** Idle reconnect: at most this many background attempts until the next real turn succeeds. */
 const BACKGROUND_DELAYS_MS = [250, 2_000, 8_000] as const;
+/** Conversational models: after the last input fragment, wait this long for more before settling. */
+const CONVERSATIONAL_QUIET_MS = 800;
+/** Conversational models: once the model starts answering, wait this long for trailing input fragments. */
+const CONVERSATIONAL_GRACE_MS = 200;
 
 export interface LiveSttResult {
   text: string;
@@ -62,7 +86,34 @@ export interface LiveSttStream {
   abort(): void;
 }
 
-export function buildLiveSttConfig(handle?: string): LiveConnectConfig {
+/**
+ * A conversational Live model (audio in, audio out) has "live" in its id and is not a transcribe model.
+ * Anything else, including every dedicated "...transcribe-live..." id, keeps the dedicated behaviour.
+ */
+export function isConversationalModel(model: string): boolean {
+  return /(^|-)live(-|$)/i.test(model) && !/transcribe/i.test(model);
+}
+
+const CONVERSATIONAL_INSTRUCTION =
+  'You are a silent speech-to-text relay. Never answer, comment on or react to what the user says. ' +
+  'Do not speak.';
+
+export function buildLiveSttConfig(handle?: string, model?: string): LiveConnectConfig {
+  if (model && isConversationalModel(model)) {
+    // Audio is the only response modality native-audio models support; the reply is ignored and cut
+    // off when the turn is settled. Turn boundaries come from Nova's own VAD (activityStart/End), so
+    // a pause in the middle of a sentence cannot make the server answer a half utterance.
+    // No session resumption or compression: every turn is a fresh short session.
+    return {
+      responseModalities: [Modality.AUDIO],
+      inputAudioTranscription: {},
+      realtimeInputConfig: { automaticActivityDetection: { disabled: true } },
+      systemInstruction: CONVERSATIONAL_INSTRUCTION,
+      ...(/extended-thinking/i.test(model)
+        ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+        : {}),
+    };
+  }
   return {
     responseModalities: [Modality.TEXT],
     inputAudioTranscription: {},
@@ -84,6 +135,9 @@ interface PendingTranscription {
   firstInterimMs?: number;
   sentAt: number;
   onInterim?: (text: string) => void;
+  /** Conversational models only: activityEnd was sent, so the model's answer means the input is complete. */
+  ended?: boolean;
+  settle?: ReturnType<typeof setTimeout>;
 }
 
 interface LiveSttDependencies {
@@ -288,7 +342,54 @@ export function createLiveStt(deps: LiveSttDependencies) {
 
   function clearPending(request: PendingTranscription) {
     clearTimeout(request.timer);
+    if (request.settle) clearTimeout(request.settle);
     pending = null;
+  }
+
+  function armSettle(request: PendingTranscription, ms: number) {
+    if (request.settle) clearTimeout(request.settle);
+    request.settle = setTimeout(() => settleConversational(request), ms);
+  }
+
+  /** The conversational model has said all it will about the input: take the text and cut its answer off. */
+  function settleConversational(request: PendingTranscription) {
+    if (pending !== request) return;
+    const text = request.transcript.trim();
+    clearPending(request);
+    sessionHandle = undefined;
+    reconnect = true;
+    disconnect();
+    count('live_conversational_turn');
+    request.resolve(text);
+  }
+
+  function handleConversationalMessage(request: PendingTranscription, content: LiveServerContent) {
+    const piece = content.inputTranscription?.text;
+    if (piece) {
+      // Input transcription of these models arrives in fragments that are appended.
+      request.transcript += piece;
+      if (request.ended) armSettle(request, CONVERSATIONAL_QUIET_MS);
+    }
+    const answering =
+      content.modelTurn ||
+      content.outputTranscription ||
+      content.generationComplete ||
+      content.turnComplete;
+    if (request.ended && answering) armSettle(request, CONVERSATIONAL_GRACE_MS);
+  }
+
+  /** Conversational models need explicit turn boundaries; dedicated ones finish on audioStreamEnd. */
+  function signalStart(session: Session, model: string) {
+    if (isConversationalModel(model)) session.sendRealtimeInput({ activityStart: {} });
+  }
+
+  function signalEnd(session: Session, model: string, request: PendingTranscription | null) {
+    if (isConversationalModel(model)) {
+      if (request) request.ended = true;
+      session.sendRealtimeInput({ activityEnd: {} });
+    } else {
+      session.sendRealtimeInput({ audioStreamEnd: true });
+    }
   }
 
   function failPending(message: string) {
@@ -406,6 +507,10 @@ export function createLiveStt(deps: LiveSttDependencies) {
             pending.firstInterimMs = Math.max(0, Math.round(performance.now() - pending.sentAt));
           }
           pending.onInterim?.(content.interimInputTranscription.text);
+        }
+        if (isConversationalModel(model)) {
+          handleConversationalMessage(pending, content);
+          return;
         }
         if (content.inputTranscription) {
           pending.transcript = content.inputTranscription.text ?? '';
@@ -576,6 +681,7 @@ export function createLiveStt(deps: LiveSttDependencies) {
 
     try {
       count('live_turn');
+      signalStart(active.session, active.model);
       for (let offset = 0; offset < audio.length; offset += CHUNK_SAMPLES) {
         if (signal?.aborted) throw abortError();
         const chunk = audio.subarray(offset, Math.min(offset + CHUNK_SAMPLES, audio.length));
@@ -583,7 +689,7 @@ export function createLiveStt(deps: LiveSttDependencies) {
           audio: { data: toBase64Pcm(chunk), mimeType: 'audio/pcm;rate=16000' },
         });
       }
-      active.session.sendRealtimeInput({ audioStreamEnd: true });
+      signalEnd(active.session, active.model, request);
       const text = await result;
       return {
         text,
@@ -700,6 +806,7 @@ export function createLiveStt(deps: LiveSttDependencies) {
     let streamAborted = Boolean(options.signal?.aborted);
     let streamFinished = false;
     let audioSent = false;
+    let activityStarted = false;
     let turnCounted = false;
     let streamError: LiveSttError | null = null;
     let connectMs = 0;
@@ -785,6 +892,10 @@ export function createLiveStt(deps: LiveSttDependencies) {
 
     function flushQueuedChunks(drainTail: boolean) {
       if (!sessionReady || streamAborted || streamError) return;
+      if (!activityStarted && queued.length > 0) {
+        activityStarted = true;
+        signalStart(sessionReady, activeModel);
+      }
       let offset = 0;
       while (queued.length - offset >= STREAM_CHUNK_SAMPLES) {
         if (!turnCounted) {
@@ -868,7 +979,7 @@ export function createLiveStt(deps: LiveSttDependencies) {
         if (!audioSent) {
           throw new LiveSttError('No speech audio was captured.', false);
         }
-        sessionReady.sendRealtimeInput({ audioStreamEnd: true });
+        signalEnd(sessionReady, activeModel, streamRequest);
         const text = await finalPromise;
         consecutiveFailures = 0;
         backgroundAttempts = 0;
@@ -1019,7 +1130,7 @@ export const liveStt = createLiveStt({
     const ai = new GoogleGenAI({ apiKey, httpOptions: { apiVersion: 'v1beta' } });
     return ai.live.connect({
       model,
-      config: buildLiveSttConfig(handle),
+      config: buildLiveSttConfig(handle, model),
       callbacks,
     });
   },

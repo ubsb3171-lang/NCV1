@@ -1,6 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { LiveCallbacks, LiveServerMessage, Session } from '@google/genai';
-import { buildLiveSttConfig, createLiveStt, LIVE_MODELS, liveStt, resamplePcm } from '../liveStt';
+import {
+  buildLiveSttConfig,
+  createLiveStt,
+  isConversationalModel,
+  LIVE_MODELS,
+  liveStt,
+  resamplePcm,
+} from '../liveStt';
 import { resetMetrics } from '../callMetrics';
 
 function message(value: Partial<LiveServerMessage>): LiveServerMessage {
@@ -295,8 +302,20 @@ describe('liveStt rotation, deadline and warm-up', () => {
     vi.useRealTimers();
   });
 
-  it('puts gemini-transcribe-live-1 first and gemini-3.5-transcribe-live second', () => {
-    expect(LIVE_MODELS).toEqual(['gemini-transcribe-live-1', 'gemini-3.5-transcribe-live']);
+  it('puts the dedicated transcribe models first and the conversational ones after, best first', () => {
+    expect(LIVE_MODELS).toEqual([
+      'gemini-transcribe-live-1',
+      'gemini-3.5-transcribe-live',
+      'gemini-4-live',
+      'gemini-3.8-live',
+      'gemini-3.8-live-extended-thinking',
+      'gemini-3.1-flash-live-preview',
+    ]);
+    const firstConversational = LIVE_MODELS.findIndex(isConversationalModel);
+    expect(LIVE_MODELS.slice(0, firstConversational).every((m) => !isConversationalModel(m))).toBe(
+      true,
+    );
+    expect(LIVE_MODELS.slice(firstConversational).every(isConversationalModel)).toBe(true);
   });
 
   it('moves to the next model at once when the first is refused for quota', async () => {
@@ -635,5 +654,216 @@ describe('liveStt rotation, deadline and warm-up', () => {
     await expect(
       service.transcribe(new Float32Array(1_600).fill(0.2), 16_000),
     ).resolves.toMatchObject({ text: 'recognized speech' });
+  });
+});
+
+describe('liveStt conversational Live models as fallback', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** A fake conversational model: transcript fragments, then an answer; nothing finishes by itself. */
+  function conversationalHarness(
+    script: (send: (value: Partial<LiveServerMessage['serverContent']>) => void) => void,
+  ) {
+    const sent: Array<Record<string, unknown>> = [];
+    const sessions: Array<{ close: ReturnType<typeof vi.fn> }> = [];
+    const connect = vi.fn(
+      async (_key: string, _handle: string | undefined, callback: LiveCallbacks) => {
+        callback.onmessage(message({ setupComplete: {} as LiveServerMessage['setupComplete'] }));
+        const session = {
+          conn: {},
+          sendRealtimeInput: vi.fn((input: Record<string, unknown>) => {
+            sent.push(input);
+            if (input.activityEnd) {
+              script((serverContent) =>
+                callback.onmessage(message({ serverContent } as Partial<LiveServerMessage>)),
+              );
+            }
+          }),
+          close: vi.fn(),
+        };
+        sessions.push(session);
+        return session as unknown as Session;
+      },
+    );
+    const service = createLiveStt({
+      getApiKey: async () => 'test-key',
+      connect,
+      models: ['gemini-3.8-live'],
+      timeoutMs: 2_000,
+    });
+    return { service, connect, sent, sessions };
+  }
+
+  it('recognises dedicated and conversational model ids', () => {
+    expect(isConversationalModel('gemini-transcribe-live-1')).toBe(false);
+    expect(isConversationalModel('gemini-3.5-transcribe-live')).toBe(false);
+    for (const model of LIVE_MODELS.slice(2)) expect(isConversationalModel(model)).toBe(true);
+  });
+
+  it('builds an audio-out config with manual turn boundaries and no resumption', () => {
+    const config = buildLiveSttConfig('old-handle', 'gemini-3.8-live');
+    expect(config.responseModalities).toEqual(['AUDIO']);
+    expect(config.inputAudioTranscription).toEqual({});
+    expect(config.realtimeInputConfig).toEqual({ automaticActivityDetection: { disabled: true } });
+    expect(config.sessionResumption).toBeUndefined();
+    expect(config.contextWindowCompression).toBeUndefined();
+    expect(config.thinkingConfig).toBeUndefined();
+    expect(String(config.systemInstruction)).toMatch(/speech-to-text/i);
+  });
+
+  it('only asks the extended-thinking model for low thinking', () => {
+    expect(
+      buildLiveSttConfig(undefined, 'gemini-3.8-live-extended-thinking').thinkingConfig,
+    ).toEqual({ thinkingLevel: 'LOW' });
+    expect(buildLiveSttConfig(undefined, 'gemini-4-live').thinkingConfig).toBeUndefined();
+  });
+
+  it('keeps the dedicated config for transcribe models', () => {
+    const config = buildLiveSttConfig(undefined, 'gemini-transcribe-live-1');
+    expect(config.responseModalities).toEqual(['TEXT']);
+    expect(config.realtimeInputConfig).toBeUndefined();
+    expect(config.contextWindowCompression).toEqual({ slidingWindow: {} });
+  });
+
+  it('joins transcript fragments, waits for the answer to start, then closes the socket', async () => {
+    const { service, sent, sessions } = conversationalHarness((send) => {
+      send({ inputTranscription: { text: 'မင်္ဂလာပါ ' } });
+      send({ inputTranscription: { text: 'Nova' } });
+      send({ modelTurn: { parts: [] } });
+    });
+
+    await expect(service.transcribe(speech(), 16_000)).resolves.toMatchObject({
+      text: 'မင်္ဂလာပါ Nova',
+      model: 'gemini-3.8-live',
+    });
+
+    expect(sent[0]).toEqual({ activityStart: {} });
+    expect(sent.at(-1)).toEqual({ activityEnd: {} });
+    expect(sent.some((input) => 'audioStreamEnd' in input)).toBe(false);
+    expect(sessions[0].close).toHaveBeenCalledTimes(1);
+  });
+
+  it('opens a fresh socket for the next turn instead of reusing one that is answering', async () => {
+    const { service, connect } = conversationalHarness((send) => {
+      send({ inputTranscription: { text: 'hello there' } });
+      send({ turnComplete: true });
+    });
+
+    await service.transcribe(speech(), 16_000);
+    await service.transcribe(speech(), 16_000);
+
+    expect(connect).toHaveBeenCalledTimes(2);
+  });
+
+  it('settles after a quiet gap when the model never starts answering', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const { service } = conversationalHarness((send) => {
+      send({ inputTranscription: { text: 'only words' } });
+    });
+
+    const result = service.transcribe(speech(), 16_000);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await expect(result).resolves.toMatchObject({ text: 'only words' });
+  });
+
+  it('streams with activityStart before the first chunk and activityEnd at finish', async () => {
+    const { service, sent } = conversationalHarness((send) => {
+      send({ inputTranscription: { text: 'streamed speech' } });
+      send({ turnComplete: true });
+    });
+
+    const stream = service.beginStream({ sampleRate: 16_000 });
+    stream.push(new Float32Array(2_048).fill(0.2));
+    await vi.waitFor(() => expect(sent.length).toBeGreaterThanOrEqual(3));
+    await expect(stream.finish()).resolves.toMatchObject({ text: 'streamed speech' });
+
+    expect(sent[0]).toEqual({ activityStart: {} });
+    expect(sent.filter((input) => 'activityStart' in input)).toHaveLength(1);
+    expect(sent.at(-1)).toEqual({ activityEnd: {} });
+  });
+
+  it('falls through to a conversational model when both dedicated models are refused', async () => {
+    const seen: string[] = [];
+    const connect = vi.fn(
+      async (_key: string, _handle: string | undefined, callback: LiveCallbacks, model: string) => {
+        seen.push(model);
+        if (!isConversationalModel(model)) {
+          callback.onclose?.({
+            code: 1011,
+            reason: 'Resource has been exhausted (check quota)',
+          } as CloseEvent);
+          return await new Promise<Session>(() => {});
+        }
+        callback.onmessage(message({ setupComplete: {} as LiveServerMessage['setupComplete'] }));
+        return {
+          conn: {},
+          sendRealtimeInput: vi.fn((input: Record<string, unknown>) => {
+            if (!input.activityEnd) return;
+            callback.onmessage(
+              message({
+                serverContent: { inputTranscription: { text: `heard by ${model}` } },
+              } as Partial<LiveServerMessage>),
+            );
+            callback.onmessage(
+              message({ serverContent: { turnComplete: true } } as Partial<LiveServerMessage>),
+            );
+          }),
+          close: vi.fn(),
+        } as unknown as Session;
+      },
+    );
+    const service = createLiveStt({ getApiKey: async () => 'test-key', connect, timeoutMs: 2_000 });
+
+    await expect(service.transcribe(speech(), 16_000)).resolves.toMatchObject({
+      text: 'heard by gemini-4-live',
+      model: 'gemini-4-live',
+    });
+    expect(seen).toEqual([
+      'gemini-transcribe-live-1',
+      'gemini-3.5-transcribe-live',
+      'gemini-4-live',
+    ]);
+  });
+
+  it('parks a conversational model that Google refuses and tries the next one', async () => {
+    const seen: string[] = [];
+    const connect = vi.fn(
+      async (_key: string, _handle: string | undefined, callback: LiveCallbacks, model: string) => {
+        seen.push(model);
+        if (model === 'gemini-4-live') {
+          callback.onclose?.({ code: 1008, reason: `models/${model} is not found` } as CloseEvent);
+          return await new Promise<Session>(() => {});
+        }
+        callback.onmessage(message({ setupComplete: {} as LiveServerMessage['setupComplete'] }));
+        return {
+          conn: {},
+          sendRealtimeInput: vi.fn((input: Record<string, unknown>) => {
+            if (!input.activityEnd) return;
+            callback.onmessage(
+              message({
+                serverContent: { inputTranscription: { text: `heard by ${model}` } },
+              } as Partial<LiveServerMessage>),
+            );
+            callback.onmessage(
+              message({ serverContent: { turnComplete: true } } as Partial<LiveServerMessage>),
+            );
+          }),
+          close: vi.fn(),
+        } as unknown as Session;
+      },
+    );
+    const service = createLiveStt({
+      getApiKey: async () => 'test-key',
+      connect,
+      models: ['gemini-4-live', 'gemini-3.8-live'],
+      timeoutMs: 2_000,
+    });
+
+    await expect(service.transcribe(speech(), 16_000)).resolves.toMatchObject({
+      text: 'heard by gemini-3.8-live',
+    });
+    expect(seen).toEqual(['gemini-4-live', 'gemini-3.8-live']);
   });
 });
