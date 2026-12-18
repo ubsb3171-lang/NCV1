@@ -14,6 +14,11 @@ describe('matchesHardStop', () => {
     ['ရပ်ပါ', true],
     ['ခဏစောင့်', true],
     ['stop, I want another one', true],
+    ['stop talking', true],
+    ['stop it', true],
+    ['hold on', true],
+    ['wait a second', true],
+    ['please stop talking', true],
     ["I can't wait.", false],
     ['I told Nova.', false],
     ['please stop', true],
@@ -39,6 +44,9 @@ describe('matchesHardStop', () => {
     ['Nova ရပ်', true],
     ['Nova, ရပ်ပါ', true],
     ['Nova, ရပ်လိုက်', true],
+    ['ရပ်ပါဦး', true],
+    ['ရပ်လိုက်ပါ', true],
+    ['ခဏစောင့်ပါဦး', true],
     ['Nova, weather', false],
   ])('classifies %s', (text, expected) => {
     expect(matchesHardStop(text)).toBe(expected);

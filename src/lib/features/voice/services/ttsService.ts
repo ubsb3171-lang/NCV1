@@ -56,6 +56,7 @@ class TtsService {
   private context: AudioContext | null = null;
   private master: GainNode | null = null;
   private limiter: DynamicsCompressorNode | null = null;
+  private limiterConnected = false;
   private workletNode: AudioWorkletNode | null = null;
   private workletSetup: Promise<AudioWorkletNode | null> | null = null;
   private workletSegments = new Map<number, { turn: number; index: number; text: string }>();
@@ -73,6 +74,10 @@ class TtsService {
   private sentenceIndex = 0;
   private firstClausePending = true;
   private volume = 1;
+
+  get isSpeaking(): boolean {
+    return this.sources.size > 0 || this.workletSegments.size > 0;
+  }
 
   /** barge-in မှာ အသံကို ခဏ ချ (0..1)။ stop() ဒါမှမဟုတ် စကားပြောအသစ် စရင် 1 ပြန်ဖြစ် */
   setVolume(value: number, rampMs = 60): void {
@@ -227,17 +232,20 @@ class TtsService {
       this.limiter.attack.value = 0.003;
       this.limiter.release.value = 0.1;
     }
+    if (this.limiterConnected) return;
     this.master.disconnect();
     this.limiter.disconnect();
     this.master.connect(this.limiter);
     this.limiter.connect(context.destination);
+    this.limiterConnected = true;
   }
 
   private bypassLimiter(context: AudioContext): void {
-    if (!this.master) return;
+    if (!this.master || !this.limiterConnected) return;
     this.master.disconnect();
     this.limiter?.disconnect();
     this.master.connect(context.destination);
+    this.limiterConnected = false;
   }
 
   private async ensurePlaybackWorklet(context: AudioContext): Promise<AudioWorkletNode | null> {

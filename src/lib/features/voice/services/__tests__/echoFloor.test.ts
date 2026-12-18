@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { EchoFloor } from '../echoFloor';
+import { EchoFloor, rmsDbFromAudioLevel } from '../echoFloor';
 
 describe('EchoFloor', () => {
   it('rejects steady echo and accepts voice above the floor', () => {
@@ -50,11 +50,17 @@ describe('EchoFloor', () => {
     expect(floor.isAboveFloor(-22, 1300)).toBe(false);
   });
 
-  it('samples speech-labelled echo frames and rejects the same level', () => {
+  it('does not let candidate frames raise the floor', () => {
     const floor = new EchoFloor({ marginDb: 8, absoluteMinDb: -45 });
     floor.startTurn(0, -50);
     for (let i = 0; i < 40; i++) floor.observe(-34, i * 32, true);
     for (let i = 40; i < 60; i++) floor.observe(-50, i * 32, false);
-    expect(floor.isAboveFloor(-34, 2000)).toBe(false);
+    expect(floor.isAboveFloor(-34, 2000)).toBe(true);
+  });
+
+  it('uses the display audio level scale for the floor seed', () => {
+    expect(rmsDbFromAudioLevel(1)).toBe(-20);
+    expect(rmsDbFromAudioLevel(0.1)).toBe(-40);
+    expect(rmsDbFromAudioLevel(0)).toBe(-120);
   });
 });

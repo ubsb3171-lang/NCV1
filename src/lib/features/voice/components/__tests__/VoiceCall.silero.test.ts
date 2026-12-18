@@ -9,6 +9,8 @@ const h = vi.hoisted(() => {
     flush: vi.fn(),
     stop: vi.fn(),
     setVolume: vi.fn(),
+    setGain: vi.fn(),
+    isSpeaking: true,
   };
   return {
     ttsMock,
@@ -100,6 +102,14 @@ const feed = async (probs: number[]) => {
     await new Promise((r) => setTimeout(r, 0));
   }
 };
+const feedFull = async (probs: number[]) => {
+  for (const p of probs) {
+    const frame = new Float32Array(FRAME);
+    frame.fill(p);
+    workletPort.onmessage?.({ data: frame });
+    await new Promise((r) => setTimeout(r, 0));
+  }
+};
 const settle = async () => {
   for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 0));
 };
@@ -116,6 +126,7 @@ describe('VoiceCall with Silero VAD', () => {
     vi.clearAllMocks();
     localStorage.clear();
     voiceSettings.setSttMode('cloud');
+    callSettings.setBargeInMode('classic');
     callSettings.setBargeIn(false);
     callSettings.setVadMode('auto');
     addModule = vi.fn<(...args: unknown[]) => Promise<void>>().mockResolvedValue(undefined);
@@ -368,6 +379,7 @@ describe('VoiceCall with Silero VAD', () => {
       onChunk('First sentence. Second sentence. ');
       await new Promise<void>((r) => (finishAnswer = r));
     });
+
     await startCall();
     await feed([...speech(12), ...quiet(30)]);
     await settle();
@@ -396,6 +408,96 @@ describe('VoiceCall with Silero VAD', () => {
       { role: 'assistant', text: 'First sentence. [interrupted by the user]' },
     ]);
     finishAnswer();
+  });
+
+  it('smart mode decides a hard stop immediately', async () => {
+    voiceSettings.setSttMode('live');
+    callSettings.setBargeInMode('smart');
+    let streamCall = 0;
+    h.liveBeginStream.mockImplementation(() => {
+      streamCall++;
+      const text = streamCall === 1 ? 'hello' : 'stop';
+      return {
+        push: vi.fn(),
+        finish: vi.fn().mockResolvedValue({
+          text,
+          connectMs: 20,
+          finalMs: 15,
+        }),
+        abort: vi.fn(),
+      };
+    });
+    let chatCall = 0;
+    h.sendMessageStream.mockImplementation(
+      async (text: string, onChunk: (chunk: string) => void) => {
+        chatCall++;
+        onChunk(text === 'stop' ? 'Okay.' : 'Nova answer. ');
+        if (chatCall === 1) await new Promise<void>(() => {});
+      },
+    );
+
+    await startCall();
+    await feed([...speech(12), ...quiet(30)]);
+    await settle();
+    h.ttsMock.onSentence?.({ type: 'start', index: 0, text: 'Nova answer. ' });
+    h.ttsMock.stop.mockClear();
+
+    await feedFull(speech(12));
+    await feed(quiet(30));
+    await settle();
+
+    expect(h.ttsMock.stop).toHaveBeenCalled();
+    expect(h.sendMessageStream.mock.calls.at(-1)?.[0]).toBe('stop');
+  });
+
+  it('smart mode does not mark a completed Nova answer as interrupted', async () => {
+    voiceSettings.setSttMode('live');
+    callSettings.setBargeInMode('smart');
+    let streamCall = 0;
+    h.liveBeginStream.mockImplementation(() => {
+      streamCall++;
+      const text = streamCall === 1 ? 'hello' : 'continue';
+      return {
+        push: vi.fn(),
+        finish: vi.fn().mockResolvedValue({
+          text,
+          connectMs: 20,
+          finalMs: 15,
+        }),
+        abort: vi.fn(),
+      };
+    });
+    let finishInitialAnswer: () => void = () => {};
+    let finishSmartAnswer: () => void = () => {};
+    let chatCall = 0;
+    h.sendMessageStream.mockImplementation(
+      async (_text: string, onChunk: (chunk: string) => void) => {
+        chatCall++;
+        if (chatCall === 1) {
+          onChunk('Nova answer. ');
+          await new Promise<void>((resolve) => (finishInitialAnswer = resolve));
+        } else {
+          await new Promise<void>((resolve) => (finishSmartAnswer = resolve));
+          onChunk('New answer. ');
+        }
+      },
+    );
+
+    await startCall();
+    await feed([...speech(12), ...quiet(30)]);
+    await settle();
+    h.ttsMock.onSentence?.({ type: 'start', index: 0, text: 'Nova answer. ' });
+
+    await feedFull(speech(12));
+    await feed(quiet(30));
+    await settle();
+    finishInitialAnswer();
+    await settle();
+    h.ttsMock.isSpeaking = false;
+    finishSmartAnswer();
+    await settle();
+
+    expect(document.body.textContent).not.toContain('[interrupted by the user]');
   });
 
   it('barge-in in Live mode streams the buffered interruption speech into liveBeginStream', async () => {

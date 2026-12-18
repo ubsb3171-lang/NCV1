@@ -5,6 +5,10 @@ export interface EchoFloorOptions {
   initialCalibrationMs?: number;
 }
 
+export function rmsDbFromAudioLevel(audioLevel: number): number {
+  return audioLevel > 0 ? 20 * Math.log10(audioLevel / 10) : -120;
+}
+
 export class EchoFloor {
   private readonly marginDb: number;
   private readonly absoluteMinDb: number;
@@ -30,7 +34,7 @@ export class EchoFloor {
   }
 
   observe(rmsDb: number, now: number, userCandidate: boolean): void {
-    void userCandidate;
+    if (userCandidate) return;
     this.samples.push({ rmsDb, at: now });
     this.updateFloor(now);
   }

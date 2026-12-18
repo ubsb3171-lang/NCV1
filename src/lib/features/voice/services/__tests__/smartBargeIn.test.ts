@@ -31,6 +31,32 @@ describe('SmartBargeIn', () => {
     expect(state.candidate(280, 2_301)).toBe(true);
   });
 
+  it('can confirm again after interrupt or absorb decisions', () => {
+    const state = new SmartBargeIn({ confirmMs: 280, maxStreams: 3 });
+    state.decide('interrupt', 100);
+    expect(state.candidateFrame(true, 132)).toBe(false);
+    expect(state.candidateFrame(true, 164)).toBe(false);
+    expect(state.candidateFrame(true, 196)).toBe(false);
+    expect(state.candidateFrame(true, 228)).toBe(false);
+    expect(state.candidateFrame(true, 260)).toBe(false);
+    expect(state.candidateFrame(true, 292)).toBe(false);
+    expect(state.candidateFrame(true, 324)).toBe(false);
+    expect(state.candidateFrame(true, 356)).toBe(false);
+    expect(state.candidateFrame(true, 388)).toBe(true);
+
+    state.endpoint(420);
+    state.decide('absorb', 500);
+    expect(state.candidateFrame(true, 2_501)).toBe(false);
+    expect(state.candidateFrame(true, 2_533)).toBe(false);
+    expect(state.candidateFrame(true, 2_565)).toBe(false);
+    expect(state.candidateFrame(true, 2_597)).toBe(false);
+    expect(state.candidateFrame(true, 2_629)).toBe(false);
+    expect(state.candidateFrame(true, 2_661)).toBe(false);
+    expect(state.candidateFrame(true, 2_693)).toBe(false);
+    expect(state.candidateFrame(true, 2_725)).toBe(false);
+    expect(state.candidateFrame(true, 2_757)).toBe(true);
+  });
+
   it('covers interrupt, absorb and passthrough outcomes', () => {
     const state = new SmartBargeIn();
     state.decide('interrupt', 100);

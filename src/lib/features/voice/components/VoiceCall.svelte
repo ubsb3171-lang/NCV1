@@ -34,7 +34,7 @@
     type CallPhase,
     type SpokenAnswer,
   } from '../services/callFlow';
-  import { EchoFloor } from '../services/echoFloor';
+  import { EchoFloor, rmsDbFromAudioLevel } from '../services/echoFloor';
   import { SmartBargeIn } from '../services/smartBargeIn';
   import { matchesHardStop } from '../services/hardStop';
   import { OverheardBuffer } from '../services/overheardBuffer';
@@ -107,6 +107,8 @@
   let shadowLiveStream: LiveSttStream | null = null;
   let shadowPcm = new Float32Array(0);
   let shadowDecisionTimer: ReturnType<typeof setTimeout> | null = null;
+  let shadowDecisionController: AbortController | null = null;
+  let shadowDecisionSequence = 0;
   let pendingShadowText = '';
   let pendingShadowPcm = new Float32Array(0);
   let pendingShadowGeneration = 0;
@@ -176,7 +178,7 @@
       if (event.type !== 'start') return;
       if (callSettings.bargeInMode === 'smart' && !smartTurnStarted) {
         tts.setGain(SMART_BASE_GAIN);
-        const initialRmsDb = audioLevel > 0 ? 20 * Math.log10(audioLevel / 10) : -120;
+        const initialRmsDb = rmsDbFromAudioLevel(audioLevel);
         echoFloor.startTurn(performance.now(), initialRmsDb);
         smartTurnStarted = true;
       }
@@ -407,6 +409,9 @@
   }
 
   function cancelShadowLiveStream() {
+    shadowDecisionSequence += 1;
+    shadowDecisionController?.abort();
+    shadowDecisionController = null;
     if (shadowDecisionTimer) clearTimeout(shadowDecisionTimer);
     shadowDecisionTimer = null;
     pendingShadowText = '';
@@ -495,23 +500,50 @@
   }
 
   function queueShadowDecision(transcript: string, pcm: Float32Array, generation: number) {
-    pendingShadowText = mergeTranscripts(pendingShadowText, transcript);
-    pendingShadowPcm = pcm;
-    pendingShadowGeneration = generation;
-    if (shadowDecisionTimer) clearTimeout(shadowDecisionTimer);
-    shadowDecisionTimer = setTimeout(() => {
+    const hardStop = matchesHardStop(transcript);
+    if (hardStop) {
+      shadowDecisionSequence += 1;
+      shadowDecisionController?.abort();
+      shadowDecisionController = null;
+      if (shadowDecisionTimer) clearTimeout(shadowDecisionTimer);
       shadowDecisionTimer = null;
-      const text = pendingShadowText;
-      const pendingPcm = pendingShadowPcm;
-      const pendingGeneration = pendingShadowGeneration;
       pendingShadowText = '';
       pendingShadowPcm = new Float32Array(0);
       pendingShadowGeneration = 0;
-      void decideShadowTranscript(text, pendingPcm, pendingGeneration);
+      void decideShadowTranscript(transcript, pcm, generation, shadowDecisionSequence);
+      return;
+    }
+
+    pendingShadowText = pendingShadowText
+      ? mergeTranscripts(pendingShadowText, transcript)
+      : transcript;
+    pendingShadowPcm = pcm;
+    pendingShadowGeneration = generation;
+    if (shadowDecisionTimer) clearTimeout(shadowDecisionTimer);
+    shadowDecisionSequence += 1;
+    shadowDecisionController?.abort();
+    const sequence = shadowDecisionSequence;
+    shadowDecisionTimer = setTimeout(() => {
+      shadowDecisionTimer = null;
+      pendingShadowText = '';
+      pendingShadowPcm = new Float32Array(0);
+      pendingShadowGeneration = 0;
     }, SHADOW_MERGE_MS);
+    void decideShadowTranscript(
+      pendingShadowText,
+      pendingShadowPcm,
+      pendingShadowGeneration,
+      sequence,
+    );
   }
 
-  async function decideShadowTranscript(transcript: string, pcm: Float32Array, generation: number) {
+  async function decideShadowTranscript(
+    transcript: string,
+    pcm: Float32Array,
+    generation: number,
+    sequence: number,
+  ) {
+    if (sequence !== shadowDecisionSequence || !isCurrentCall(generation)) return;
     if (callSettings.smartBargeInDryRun) {
       smartDebug = `dry-run: ${transcript}`;
       absorbSmart();
@@ -524,11 +556,17 @@
       smartBarge.decide('interrupt');
       return;
     }
-    await decideSmartTranscript(transcript, pcm, generation);
+    await decideSmartTranscript(transcript, pcm, generation, sequence);
   }
 
-  async function decideSmartTranscript(transcript: string, pcm: Float32Array, generation: number) {
+  async function decideSmartTranscript(
+    transcript: string,
+    pcm: Float32Array,
+    generation: number,
+    sequence: number,
+  ) {
     const controller = new AbortController();
+    shadowDecisionController = controller;
     const deadline = new DecisionDeadline(SMART_DECISION_MS, () => controller.abort());
     let answer = '';
     let tag: ReturnType<typeof parseDecisionTag> | null = null;
@@ -563,6 +601,7 @@
         },
       );
     } catch {
+      if (sequence !== shadowDecisionSequence || !isCurrentCall(generation)) return;
       count('classifier_failure');
       if (tag === 'ignore') {
         absorbSmart();
@@ -590,7 +629,11 @@
       return;
     } finally {
       deadline.cancel();
+      if (sequence === shadowDecisionSequence && shadowDecisionController === controller) {
+        shadowDecisionController = null;
+      }
     }
+    if (sequence !== shadowDecisionSequence || !isCurrentCall(generation)) return;
     if (tag === 'ignore') {
       count('ignore_decision');
       overheard.add(transcript, 'ignore');
@@ -631,21 +674,24 @@
   function interruptSpeaking(generation: number) {
     count('turn_interrupted');
     turns.cancel();
+    const novaSpeaking = tts.isSpeaking;
     tts.stop();
-    const heard = heardText(startedSentences);
-    startedSentences = [];
-    if (heard) {
-      history = [
-        ...history,
-        { role: 'user', text: turnTranscript },
-        { role: 'assistant', text: `${heard} [interrupted by the user]` },
-      ];
-      messages = messages.map((message, index) =>
-        index === turnAssistantIndex ? { role: 'assistant', text: heard } : message,
-      );
-    } else {
-      carryText = turnTranscript;
-      messages = messages.slice(0, turnAssistantIndex - 1);
+    if (novaSpeaking && phase === 'speaking') {
+      const heard = heardText(startedSentences);
+      startedSentences = [];
+      if (heard) {
+        history = [
+          ...history,
+          { role: 'user', text: turnTranscript },
+          { role: 'assistant', text: `${heard} [interrupted by the user]` },
+        ];
+        messages = messages.map((message, index) =>
+          index === turnAssistantIndex ? { role: 'assistant', text: heard } : message,
+        );
+      } else {
+        carryText = turnTranscript;
+        messages = messages.slice(0, turnAssistantIndex - 1);
+      }
     }
     errorMessage = '';
     phase = 'listening';

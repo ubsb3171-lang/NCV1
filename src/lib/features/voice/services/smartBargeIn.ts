@@ -54,8 +54,14 @@ export class SmartBargeIn {
     if (this.state === 'deciding' && now - this.lastEndedAt <= this.mergeMs) {
       this.state = 'candidate';
       this.candidateMs = 0;
-    } else if (this.state === 'speaking') {
+    } else if (
+      this.state === 'speaking' ||
+      this.state === 'interrupt' ||
+      this.state === 'absorb' ||
+      this.state === 'passthrough'
+    ) {
       this.state = 'candidate';
+      this.candidateMs = 0;
     }
     if (this.state !== 'candidate') return false;
     if (aboveFloor) this.candidateMs += FRAME_MS;

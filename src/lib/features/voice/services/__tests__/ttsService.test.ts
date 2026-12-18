@@ -150,6 +150,16 @@ describe('ttsService', () => {
     expect(onSentence).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'end' }));
   });
 
+  it('reports whether scheduled playback is active', async () => {
+    const tts = await loadTts();
+    tts.push('One.');
+    void tts.flush();
+    await flushMicrotasks();
+    expect(tts.isSpeaking).toBe(true);
+    tts.stop();
+    expect(tts.isSpeaking).toBe(false);
+  });
+
   it('setVolume ramps the master gain and stop() restores full volume', async () => {
     const tts = await loadTts();
     tts.push('One.');
@@ -179,7 +189,7 @@ describe('ttsService', () => {
     void tts.flush();
     await flushMicrotasks();
     tts.setVolume(0.25, 100);
-    expect(gainNode.disconnect).toHaveBeenCalled();
+    expect(gainNode.disconnect).not.toHaveBeenCalled();
     expect(gainNode.connect).toHaveBeenLastCalledWith({}); // destination
     tts.stop();
   });
