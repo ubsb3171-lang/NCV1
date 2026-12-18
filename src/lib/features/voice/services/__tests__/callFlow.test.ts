@@ -7,6 +7,7 @@ import {
   isTranscriptEchoAgainstAnswer,
   mergeTranscripts,
   shouldFeedVad,
+  shouldFinishShadowCapture,
   trimTrailingSilence,
 } from '../callFlow';
 
@@ -26,6 +27,11 @@ describe('callFlow', () => {
     expect(shouldFeedVad('thinking', false)).toBe(true);
     expect(shouldFeedVad('idle', true)).toBe(false);
     expect(shouldFeedVad('error', true)).toBe(false);
+  });
+
+  it('routes an ended Nova turn through the open shadow stream', () => {
+    expect(shouldFinishShadowCapture(true)).toBe(true);
+    expect(shouldFinishShadowCapture(false)).toBe(false);
   });
 
   it('merges transcripts without empty gaps', () => {

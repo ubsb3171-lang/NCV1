@@ -27,6 +27,16 @@ const gainNode = {
     linearRampToValueAtTime: vi.fn(),
   },
   connect: vi.fn(),
+  disconnect: vi.fn(),
+};
+const compressor = {
+  threshold: { value: 0 },
+  knee: { value: 0 },
+  ratio: { value: 0 },
+  attack: { value: 0 },
+  release: { value: 0 },
+  connect: vi.fn(),
+  disconnect: vi.fn(),
 };
 
 const contextOptions: Array<AudioContextOptions | undefined> = [];
@@ -49,6 +59,9 @@ class FakeAudioContext {
   }
   createGain() {
     return gainNode;
+  }
+  createDynamicsCompressor() {
+    return compressor;
   }
 }
 
@@ -76,6 +89,10 @@ describe('ttsService', () => {
     invokeMock.mockReset();
     invokeMock.mockImplementation(async () => wav());
     gainNode.gain.linearRampToValueAtTime.mockClear();
+    gainNode.connect.mockClear();
+    gainNode.disconnect.mockClear();
+    compressor.connect.mockClear();
+    compressor.disconnect.mockClear();
   });
 
   it('synthesizes the next sentence while the previous one is still playing', async () => {
@@ -153,6 +170,28 @@ describe('ttsService', () => {
     expect(gainNode.gain.linearRampToValueAtTime).toHaveBeenLastCalledWith(1.3, 0.08);
     tts.setVolume(1.8, 100);
     expect(gainNode.gain.linearRampToValueAtTime).toHaveBeenLastCalledWith(1, 0.1);
+    tts.stop();
+  });
+
+  it('keeps classic playback on the direct destination graph', async () => {
+    const tts = await loadTts();
+    tts.push('One.');
+    void tts.flush();
+    await flushMicrotasks();
+    tts.setVolume(0.25, 100);
+    expect(gainNode.disconnect).toHaveBeenCalled();
+    expect(gainNode.connect).toHaveBeenLastCalledWith({}); // destination
+    tts.stop();
+  });
+
+  it('adds the limiter only for smart gain above one', async () => {
+    const tts = await loadTts();
+    tts.push('One.');
+    void tts.flush();
+    await flushMicrotasks();
+    tts.setGain(1.15, 80);
+    expect(gainNode.connect).toHaveBeenLastCalledWith(compressor);
+    expect(compressor.connect).toHaveBeenCalledWith({});
     tts.stop();
   });
 

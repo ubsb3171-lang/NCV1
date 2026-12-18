@@ -85,6 +85,8 @@ class TtsService {
     const context = this.context;
     const master = this.master;
     if (!context || !master) return;
+    if (this.volume > 1) this.ensureLimiter(context);
+    else this.bypassLimiter(context);
     const now = context.currentTime;
     master.gain.cancelScheduledValues(now);
     master.gain.setValueAtTime(master.gain.value, now);
@@ -210,20 +212,32 @@ class TtsService {
     if (!this.master) {
       this.master = context.createGain();
       this.master.gain.value = this.volume;
-      if (typeof context.createDynamicsCompressor === 'function') {
-        this.limiter = context.createDynamicsCompressor();
-        this.limiter.threshold.value = -6;
-        this.limiter.knee.value = 6;
-        this.limiter.ratio.value = 12;
-        this.limiter.attack.value = 0.003;
-        this.limiter.release.value = 0.1;
-        this.master.connect(this.limiter);
-        this.limiter.connect(context.destination);
-      } else {
-        this.master.connect(context.destination);
-      }
+      this.master.connect(context.destination);
     }
     return this.master;
+  }
+
+  private ensureLimiter(context: AudioContext): void {
+    if (!this.master || typeof context.createDynamicsCompressor !== 'function') return;
+    if (!this.limiter) {
+      this.limiter = context.createDynamicsCompressor();
+      this.limiter.threshold.value = -6;
+      this.limiter.knee.value = 6;
+      this.limiter.ratio.value = 12;
+      this.limiter.attack.value = 0.003;
+      this.limiter.release.value = 0.1;
+    }
+    this.master.disconnect();
+    this.limiter.disconnect();
+    this.master.connect(this.limiter);
+    this.limiter.connect(context.destination);
+  }
+
+  private bypassLimiter(context: AudioContext): void {
+    if (!this.master) return;
+    this.master.disconnect();
+    this.limiter?.disconnect();
+    this.master.connect(context.destination);
   }
 
   private async ensurePlaybackWorklet(context: AudioContext): Promise<AudioWorkletNode | null> {

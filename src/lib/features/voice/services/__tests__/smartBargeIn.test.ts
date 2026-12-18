@@ -30,4 +30,34 @@ describe('SmartBargeIn', () => {
     expect(state.candidate(280, 500)).toBe(false);
     expect(state.candidate(280, 2_301)).toBe(true);
   });
+
+  it('covers interrupt, absorb and passthrough outcomes', () => {
+    const state = new SmartBargeIn();
+    state.decide('interrupt', 100);
+    expect(state.getState()).toBe('interrupt');
+    state.resetTurn();
+    state.decide('absorb', 200);
+    expect(state.getState()).toBe('absorb');
+    state.resetTurn();
+    state.decide('passthrough', 300);
+    expect(state.getState()).toBe('passthrough');
+  });
+
+  it('requires sustained above-floor frames and supports merge window', () => {
+    const state = new SmartBargeIn({ confirmMs: 280, mergeMs: 1_500 });
+    expect(state.candidateFrame(false, 100)).toBe(false);
+    expect(state.candidateFrame(true, 132)).toBe(false);
+    expect(state.candidateFrame(true, 164)).toBe(false);
+    expect(state.candidateFrame(true, 196)).toBe(false);
+    expect(state.candidateFrame(true, 228)).toBe(false);
+    expect(state.candidateFrame(true, 260)).toBe(false);
+    expect(state.candidateFrame(true, 292)).toBe(false);
+    expect(state.candidateFrame(true, 324)).toBe(false);
+    expect(state.candidateFrame(true, 356)).toBe(false);
+    expect(state.candidateFrame(true, 388)).toBe(true);
+    state.endpoint(420);
+    expect(state.isMerging(1_000)).toBe(true);
+    for (let i = 0; i < 8; i++) state.candidateFrame(true, 1_000 + i * 32);
+    expect(state.candidateFrame(true, 1_256)).toBe(true);
+  });
 });

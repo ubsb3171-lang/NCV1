@@ -25,28 +25,21 @@ export class EchoFloor {
   startTurn(now: number, initialRmsDb: number): void {
     this.calibrationStart = now;
     this.calibrated = false;
-    this.samples = [{ rmsDb: initialRmsDb, at: now }];
-    this.floor = initialRmsDb;
+    this.samples.push({ rmsDb: initialRmsDb, at: now });
+    this.updateFloor(now);
   }
 
   observe(rmsDb: number, now: number, userCandidate: boolean): void {
-    if (!userCandidate) {
-      this.samples.push({ rmsDb, at: now });
-      const cutoff = now - this.windowMs;
-      this.samples = this.samples.filter((item) => item.at >= cutoff);
-      const values = this.samples.map((item) => item.rmsDb).sort((a, b) => a - b);
-      const index = Math.floor((values.length - 1) * 0.7);
-      this.floor = values[index] ?? this.floor;
-      if (now - this.calibrationStart >= this.initialCalibrationMs) this.calibrated = true;
-    }
+    void userCandidate;
+    this.samples.push({ rmsDb, at: now });
+    this.updateFloor(now);
   }
 
   isAboveFloor(rmsDb: number, now: number): boolean {
     void now;
     const aboveMinimum = rmsDb >= this.absoluteMinDb;
-    const aboveFloor = this.calibrated && rmsDb >= this.floor + this.marginDb;
-    const farAboveMinimum = rmsDb >= this.absoluteMinDb + 18;
-    return aboveMinimum && (aboveFloor || farAboveMinimum);
+    if (!this.calibrated) return aboveMinimum && rmsDb >= this.absoluteMinDb + 18;
+    return aboveMinimum && rmsDb >= this.floor + this.marginDb;
   }
 
   reset(): void {
@@ -54,5 +47,14 @@ export class EchoFloor {
     this.calibrated = false;
     this.calibrationStart = 0;
     this.samples = [];
+  }
+
+  private updateFloor(now: number): void {
+    const cutoff = now - this.windowMs;
+    this.samples = this.samples.filter((item) => item.at >= cutoff);
+    const values = this.samples.map((item) => item.rmsDb).sort((a, b) => a - b);
+    const percentile = values[Math.floor((values.length - 1) * 0.9)] ?? this.floor;
+    this.floor = this.floor * 0.8 + percentile * 0.2;
+    if (now - this.calibrationStart >= this.initialCalibrationMs) this.calibrated = true;
   }
 }

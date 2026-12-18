@@ -71,6 +71,17 @@
       Interrupting needs Smart detection. It stays off while Basic is selected.
     </p>
   {/if}
+  {#if callSettings.bargeInMode === 'smart'}
+    <button
+      class="toggle-btn gesture-hoverable"
+      class:active={callSettings.smartBargeInDryRun}
+      type="button"
+      aria-pressed={callSettings.smartBargeInDryRun}
+      onclick={() => callSettings.setSmartBargeInDryRun(!callSettings.smartBargeInDryRun)}
+    >
+      Smart dry run
+    </button>
+  {/if}
 </div>
 
 <style>

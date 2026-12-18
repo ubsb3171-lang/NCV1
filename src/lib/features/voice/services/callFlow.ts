@@ -24,6 +24,10 @@ export function shouldFeedVad(phase: CallPhase, bargeIn: boolean): boolean {
   );
 }
 
+export function shouldFinishShadowCapture(shadowOpen: boolean): boolean {
+  return shadowOpen;
+}
+
 export function mergeTranscripts(first: string, second: string): string {
   const a = first.trim();
   const b = second.trim();

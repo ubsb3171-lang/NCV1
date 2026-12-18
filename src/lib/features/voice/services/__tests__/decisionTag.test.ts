@@ -7,4 +7,18 @@ describe('parseDecisionTag', () => {
     expect(parseDecisionTag('<IGNORE>')).toBe('ignore');
     expect(parseDecisionTag('Answer')).toBe('answer');
   });
+
+  it.each(['', '<', '<IG', '<IGNOR', '<IGNORE', '<IGNORE>'])(
+    'handles chunk boundary %s',
+    (text) => {
+      const result = parseDecisionTag(text);
+      expect(result === null || result === 'ignore').toBe(true);
+    },
+  );
+
+  it('rejects near misses and accepts leading whitespace', () => {
+    expect(parseDecisionTag('<IGNORED>')).toBe('answer');
+    expect(parseDecisionTag('< IGNORE>')).toBe('answer');
+    expect(parseDecisionTag('  <IGNORE>answer')).toBe('ignore');
+  });
 });

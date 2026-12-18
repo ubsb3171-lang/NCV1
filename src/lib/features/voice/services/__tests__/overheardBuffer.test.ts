@@ -13,4 +13,11 @@ describe('OverheardBuffer', () => {
     ]);
     expect(buffer.lines(1_300)).toEqual([]);
   });
+
+  it('clears all session memory', () => {
+    const buffer = new OverheardBuffer();
+    buffer.add('one', 'ignore', 0);
+    buffer.clear();
+    expect(buffer.lines(1)).toEqual([]);
+  });
 });

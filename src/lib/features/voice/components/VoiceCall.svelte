@@ -29,6 +29,7 @@
     isTranscriptEchoAgainstAnswer,
     mergeTranscripts,
     shouldFeedVad,
+    shouldFinishShadowCapture,
     trimTrailingSilence,
     type CallPhase,
     type SpokenAnswer,
@@ -38,6 +39,7 @@
   import { matchesHardStop } from '../services/hardStop';
   import { OverheardBuffer } from '../services/overheardBuffer';
   import { parseDecisionTag } from '../services/decisionTag';
+  import { DecisionDeadline } from '../services/decisionDeadline';
   import { callSettings } from '$lib/features/settings/stores/callSettingsStore.svelte';
   import { voiceSettings } from '$lib/features/settings/stores/voiceSettingsStore.svelte';
   import ChatWindow from '$lib/features/chat/components/ChatWindow.svelte';
@@ -56,6 +58,7 @@
   const SMART_BASE_GAIN = 1.15;
   const SMART_BOOST_GAIN = 1.3;
   const SMART_DECISION_MS = 4_000;
+  const SHADOW_MERGE_MS = 1_500;
   /** Phone only: short spoken-style answers. Sent as the 3rd (systemPrompt) argument; Chat is unaffected. */
   const PHONE_SYSTEM_PROMPT =
     'You are in a live voice phone call. Reply in the same language the user speaks. ' +
@@ -103,6 +106,12 @@
   let activeLiveStream: LiveSttStream | null = null;
   let shadowLiveStream: LiveSttStream | null = null;
   let shadowPcm = new Float32Array(0);
+  let shadowDecisionTimer: ReturnType<typeof setTimeout> | null = null;
+  let pendingShadowText = '';
+  let pendingShadowPcm = new Float32Array(0);
+  let pendingShadowGeneration = 0;
+  let smartTurnStarted = false;
+  let currentAnswerText = '';
   let smartDebug = $state('');
   let liveInterimText = $state('');
   const turns = createTurnManager();
@@ -165,9 +174,11 @@
     }
     tts.onSentence = (event) => {
       if (event.type !== 'start') return;
-      if (callSettings.bargeInMode === 'smart') {
+      if (callSettings.bargeInMode === 'smart' && !smartTurnStarted) {
         tts.setGain(SMART_BASE_GAIN);
-        echoFloor.startTurn(performance.now(), -50);
+        const initialRmsDb = audioLevel > 0 ? 20 * Math.log10(audioLevel / 10) : -120;
+        echoFloor.startTurn(performance.now(), initialRmsDb);
+        smartTurnStarted = true;
       }
       startedSentences.push(event.text);
       spokenAnswers = [...spokenAnswers, { text: event.text, at: performance.now() }].slice(-2);
@@ -301,7 +312,10 @@
         if (isCurrentCall(generation)) handleVadFrame(info, generation);
       },
       onUtterance: (pcm) => {
-        if (phase === 'speaking' && callSettings.bargeInMode === 'smart') {
+        if (
+          callSettings.bargeInMode === 'smart' &&
+          shouldFinishShadowCapture(shadowLiveStream !== null)
+        ) {
           void finishShadowCapture(pcm, generation);
           return;
         }
@@ -393,6 +407,11 @@
   }
 
   function cancelShadowLiveStream() {
+    if (shadowDecisionTimer) clearTimeout(shadowDecisionTimer);
+    shadowDecisionTimer = null;
+    pendingShadowText = '';
+    pendingShadowPcm = new Float32Array(0);
+    pendingShadowGeneration = 0;
     shadowLiveStream?.abort();
     shadowLiveStream = null;
     shadowPcm = new Float32Array(0);
@@ -400,13 +419,17 @@
 
   function handleVadFrame(info: VadFrameInfo, generation: number) {
     lastQuietMs = info.quietMs;
-    if (callSettings.bargeInMode === 'smart' && phase === 'speaking') {
-      const now = performance.now();
+    const now = performance.now();
+    if (
+      callSettings.bargeInMode === 'smart' &&
+      (phase === 'speaking' || smartBarge.isMerging(now))
+    ) {
       const candidate = info.state === 'speaking';
       echoFloor.observe(info.rmsDb, now, candidate);
-      if (candidate && echoFloor.isAboveFloor(info.rmsDb, now)) {
+      const aboveFloor = echoFloor.isAboveFloor(info.rmsDb, now);
+      if (candidate && aboveFloor) {
         count('barge_candidate');
-        if (smartBarge.candidate(info.voicedMs, now)) {
+        if (smartBarge.candidateFrame(true, now)) {
           count('barge_confirmed');
           count('shadow_started');
           tts.setGain(SMART_BOOST_GAIN);
@@ -418,6 +441,7 @@
         }
       } else if (candidate) {
         count('barge_below_floor');
+        smartBarge.candidateFrame(false, now);
       }
       return;
     }
@@ -443,7 +467,7 @@
   async function finishShadowCapture(pcm: Float32Array, generation: number) {
     const stream = shadowLiveStream;
     shadowLiveStream = null;
-    smartBarge.endpoint();
+    smartBarge.endpoint(performance.now());
     if (!stream || !isCurrentCall(generation)) {
       cancelShadowLiveStream();
       return;
@@ -453,47 +477,76 @@
       const transcript = result.text.trim();
       if (!transcript) {
         count('shadow_empty');
-        smartBarge.decide('absorb');
+        absorbSmart();
         return;
       }
       const answerText = startedSentences.join('');
       if (isTranscriptEchoAgainstAnswer(transcript, answerText)) {
         count('barge_echo_text');
-        smartBarge.decide('absorb');
+        absorbSmart();
         return;
       }
-      if (callSettings.smartBargeInDryRun) {
-        smartDebug = `dry-run: ${transcript}`;
-        smartBarge.decide('absorb');
-        return;
-      }
-      if (matchesHardStop(transcript)) {
-        interruptSpeaking(generation);
-        await processUtterance(pcm, SAMPLE_RATE, generation, null, transcript);
-        smartBarge.decide('interrupt');
-        return;
-      }
-      await decideSmartTranscript(transcript, pcm, generation);
+      queueShadowDecision(transcript, pcm, generation);
     } catch {
-      smartBarge.decide('absorb');
+      count('shadow_stream_failure');
+      cancelShadowLiveStream();
+      absorbSmart();
     }
+  }
+
+  function queueShadowDecision(transcript: string, pcm: Float32Array, generation: number) {
+    pendingShadowText = mergeTranscripts(pendingShadowText, transcript);
+    pendingShadowPcm = pcm;
+    pendingShadowGeneration = generation;
+    if (shadowDecisionTimer) clearTimeout(shadowDecisionTimer);
+    shadowDecisionTimer = setTimeout(() => {
+      shadowDecisionTimer = null;
+      const text = pendingShadowText;
+      const pendingPcm = pendingShadowPcm;
+      const pendingGeneration = pendingShadowGeneration;
+      pendingShadowText = '';
+      pendingShadowPcm = new Float32Array(0);
+      pendingShadowGeneration = 0;
+      void decideShadowTranscript(text, pendingPcm, pendingGeneration);
+    }, SHADOW_MERGE_MS);
+  }
+
+  async function decideShadowTranscript(transcript: string, pcm: Float32Array, generation: number) {
+    if (callSettings.smartBargeInDryRun) {
+      smartDebug = `dry-run: ${transcript}`;
+      absorbSmart();
+      return;
+    }
+    if (matchesHardStop(transcript)) {
+      count('hard_stop_interrupt');
+      interruptSpeaking(generation);
+      await processUtterance(pcm, SAMPLE_RATE, generation, null, transcript);
+      smartBarge.decide('interrupt');
+      return;
+    }
+    await decideSmartTranscript(transcript, pcm, generation);
   }
 
   async function decideSmartTranscript(transcript: string, pcm: Float32Array, generation: number) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), SMART_DECISION_MS);
+    const deadline = new DecisionDeadline(SMART_DECISION_MS, () => controller.abort());
     let answer = '';
     let tag: ReturnType<typeof parseDecisionTag> | null = null;
     let interrupted = false;
     try {
+      count('chat_request');
       await chatService.sendMessageStream(
-        `Previous user question: ${turnTranscript}\nNova is saying: ${heardText(startedSentences)}\nNew utterance: ${transcript}`,
+        `Previous user question: ${turnTranscript}\nNova full answer: ${currentAnswerText}\nAlready heard: ${heardText(startedSentences)}\nNew utterance: ${transcript}`,
         (chunk) => {
           answer += chunk;
           tag ??= parseDecisionTag(answer);
+          if (tag !== null) deadline.resolve();
           if (tag === 'answer' && !interrupted) {
             interruptSpeaking(generation);
             interrupted = true;
+            smartTurnStarted = false;
+            smartBarge.resetTurn();
+            tts.setGain(SMART_BASE_GAIN);
             const clean = answer.replace(/^<IGNORE>/, '').trim();
             if (clean) tts.push(clean);
           } else if (interrupted) {
@@ -510,20 +563,38 @@
         },
       );
     } catch {
+      count('classifier_failure');
+      if (tag === 'ignore') {
+        absorbSmart();
+        return;
+      }
+      if (interrupted) {
+        const clean = answer.trim();
+        if (clean) {
+          completeSmartAnswer(transcript, clean);
+          await tts.flush();
+          smartBarge.decide('interrupt');
+        } else {
+          overheard.add(transcript, 'ignore');
+          absorbSmart();
+        }
+        return;
+      }
       if (phase === 'speaking') {
         overheard.add(transcript, 'ignore');
-        smartBarge.decide('absorb');
+        absorbSmart();
       } else {
         await processUtterance(pcm, SAMPLE_RATE, generation, null, transcript);
         smartBarge.decide('passthrough');
       }
       return;
     } finally {
-      clearTimeout(timer);
+      deadline.cancel();
     }
     if (tag === 'ignore') {
+      count('ignore_decision');
       overheard.add(transcript, 'ignore');
-      smartBarge.decide('absorb');
+      absorbSmart();
       return;
     }
     if (!isCurrentCall(generation)) return;
@@ -531,20 +602,29 @@
     const clean = answer.replace(/^<IGNORE>/, '').trim();
     if (!clean) {
       overheard.add(transcript, 'ignore');
-      smartBarge.decide('absorb');
+      absorbSmart();
       return;
     }
+    completeSmartAnswer(transcript, clean);
+    await tts.flush();
+    smartBarge.decide('interrupt');
+  }
+
+  function absorbSmart() {
+    tts.setGain(SMART_BASE_GAIN);
+    smartBarge.decide('absorb');
+  }
+
+  function completeSmartAnswer(transcript: string, answer: string) {
+    currentAnswerText = answer;
     const assistantIndex = messages.length;
     messages = [
       ...messages,
       { role: 'user', text: transcript },
-      { role: 'assistant', text: clean },
+      { role: 'assistant', text: answer },
     ];
     turnAssistantIndex = assistantIndex + 1;
-    history = [...history, { role: 'user', text: transcript }, { role: 'assistant', text: clean }];
-    tts.push(clean);
-    await tts.flush();
-    smartBarge.decide('interrupt');
+    history = [...history, { role: 'user', text: transcript }, { role: 'assistant', text: answer }];
   }
 
   /** Confirmed barge-in: stop Nova and remember only what the user actually heard. */
@@ -585,6 +665,9 @@
     liveStream: LiveSttStream | null = null,
     transcriptOverride?: string,
   ) {
+    smartTurnStarted = false;
+    currentAnswerText = '';
+    smartBarge.resetTurn();
     const turn = turns.begin();
     const isLive = () => isCurrentCall(generation) && turn.isCurrent();
     beginTurn({ endpointMs: lastQuietMs });
@@ -635,6 +718,7 @@
         onAnswer: (chunk: string) => {
           if (!isLive() || assistantIndex < 0) return;
           answer += chunk;
+          currentAnswerText = answer;
           messages = messages.map((message, index) =>
             index === assistantIndex ? { role: 'assistant', text: answer } : message,
           );
@@ -716,6 +800,7 @@
 
       await tts.flush();
       lastTtsEndedAt = performance.now();
+      if (shadowLiveStream) count('shadow_cut_short');
       if (!isLive()) return;
 
       if (answer.trim()) {

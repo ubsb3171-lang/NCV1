@@ -13,6 +13,8 @@ export interface SmartBargeOptions {
   maxStreams?: number;
 }
 
+const FRAME_MS = 32;
+
 export class SmartBargeIn {
   private state: SmartBargeState = 'speaking';
   private candidateMs = 0;
@@ -38,6 +40,7 @@ export class SmartBargeIn {
     if (this.state === 'speaking') {
       this.state = 'candidate';
     }
+
     this.candidateMs = voicedMs;
     if (now - this.lastEndedAt <= this.mergeMs) this.candidateMs = voicedMs;
     if (this.candidateMs < this.confirmMs || this.streams >= this.maxStreams) return false;
@@ -46,8 +49,31 @@ export class SmartBargeIn {
     return true;
   }
 
-  endpoint(): void {
-    if (this.state === 'shadow-capturing') this.state = 'deciding';
+  candidateFrame(aboveFloor: boolean, now: number): boolean {
+    if (now < this.cooldownUntil) return false;
+    if (this.state === 'deciding' && now - this.lastEndedAt <= this.mergeMs) {
+      this.state = 'candidate';
+      this.candidateMs = 0;
+    } else if (this.state === 'speaking') {
+      this.state = 'candidate';
+    }
+    if (this.state !== 'candidate') return false;
+    if (aboveFloor) this.candidateMs += FRAME_MS;
+    if (this.candidateMs < this.confirmMs || this.streams >= this.maxStreams) return false;
+    this.streams++;
+    this.state = 'shadow-capturing';
+    return true;
+  }
+
+  endpoint(now = performance.now()): void {
+    if (this.state === 'shadow-capturing') {
+      this.state = 'deciding';
+      this.lastEndedAt = now;
+    }
+  }
+
+  isMerging(now: number): boolean {
+    return this.state === 'deciding' && now - this.lastEndedAt <= this.mergeMs;
   }
 
   decide(outcome: 'interrupt' | 'absorb' | 'passthrough', now = performance.now()): void {
