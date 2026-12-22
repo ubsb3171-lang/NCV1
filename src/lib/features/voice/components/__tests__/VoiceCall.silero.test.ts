@@ -450,6 +450,45 @@ describe('VoiceCall with Silero VAD', () => {
     expect(h.sendMessageStream.mock.calls.at(-1)?.[0]).toBe('stop');
   });
 
+  it('hang-up aborts the active smart shadow stream', async () => {
+    voiceSettings.setSttMode('live');
+    callSettings.setBargeInMode('smart');
+    const streams: Array<{ abort: Mock }> = [];
+    h.liveBeginStream.mockImplementation(() => {
+      const stream = {
+        push: vi.fn(),
+        finish: vi.fn().mockResolvedValue({
+          text: 'hello',
+          connectMs: 20,
+          finalMs: 15,
+        }),
+        abort: vi.fn(),
+      };
+      streams.push(stream);
+      return stream;
+    });
+    h.sendMessageStream.mockImplementation(
+      async (_text: string, onChunk: (chunk: string) => void) => {
+        onChunk('Nova answer. ');
+        await new Promise<void>(() => {});
+      },
+    );
+
+    await startCall();
+    await feed([...speech(12), ...quiet(30)]);
+    await settle();
+    h.ttsMock.onSentence?.({ type: 'start', index: 0, text: 'Nova answer. ' });
+
+    await feedFull(speech(12));
+    await settle();
+    expect(streams).toHaveLength(2);
+
+    uiState.isVoiceCallOpen = false;
+    await settle();
+
+    expect(streams[1].abort).toHaveBeenCalledTimes(1);
+  });
+
   it('smart mode does not mark a completed Nova answer as interrupted', async () => {
     voiceSettings.setSttMode('live');
     callSettings.setBargeInMode('smart');

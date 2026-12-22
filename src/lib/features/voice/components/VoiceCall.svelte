@@ -923,6 +923,7 @@
     callGeneration += 1;
     turns.cancel();
     cancelActiveLiveStream();
+    cancelShadowLiveStream();
     resetLiveStt();
     tts.stop();
     if (previousTtsErrorHandler) {
