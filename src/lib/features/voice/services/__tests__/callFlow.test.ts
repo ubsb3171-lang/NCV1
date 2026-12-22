@@ -32,6 +32,7 @@ describe('callFlow', () => {
   it('routes an ended Nova turn through the open shadow stream', () => {
     expect(shouldFinishShadowCapture(true)).toBe(true);
     expect(shouldFinishShadowCapture(false)).toBe(false);
+    expect(shouldFinishShadowCapture(false, true)).toBe(true);
   });
 
   it('merges transcripts without empty gaps', () => {

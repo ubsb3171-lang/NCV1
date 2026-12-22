@@ -318,7 +318,10 @@
       onUtterance: (pcm) => {
         if (
           callSettings.bargeInMode === 'smart' &&
-          shouldFinishShadowCapture(shadowLiveStream !== null)
+          shouldFinishShadowCapture(
+            shadowLiveStream !== null,
+            smartBarge.getState() === 'shadow-capturing',
+          )
         ) {
           void finishShadowCapture(pcm, generation);
           return;
@@ -510,6 +513,7 @@
     smartBarge.endpoint(performance.now());
     if (!stream || !isCurrentCall(generation)) {
       cancelShadowLiveStream();
+      if (isCurrentCall(generation)) absorbSmart();
       return;
     }
     try {

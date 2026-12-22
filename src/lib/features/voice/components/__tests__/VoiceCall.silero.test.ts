@@ -822,6 +822,22 @@ describe('VoiceCall with Silero VAD', () => {
       finishTurn();
     });
 
+    it('absorbs a smart capture when Live STT is unavailable', async () => {
+      await startSmartCall();
+      voiceSettings.setSttMode('cloud');
+      h.ttsMock.setGain.mockClear();
+
+      await feedLoud(12);
+      await settle();
+      expect(h.ttsMock.setGain).toHaveBeenCalledWith(1.3);
+      await feed(quiet(30));
+      await settle();
+
+      expect(h.ttsMock.setGain).toHaveBeenLastCalledWith(1.15);
+      expect(h.ttsMock.stop).not.toHaveBeenCalled();
+      finishTurn();
+    });
+
     it('a pure stop command stops Nova right away, with no model request', async () => {
       await startSmartCall();
       await interruptWith('Stop.');
