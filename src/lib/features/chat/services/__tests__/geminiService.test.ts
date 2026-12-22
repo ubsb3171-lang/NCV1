@@ -122,6 +122,28 @@ describe('geminiService', () => {
     expect(answer).toBe('Mingalaba!');
   });
 
+  it('falls back to REST SSE when the SDK reports an incomplete JSON segment', async () => {
+    generateContentStreamMock.mockRejectedValueOnce(
+      new Error('Incomplete JSON segment at the end'),
+    );
+
+    const sseBody = new ReadableStream({
+      start(controller) {
+        const encoder = new TextEncoder();
+        controller.enqueue(
+          encoder.encode('data: {"candidates":[{"content":{"parts":[{"text":"Recovered"}]}}]}\n\n'),
+        );
+        controller.close();
+      },
+    });
+    globalThis.fetch = vi
+      .fn()
+      .mockResolvedValue(new Response(sseBody, { status: 200 })) as unknown as typeof fetch;
+
+    await expect(generateContentStream('Hi', () => {})).resolves.toBe('Recovered');
+    expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+  });
+
   it('surfaces an informative error if both SDK and REST fallback fail to fetch', async () => {
     generateContentStreamMock.mockRejectedValueOnce(new TypeError('Failed to fetch'));
     globalThis.fetch = vi

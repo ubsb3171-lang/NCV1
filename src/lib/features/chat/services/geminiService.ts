@@ -208,7 +208,9 @@ function isFetchNetworkError(err: unknown): boolean {
     msg.includes('failed to fetch') ||
     msg.includes('networkerror') ||
     msg.includes('load failed') ||
-    msg.includes('fetch failed')
+    msg.includes('fetch failed') ||
+    msg.includes('incomplete json segment at the end') ||
+    msg.includes('exception parsing stream chunk')
   );
 }
 

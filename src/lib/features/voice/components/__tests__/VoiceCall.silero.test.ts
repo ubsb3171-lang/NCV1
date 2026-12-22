@@ -207,6 +207,7 @@ describe('VoiceCall with Silero VAD', () => {
     });
     h.ttsMock.flush.mockResolvedValue(undefined);
     h.ttsMock.onSentence = null;
+    h.ttsMock.isSpeaking = true;
     (globalThis as Record<string, unknown>).AudioContext = FakeAudioContext;
     (globalThis as Record<string, unknown>).AudioWorkletNode = FakeWorkletNode;
     Object.defineProperty(navigator, 'mediaDevices', {
@@ -853,6 +854,10 @@ describe('VoiceCall with Silero VAD', () => {
       expect(h.ttsMock.stop).toHaveBeenCalledTimes(1);
       expect(h.sendMessageStream).toHaveBeenCalledTimes(1);
       expect(h.sendMessageStream.mock.calls[0][0]).toBe('what time is it?');
+      expect(h.sendMessageStream.mock.calls[0][2]).toEqual([
+        { role: 'user', text: 'hello' },
+        { role: 'assistant', text: 'First sentence. [interrupted by the user]' },
+      ]);
       finishTurn();
     });
 
@@ -887,6 +892,7 @@ describe('VoiceCall with Silero VAD', () => {
       await settle();
       finishTurn(); // Nova's first answer ends while the capture is still being transcribed
       await settle();
+      h.ttsMock.isSpeaking = false;
       shadows[0].resolve('and one more thing');
       await settle();
       expect(h.ttsMock.stop).not.toHaveBeenCalled();
