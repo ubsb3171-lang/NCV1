@@ -446,8 +446,9 @@ describe('VoiceCall with Silero VAD', () => {
     await feed(quiet(30));
     await settle();
 
-    expect(h.ttsMock.stop).toHaveBeenCalled();
-    expect(h.sendMessageStream.mock.calls.at(-1)?.[0]).toBe('stop');
+    // A pure stop command only stops Nova: there is nothing to answer.
+    expect(h.ttsMock.stop).toHaveBeenCalledTimes(1);
+    expect(h.sendMessageStream).toHaveBeenCalledTimes(1);
   });
 
   it('hang-up aborts the active smart shadow stream', async () => {
@@ -719,5 +720,186 @@ describe('VoiceCall with Silero VAD', () => {
     const second = h.speechToText.mock.calls[1][0] as Float32Array;
     expect(second.length).toBe(first.length); // the original audio, unchanged
     expect(h.sendMessageStream.mock.calls[0][0]).toBe('resent');
+  });
+
+  describe('smart barge-in', () => {
+    type Shadow = {
+      push: Mock;
+      abort: Mock;
+      finish: Mock;
+      resolve: (text: string) => void;
+      onInterim?: (text: string) => void;
+    };
+    let shadows: Shadow[];
+    let finishTurn: () => void;
+    let classify: (onChunk: (c: string) => void) => Promise<void>;
+
+    /** A frame loud enough to pass the echo-floor gate (about -14 dBFS); sample 0 still carries the VAD probability. */
+    const loudFrame = (p: number) => {
+      const out = new Float32Array(FRAME).fill(0.2);
+      out[0] = p;
+      return out;
+    };
+    const feedLoud = async (n: number) => {
+      for (let i = 0; i < n; i++) {
+        workletPort.onmessage?.({ data: loudFrame(0.9) });
+        await new Promise((r) => setTimeout(r, 0));
+      }
+    };
+
+    async function startSmartCall() {
+      voiceSettings.setSttMode('live');
+      callSettings.setBargeIn(true);
+      callSettings.setBargeInMode('smart');
+      shadows = [];
+      let streamCount = 0;
+      h.liveBeginStream.mockImplementation((opts?: { onInterim?: (text: string) => void }) => {
+        streamCount += 1;
+        if (streamCount === 1) {
+          return {
+            push: vi.fn(),
+            abort: vi.fn(),
+            finish: vi.fn().mockResolvedValue({ text: 'hello', connectMs: 1, finalMs: 1 }),
+          };
+        }
+        const shadow = { onInterim: opts?.onInterim } as Shadow;
+        shadow.push = vi.fn();
+        shadow.abort = vi.fn();
+        shadow.finish = vi.fn(
+          () =>
+            new Promise((resolve) => {
+              shadow.resolve = (text: string) => resolve({ text, connectMs: 1, finalMs: 1 });
+            }),
+        );
+        shadows.push(shadow);
+        return shadow;
+      });
+      classify = async () => {};
+      h.sendMessageStream.mockImplementation(
+        async (
+          _t: string,
+          onChunk: (c: string) => void,
+          _h: unknown,
+          opts?: { systemPrompt?: string },
+        ) => {
+          if (opts?.systemPrompt?.includes('<IGNORE>')) {
+            await classify(onChunk);
+            return;
+          }
+          onChunk('First sentence. Second sentence. ');
+          await new Promise<void>((r) => (finishTurn = r));
+        },
+      );
+      await startCall();
+      await feed([...speech(12), ...quiet(30)]);
+      await settle();
+      // Nova has started speaking the first sentence only.
+      h.ttsMock.onSentence?.({ type: 'start', index: 0, text: 'First sentence. ' });
+      h.ttsMock.stop.mockClear();
+      h.ttsMock.setGain.mockClear();
+      h.sendMessageStream.mockClear();
+    }
+
+    /** The user talks over Nova; the capture ends with `text` as the final transcript. */
+    async function interruptWith(text: string) {
+      await feedLoud(12);
+      await settle();
+      expect(shadows).toHaveLength(1);
+      await feed(quiet(30));
+      await settle();
+      shadows[0].resolve(text);
+      await settle();
+    }
+
+    it('opens a shadow capture without stopping Nova and boosts her volume', async () => {
+      await startSmartCall();
+      await feedLoud(12);
+      await settle();
+      expect(shadows).toHaveLength(1);
+      expect(h.ttsMock.stop).not.toHaveBeenCalled();
+      expect(h.ttsMock.setGain).toHaveBeenCalledWith(1.3);
+      finishTurn();
+    });
+
+    it('a pure stop command stops Nova right away, with no model request', async () => {
+      await startSmartCall();
+      await interruptWith('Stop.');
+      expect(h.ttsMock.stop).toHaveBeenCalledTimes(1);
+      expect(h.sendMessageStream).not.toHaveBeenCalled();
+      finishTurn();
+    });
+
+    it('stops Nova from the interim transcript, before the user has finished talking', async () => {
+      await startSmartCall();
+      await feedLoud(12);
+      await settle();
+      shadows[0].onInterim?.('stop');
+      expect(h.ttsMock.stop).toHaveBeenCalledTimes(1);
+      await feed(quiet(30));
+      await settle();
+      shadows[0].resolve('Stop');
+      await settle();
+      expect(h.ttsMock.stop).toHaveBeenCalledTimes(1);
+      expect(h.sendMessageStream).not.toHaveBeenCalled();
+      finishTurn();
+    });
+
+    it('"stop, <request>" stops Nova and answers only the request', async () => {
+      await startSmartCall();
+      h.sendMessageStream.mockImplementation(async (_t: string, onChunk: (c: string) => void) => {
+        onChunk('Sure. ');
+      });
+      await interruptWith('Stop, what time is it?');
+      expect(h.ttsMock.stop).toHaveBeenCalledTimes(1);
+      expect(h.sendMessageStream).toHaveBeenCalledTimes(1);
+      expect(h.sendMessageStream.mock.calls[0][0]).toBe('what time is it?');
+      finishTurn();
+    });
+
+    it('speech meant for someone else is kept and Nova keeps talking', async () => {
+      await startSmartCall();
+      classify = async (onChunk) => onChunk('<IGNORE>');
+      await interruptWith('pass me the salt');
+      expect(h.sendMessageStream).toHaveBeenCalledTimes(1);
+      expect(h.ttsMock.stop).not.toHaveBeenCalled();
+      expect(h.ttsMock.setGain).toHaveBeenLastCalledWith(1.15);
+      finishTurn();
+    });
+
+    it('a related question stops Nova and is answered straight away', async () => {
+      await startSmartCall();
+      classify = async (onChunk) => onChunk('Sure, here is more.');
+      await interruptWith('what do you mean by second?');
+      expect(h.ttsMock.stop).toHaveBeenCalledTimes(1);
+      expect(h.ttsMock.push).toHaveBeenCalledWith('Sure, here is more.');
+      const prompt = h.sendMessageStream.mock.calls[0][0] as string;
+      expect(prompt).toContain('Previous user question: hello');
+      expect(prompt).toContain('New utterance: what do you mean by second?');
+      finishTurn();
+    });
+
+    it('does not stop or duplicate history when Nova already finished before the decision', async () => {
+      await startSmartCall();
+      classify = async (onChunk) => onChunk('Here you go.');
+      await feedLoud(12);
+      await settle();
+      await feed(quiet(30));
+      await settle();
+      finishTurn(); // Nova's first answer ends while the capture is still being transcribed
+      await settle();
+      shadows[0].resolve('and one more thing');
+      await settle();
+      expect(h.ttsMock.stop).not.toHaveBeenCalled();
+      expect(h.ttsMock.push).toHaveBeenCalledWith('Here you go.');
+    });
+
+    it('dry-run captures and logs but never stops or asks the model', async () => {
+      await startSmartCall();
+      callSettings.setSmartBargeInDryRun(true);
+      await interruptWith('stop');
+      expect(h.ttsMock.stop).not.toHaveBeenCalled();
+      expect(h.sendMessageStream).not.toHaveBeenCalled();
+      finishTurn();
+    });
   });
 });

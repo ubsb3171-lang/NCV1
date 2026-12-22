@@ -1,54 +1,74 @@
 import { describe, expect, it } from 'vitest';
-import { matchesHardStop } from '../hardStop';
+import { matchesHardStop, parseHardStop } from '../hardStop';
 
 describe('matchesHardStop', () => {
-  it('matches Burmese and English patterns', () => {
-    expect(matchesHardStop('ရပ်လိုက်')).toBe(true);
-    expect(matchesHardStop('Nova stop')).toBe(true);
-    expect(matchesHardStop('wait')).toBe(true);
-    expect(matchesHardStop('keep talking')).toBe(false);
-  });
-
   it.each([
-    ['Nova, what is the weather', false],
-    ['ရပ်ပါ', true],
-    ['ခဏစောင့်', true],
-    ['stop, I want another one', true],
-    ['stop talking', true],
-    ['stop it', true],
-    ['hold on', true],
-    ['wait a second', true],
-    ['please stop talking', true],
-    ["I can't wait.", false],
-    ['I told Nova.', false],
-    ['please stop', true],
-    ['Nova, stop', true],
-    ['Nova, what is the weather', false],
+    // commands addressed to Nova
     ['stop', true],
     ['stop.', true],
-    ['stop, I want another one', true],
+    ['Stop!', true],
     ['please stop', true],
+    ['stop please', true],
     ['Nova stop', true],
     ['Nova, stop', true],
     ['Nova, wait', true],
-    ['Nova, what is the weather', false],
-    ['I cannot stop.', false],
-    ['I told Nova.', false],
-    ["I can't wait.", false],
-    ['waiting for Nova', false],
+    ['wait', true],
+    ['wait a second', true],
+    ['hold on', true],
+    ['one moment', true],
+    ['stop talking', true],
+    ['stop it', true],
+    ['be quiet', true],
+    ['stop, I want another one', true],
     ['ရပ်', true],
     ['ရပ်လိုက်', true],
     ['ရပ်ပါ', true],
-    ['ခဏ', true],
-    ['ခဏစောင့်', true],
-    ['Nova ရပ်', true],
-    ['Nova, ရပ်ပါ', true],
-    ['Nova, ရပ်လိုက်', true],
     ['ရပ်ပါဦး', true],
     ['ရပ်လိုက်ပါ', true],
+    ['ခဏ', true],
+    ['ခဏစောင့်', true],
     ['ခဏစောင့်ပါဦး', true],
+    ['Nova ရပ်', true],
+    ['Nova, ရပ်ပါ', true],
+    ['နိုဝါ ရပ်လိုက်', true],
+    ['ရပ်ပါ ငါမေးမယ်', true],
+    // not commands
+    ['keep talking', false],
+    ['Nova, what is the weather', false],
     ['Nova, weather', false],
-  ])('classifies %s', (text, expected) => {
+    ["I can't wait.", false],
+    ['I cannot stop.', false],
+    ['I told Nova.', false],
+    ['waiting for Nova', false],
+    ['the bus stop is near', false],
+    ['please continue', false],
+    ['ဆက်ပြော', false],
+    ['', false],
+  ])('classifies %j as %s', (text, expected) => {
     expect(matchesHardStop(text)).toBe(expected);
+  });
+});
+
+describe('parseHardStop remainder', () => {
+  it('returns nothing after a pure command', () => {
+    expect(parseHardStop('stop')).toEqual({ matched: true, remainder: '' });
+    expect(parseHardStop('Nova, stop.')).toEqual({ matched: true, remainder: '' });
+    expect(parseHardStop('ရပ်ပါဦး။')).toEqual({ matched: true, remainder: '' });
+  });
+
+  it('returns what the user said after the command', () => {
+    expect(parseHardStop('stop, I want another one')).toEqual({
+      matched: true,
+      remainder: 'I want another one',
+    });
+    expect(parseHardStop('Nova, wait. What time is it?')).toEqual({
+      matched: true,
+      remainder: 'What time is it?',
+    });
+    expect(parseHardStop('ရပ်ပါ ငါမေးမယ်')).toEqual({ matched: true, remainder: 'ငါမေးမယ်' });
+  });
+
+  it('is not a match when the command is not at the start', () => {
+    expect(parseHardStop('I will stop')).toEqual({ matched: false, remainder: '' });
   });
 });

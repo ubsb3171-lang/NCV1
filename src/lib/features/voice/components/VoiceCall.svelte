@@ -36,7 +36,7 @@
   } from '../services/callFlow';
   import { EchoFloor, rmsDbFromAudioLevel } from '../services/echoFloor';
   import { SmartBargeIn } from '../services/smartBargeIn';
-  import { matchesHardStop } from '../services/hardStop';
+  import { parseHardStop, type HardStopMatch } from '../services/hardStop';
   import { OverheardBuffer } from '../services/overheardBuffer';
   import { parseDecisionTag } from '../services/decisionTag';
   import { DecisionDeadline } from '../services/decisionDeadline';
@@ -113,6 +113,8 @@
   let pendingShadowPcm = new Float32Array(0);
   let pendingShadowGeneration = 0;
   let smartTurnStarted = false;
+  /** Smart mode: Nova was already stopped by a command seen in the live (interim) transcript. */
+  let shadowHardStopFired = false;
   let currentAnswerText = '';
   let smartDebug = $state('');
   let liveInterimText = $state('');
@@ -409,6 +411,7 @@
   }
 
   function cancelShadowLiveStream() {
+    shadowHardStopFired = false;
     shadowDecisionSequence += 1;
     shadowDecisionController?.abort();
     shadowDecisionController = null;
@@ -440,7 +443,11 @@
           tts.setGain(SMART_BOOST_GAIN);
           shadowPcm = silero?.currentPcm() ?? new Float32Array(0);
           if (voiceSettings.sttMode === 'live' && typeof liveStt.beginStream === 'function') {
-            shadowLiveStream = liveStt.beginStream({ sampleRate: SAMPLE_RATE });
+            shadowHardStopFired = false;
+            shadowLiveStream = liveStt.beginStream({
+              sampleRate: SAMPLE_RATE,
+              onInterim: (text) => handleShadowInterim(text, generation),
+            });
             if (shadowPcm.length) shadowLiveStream.push(shadowPcm);
           }
         }
@@ -469,9 +476,37 @@
     else if (action === 'interrupt') interruptSpeaking(generation);
   }
 
+  /** A stop command heard in the live (interim) transcript: Nova stops before the user finishes talking. */
+  function handleShadowInterim(text: string, generation: number) {
+    if (callSettings.smartBargeInDryRun || shadowHardStopFired) return;
+    if (phase !== 'speaking' || !isCurrentCall(generation)) return;
+    if (!parseHardStop(text).matched) return;
+    shadowHardStopFired = true;
+    count('hard_stop_interim');
+    interruptSpeaking(generation);
+  }
+
+  /** A stop command always wins: Nova stops now, and only an extra request after it gets an answer. */
+  async function handleSmartStop(
+    stop: HardStopMatch,
+    transcript: string,
+    alreadyStopped: boolean,
+    pcm: Float32Array,
+    generation: number,
+  ) {
+    if (stop.matched) count('hard_stop_interrupt');
+    if (!alreadyStopped && (phase === 'speaking' || tts.isSpeaking)) interruptSpeaking(generation);
+    tts.setGain(SMART_BASE_GAIN);
+    const rest = stop.matched ? stop.remainder.trim() : transcript;
+    smartBarge.decide('interrupt');
+    if (rest) await processUtterance(pcm, SAMPLE_RATE, generation, null, rest);
+  }
+
   async function finishShadowCapture(pcm: Float32Array, generation: number) {
     const stream = shadowLiveStream;
     shadowLiveStream = null;
+    const alreadyStopped = shadowHardStopFired;
+    shadowHardStopFired = false;
     smartBarge.endpoint(performance.now());
     if (!stream || !isCurrentCall(generation)) {
       cancelShadowLiveStream();
@@ -482,7 +517,12 @@
       const transcript = result.text.trim();
       if (!transcript) {
         count('shadow_empty');
-        absorbSmart();
+        if (alreadyStopped) smartBarge.decide('interrupt');
+        else absorbSmart();
+        return;
+      }
+      if (alreadyStopped) {
+        await handleSmartStop(parseHardStop(transcript), transcript, true, pcm, generation);
         return;
       }
       const answerText = startedSentences.join('');
@@ -500,7 +540,7 @@
   }
 
   function queueShadowDecision(transcript: string, pcm: Float32Array, generation: number) {
-    const hardStop = matchesHardStop(transcript);
+    const hardStop = parseHardStop(transcript).matched;
     if (hardStop) {
       shadowDecisionSequence += 1;
       shadowDecisionController?.abort();
@@ -549,11 +589,9 @@
       absorbSmart();
       return;
     }
-    if (matchesHardStop(transcript)) {
-      count('hard_stop_interrupt');
-      interruptSpeaking(generation);
-      await processUtterance(pcm, SAMPLE_RATE, generation, null, transcript);
-      smartBarge.decide('interrupt');
+    const stop = parseHardStop(transcript);
+    if (stop.matched) {
+      await handleSmartStop(stop, transcript, false, pcm, generation);
       return;
     }
     await decideSmartTranscript(transcript, pcm, generation, sequence);
@@ -569,26 +607,74 @@
     shadowDecisionController = controller;
     const deadline = new DecisionDeadline(SMART_DECISION_MS, () => controller.abort());
     let answer = '';
+    let shown = '';
     let tag: ReturnType<typeof parseDecisionTag> | null = null;
-    let interrupted = false;
+    let turn: ReturnType<typeof turns.begin> | null = null;
+    let assistantIndex = -1;
+
+    const superseded = () => sequence !== shadowDecisionSequence || !isCurrentCall(generation);
+    const live = () => !superseded() && (turn ? turn.isCurrent() : true);
+    const showAnswer = (text: string) => {
+      if (!turn || !text) return;
+      shown += text;
+      currentAnswerText = shown;
+      tts.push(text);
+      messages = messages.map((message, index) =>
+        index === assistantIndex ? { role: 'assistant', text: shown } : message,
+      );
+    };
+    /** Nova stops (if she is still talking) and the new answer becomes the current turn. */
+    const startAnswer = () => {
+      if (turn) return;
+      if (phase === 'speaking' || tts.isSpeaking) interruptSpeaking(generation);
+      startedSentences = [];
+      turn = turns.begin();
+      turn.signal.addEventListener('abort', () => controller.abort());
+      smartTurnStarted = false;
+      smartBarge.resetTurn();
+      tts.setGain(SMART_BASE_GAIN);
+      messages = [...messages, { role: 'user', text: transcript }, { role: 'assistant', text: '' }];
+      assistantIndex = messages.length - 1;
+      turnAssistantIndex = assistantIndex;
+      turnTranscript = transcript;
+      currentAnswerText = '';
+      // While Nova speaks the smart answer the call must treat it like any other answer.
+      phase = 'speaking';
+    };
+    const finishAnswer = async () => {
+      await tts.flush();
+      if (!live()) return;
+      lastTtsEndedAt = performance.now();
+      if (shown.trim()) {
+        history = [
+          ...history,
+          { role: 'user', text: transcript },
+          { role: 'assistant', text: shown },
+        ];
+      }
+      if (phase === 'speaking') phase = 'listening';
+      smartBarge.decide('interrupt');
+    };
+
     try {
       count('chat_request');
       await chatService.sendMessageStream(
         `Previous user question: ${turnTranscript}\nNova full answer: ${currentAnswerText}\nAlready heard: ${heardText(startedSentences)}\nNew utterance: ${transcript}`,
         (chunk) => {
+          if (!live()) {
+            controller.abort();
+            return;
+          }
           answer += chunk;
           tag ??= parseDecisionTag(answer);
           if (tag !== null) deadline.resolve();
-          if (tag === 'answer' && !interrupted) {
-            interruptSpeaking(generation);
-            interrupted = true;
-            smartTurnStarted = false;
-            smartBarge.resetTurn();
-            tts.setGain(SMART_BASE_GAIN);
-            const clean = answer.replace(/^<IGNORE>/, '').trim();
-            if (clean) tts.push(clean);
-          } else if (interrupted) {
-            tts.push(chunk);
+          if (tag === 'answer') {
+            if (!turn) {
+              startAnswer();
+              showAnswer(answer.replace(/^\s*<IGNORE>/, '').trim());
+            } else {
+              showAnswer(chunk);
+            }
           }
         },
         history,
@@ -601,25 +687,14 @@
         },
       );
     } catch {
-      if (sequence !== shadowDecisionSequence || !isCurrentCall(generation)) return;
+      if (!live()) return;
       count('classifier_failure');
       if (tag === 'ignore') {
         absorbSmart();
-        return;
-      }
-      if (interrupted) {
-        const clean = answer.trim();
-        if (clean) {
-          completeSmartAnswer(transcript, clean);
-          await tts.flush();
-          smartBarge.decide('interrupt');
-        } else {
-          overheard.add(transcript, 'ignore');
-          absorbSmart();
-        }
-        return;
-      }
-      if (phase === 'speaking') {
+      } else if (turn) {
+        // The answer had started: keep what was said instead of dropping the turn.
+        await finishAnswer();
+      } else if (phase === 'speaking') {
         overheard.add(transcript, 'ignore');
         absorbSmart();
       } else {
@@ -633,41 +708,29 @@
         shadowDecisionController = null;
       }
     }
-    if (sequence !== shadowDecisionSequence || !isCurrentCall(generation)) return;
+    if (!live()) return;
     if (tag === 'ignore') {
       count('ignore_decision');
       overheard.add(transcript, 'ignore');
       absorbSmart();
       return;
     }
-    if (!isCurrentCall(generation)) return;
-    if (!interrupted) interruptSpeaking(generation);
-    const clean = answer.replace(/^<IGNORE>/, '').trim();
-    if (!clean) {
-      overheard.add(transcript, 'ignore');
-      absorbSmart();
-      return;
+    if (!turn) {
+      const clean = answer.replace(/^\s*<IGNORE>/, '').trim();
+      if (!clean) {
+        overheard.add(transcript, 'ignore');
+        absorbSmart();
+        return;
+      }
+      startAnswer();
+      showAnswer(clean);
     }
-    completeSmartAnswer(transcript, clean);
-    await tts.flush();
-    smartBarge.decide('interrupt');
+    await finishAnswer();
   }
 
   function absorbSmart() {
     tts.setGain(SMART_BASE_GAIN);
     smartBarge.decide('absorb');
-  }
-
-  function completeSmartAnswer(transcript: string, answer: string) {
-    currentAnswerText = answer;
-    const assistantIndex = messages.length;
-    messages = [
-      ...messages,
-      { role: 'user', text: transcript },
-      { role: 'assistant', text: answer },
-    ];
-    turnAssistantIndex = assistantIndex + 1;
-    history = [...history, { role: 'user', text: transcript }, { role: 'assistant', text: answer }];
   }
 
   /** Confirmed barge-in: stop Nova and remember only what the user actually heard. */
@@ -695,7 +758,8 @@
     }
     errorMessage = '';
     phase = 'listening';
-    if (silero?.isSpeaking) {
+    // A smart capture already carries this speech; a second live stream would be left dangling.
+    if (silero?.isSpeaking && !shadowLiveStream) {
       startLiveSpeechStream(silero.currentPcm(), generation);
     }
   }
