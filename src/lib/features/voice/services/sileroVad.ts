@@ -108,7 +108,12 @@ export class SileroVad {
 
   // state machine
   private ring: Float32Array[] = [];
-  private ringMetrics: Array<{ frameDb: number; windowDb: number; prob: number }> = [];
+  private ringMetrics: Array<{
+    frameDb: number;
+    windowDb: number;
+    prob: number;
+    gateOpen: boolean;
+  }> = [];
   private voicedRun = 0;
   private speaking = false;
   private buffer: Float32Array[] = [];
@@ -273,7 +278,12 @@ export class SileroVad {
 
     if (!this.speaking) {
       this.ring.push(frame);
-      this.ringMetrics.push({ frameDb, windowDb: gate.windowDb, prob: rawProb });
+      this.ringMetrics.push({
+        frameDb,
+        windowDb: gate.windowDb,
+        prob: rawProb,
+        gateOpen: gate.open,
+      });
       const cap =
         Math.ceil((this.o.preRollMs + minSpeechMs) / FRAME_MS) +
         (floorDb === null ? 0 : this.captureGate.lagFrames);
@@ -285,10 +295,11 @@ export class SileroVad {
       if (this.voicedRun * FRAME_MS >= minSpeechMs) {
         this.speaking = true;
         this.buffer = [...this.ring];
-        this.utteranceFrameDbs = this.ringMetrics
-          .filter((metric) => metric.prob >= endThreshold)
-          .map((metric) => metric.frameDb);
-        this.utteranceWindowDbs = this.ringMetrics.map((metric) => metric.windowDb);
+        const voicedRingMetrics = this.ringMetrics.filter(
+          (metric) => metric.prob >= endThreshold && metric.gateOpen,
+        );
+        this.utteranceFrameDbs = voicedRingMetrics.map((metric) => metric.frameDb);
+        this.utteranceWindowDbs = voicedRingMetrics.map((metric) => metric.windowDb);
         this.utterancePeakDb = Math.max(-120, ...this.utteranceFrameDbs);
         this.ring = [];
         this.ringMetrics = [];
@@ -304,7 +315,7 @@ export class SileroVad {
 
     this.buffer.push(frame);
     this.o.onSpeechFrame?.(frame);
-    this.utteranceWindowDbs.push(gate.windowDb);
+    if (gate.open && rawProb >= endThreshold) this.utteranceWindowDbs.push(gate.windowDb);
     if (prob >= endThreshold) {
       this.voicedFrames++;
       this.quietFrames = 0;

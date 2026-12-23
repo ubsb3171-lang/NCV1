@@ -17,6 +17,14 @@ function levelAudio(probs: number[], amplitude: number): Float32Array {
   return out;
 }
 
+function uniformAudio(amplitudes: number[]): Float32Array {
+  const out = new Float32Array(amplitudes.length * FRAME_SAMPLES);
+  amplitudes.forEach((amplitude, i) => {
+    out.fill(amplitude, i * FRAME_SAMPLES, (i + 1) * FRAME_SAMPLES);
+  });
+  return out;
+}
+
 const fakeInfer = async (frames: Float32Array) =>
   Array.from({ length: frames.length / FRAME_SAMPLES }, (_, i) => frames[i * FRAME_SAMPLES]);
 
@@ -242,6 +250,37 @@ describe('SileroVad', () => {
       floorDb: -20,
     });
     expect(level.mock.calls[0][0].medianDb).toBeGreaterThan(-20);
+  });
+
+  it('calculates window percentiles from voiced frames, not silent pre-roll', async () => {
+    const noiseAmplitude = 10 ** (-70 / 20);
+    const speechAmplitude = 10 ** (-30 / 20);
+    const frameProbabilities = [...quiet(12), ...speech(30), ...quiet(12)];
+    let frameIndex = 0;
+    const level = vi.fn();
+    const { vad, events } = make({
+      infer: async (frames) =>
+        Array.from({ length: frames.length / FRAME_SAMPLES }, () => frameProbabilities[frameIndex++]),
+      onUtteranceLevel: level,
+      batchFrames: 1,
+      maxBacklogBatches: 100,
+    });
+
+    vad.push(
+      uniformAudio([
+        ...Array(12).fill(noiseAmplitude),
+        ...Array(30).fill(speechAmplitude),
+        ...Array(12).fill(noiseAmplitude),
+      ]),
+    );
+    await settle();
+
+    expect(events.utterance).toHaveBeenCalledTimes(1);
+    expect(level).toHaveBeenCalledTimes(1);
+    const metrics = level.mock.calls[0][0];
+    expect(Math.abs(metrics.windowP10Db + 30)).toBeLessThanOrEqual(2);
+    expect(Math.abs(metrics.windowMedianDb + 30)).toBeLessThanOrEqual(2);
+    expect(Math.abs(metrics.noiseDb + 70)).toBeLessThanOrEqual(1);
   });
 
   it('retains the first loud frames despite the four-frame gate opening lag', async () => {
