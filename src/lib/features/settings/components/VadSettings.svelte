@@ -1,16 +1,36 @@
 <script lang="ts">
   import { callSettings, type VadMode } from '../stores/callSettingsStore.svelte';
   import { voiceSettings } from '../stores/voiceSettingsStore.svelte';
-  import { onMount } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
+  import { MicLevelMeter, type CalibrationProgress } from '$lib/features/voice/services/micLevelMeter';
+  import type { CaptureCalibrationResult } from '$lib/features/voice/services/captureGate';
 
   const DETECTORS: { mode: VadMode; label: string }[] = [
     { mode: 'auto', label: 'Smart (Silero)' },
     { mode: 'rms', label: 'Basic (volume)' },
   ];
   let devices = $state<MediaDeviceInfo[]>([]);
+  let meterDb = $state(-120);
+  let meterRunning = $state(false);
+  let meterError = $state('');
+  let actualAgc = $state<boolean | null>(null);
+  let calibrating = $state(false);
+  let calibrationPhase = $state<'ambient' | 'speech' | ''>('');
+  let calibrationRemaining = $state(0);
+  let calibrationResult = $state<CaptureCalibrationResult | null>(null);
+  let calibrationError = $state('');
+  let meter: MicLevelMeter | null = null;
 
   onMount(() => {
     void refreshDevices();
+    navigator.mediaDevices?.addEventListener?.('devicechange', refreshDevices);
+  });
+
+  onDestroy(() => {
+    if (typeof navigator !== 'undefined') {
+      navigator.mediaDevices?.removeEventListener?.('devicechange', refreshDevices);
+    }
+    void stopMeter();
   });
 
   async function refreshDevices() {
@@ -27,6 +47,99 @@
   function setCaptureFloor(event: Event) {
     const value = Number((event.currentTarget as HTMLInputElement).value);
     voiceSettings.setCaptureFloorDb(value);
+  }
+
+  function makeMeter() {
+    return new MicLevelMeter({
+      deviceId: voiceSettings.microphoneDeviceId,
+      autoGainControl: voiceSettings.autoGainControl,
+    });
+  }
+
+  function updateMeter(reading: { windowDb: number }) {
+    meterDb = reading.windowDb;
+  }
+
+  function syncActualAgc(instance: MicLevelMeter) {
+    const actual = instance.actualAutoGainControl;
+    actualAgc = actual;
+    if (actual !== null && actual !== voiceSettings.autoGainControl) {
+      voiceSettings.setAutoGainControl(actual);
+    }
+  }
+
+  async function toggleMeter() {
+    if (meterRunning) {
+      await stopMeter();
+      return;
+    }
+    meterError = '';
+    const instance = makeMeter();
+    meter = instance;
+    try {
+      await instance.start(updateMeter);
+      syncActualAgc(instance);
+      meterRunning = true;
+    } catch (error) {
+      meterError = error instanceof Error ? error.message : String(error);
+      await stopMeter();
+    }
+  }
+
+  async function stopMeter() {
+    const instance = meter;
+    meter = null;
+    meterRunning = false;
+    if (instance) await instance.stop();
+  }
+
+  async function calibrateCaptureFloor() {
+    if (calibrating) return;
+    await stopMeter();
+    calibrationError = '';
+    calibrationResult = null;
+    calibrating = true;
+    calibrationPhase = 'ambient';
+    const instance = makeMeter();
+    meter = instance;
+    try {
+      const result = await instance.calibrate((progress: CalibrationProgress) => {
+        updateMeter(progress);
+        calibrationPhase = progress.phase;
+        const phaseDuration = progress.phase === 'ambient' ? 2_000 : 7_000;
+        calibrationRemaining = Math.max(
+          0,
+          Math.ceil((phaseDuration - (progress.elapsedMs ?? 0)) / 1_000),
+        );
+      });
+      syncActualAgc(instance);
+      calibrationResult = result;
+      if (result.ok && result.floorDb !== undefined) {
+        voiceSettings.setCalibratedCaptureFloorDb(result.floorDb);
+      }
+    } catch (error) {
+      calibrationError = error instanceof Error ? error.message : String(error);
+    } finally {
+      meter = null;
+      await instance.stop();
+      calibrating = false;
+      calibrationPhase = '';
+      calibrationRemaining = 0;
+    }
+  }
+
+  function dbToPercent(db: number): number {
+    return Math.min(100, Math.max(0, ((db + 70) / 60) * 100));
+  }
+
+  async function changeMicrophone(event: Event) {
+    await stopMeter();
+    voiceSettings.setMicrophoneDevice((event.currentTarget as HTMLSelectElement).value);
+  }
+
+  async function changeAgc(event: Event) {
+    await stopMeter();
+    voiceSettings.setAutoGainControl((event.currentTarget as HTMLInputElement).checked);
   }
 </script>
 
@@ -108,22 +221,36 @@
 
   <div class="section-header">
     <span class="section-title">Capture Floor</span>
-    <p class="section-hint">Ignore microphone audio below this level before VAD and STT.</p>
+    <p class="section-hint">
+      A microphone level threshold, not a distance measurement. Calibrate from your farthest intended
+      speaking position.
+    </p>
   </div>
+  <label class="agc-control">
+    <span>Enable Capture Floor gate</span>
+    <input
+      type="checkbox"
+      checked={voiceSettings.captureFloorEnabled}
+      disabled={voiceSettings.captureFloorCalibrationInvalidated}
+      onchange={(event) =>
+        voiceSettings.setCaptureFloorEnabled((event.currentTarget as HTMLInputElement).checked)}
+    />
+  </label>
   <label class="floor-control" for="capture-floor">
-    <span>Manual threshold</span>
+    <span>Farther ← → Closer</span>
     <strong>{voiceSettings.captureFloorDb.toFixed(0)} dBFS</strong>
   </label>
   <input
     id="capture-floor"
     class="floor-slider"
     type="range"
-    min="-90"
-    max="-20"
+    min="-70"
+    max="-10"
     step="1"
     value={voiceSettings.captureFloorDb}
+    disabled={voiceSettings.captureFloorAuto || calibrating}
     oninput={setCaptureFloor}
-    aria-label="Capture Floor threshold"
+    aria-label="Farther to closer Capture Floor threshold"
   />
   <div class="toggle-group" role="group" aria-label="Capture Floor calibration">
     <button
@@ -133,7 +260,7 @@
       aria-pressed={voiceSettings.captureFloorAuto}
       onclick={() => voiceSettings.setCaptureFloorAuto(true)}
     >
-      Auto
+      Auto (noise only)
     </button>
     <button
       class="toggle-btn gesture-hoverable"
@@ -145,14 +272,86 @@
       Manual
     </button>
   </div>
+  <p class="mode-note">
+    Auto removes environmental noise only; it is not a distance setting. Manual or calibrated levels
+    require Capture Floor to be enabled.
+  </p>
+  {#if voiceSettings.captureFloorCalibrationInvalidated}
+    <p class="calibration-warning" role="status">
+      Microphone or AGC changed. Recalibrate before enabling the floor again.
+    </p>
+  {/if}
+  <p class="section-hint">
+    Stay quiet for 2 seconds, then speak naturally for 5 seconds from your farthest intended position.
+  </p>
+  <button
+    class="toggle-btn gesture-hoverable"
+    type="button"
+    disabled={calibrating}
+    onclick={calibrateCaptureFloor}
+  >
+    {#if calibrating}
+      {calibrationPhase === 'ambient' ? 'Room silence' : 'Speak from far position'} · {calibrationRemaining}s
+    {:else}
+      Calibrate
+    {/if}
+  </button>
+  {#if calibrationResult?.ok}
+    <p class="calibration-result" role="status">
+      Floor {calibrationResult.floorDb} dBFS · voice p10 {calibrationResult.voicedP10Db?.toFixed(1)}
+      / median {calibrationResult.voicedMedianDb?.toFixed(1)} dBFS · room {calibrationResult.ambientDb?.toFixed(1)}
+      dBFS
+    </p>
+    {#if calibrationResult.reason === 'too-noisy'}
+      <p class="calibration-warning" role="alert">
+        Room noise is close to your calibrated speech level. Reduce the noise or move farther from the microphone and recalibrate.
+      </p>
+    {/if}
+  {:else if calibrationResult && !calibrationResult.ok}
+    <p class="calibration-warning" role="alert">
+      Calibration could not find enough speech above room noise. Try again and speak continuously.
+    </p>
+  {/if}
+  {#if calibrationError}
+    <p class="calibration-warning" role="alert">{calibrationError}</p>
+  {/if}
+
+  <div class="level-meter" role="img" aria-label="Live microphone level and Capture Floor marker">
+    <span class="level-meter-fill" style={`width: ${dbToPercent(meterDb)}%`}></span>
+    {#if voiceSettings.captureFloorEnabled && !voiceSettings.captureFloorCalibrationInvalidated}
+      <span
+        class="level-meter-floor"
+        style={`left: ${dbToPercent(voiceSettings.captureFloorDb)}%`}
+      ></span>
+    {/if}
+  </div>
+  <p class="meter-status" role="status">
+    {meterRunning || calibrating ? `${meterDb.toFixed(1)} dBFS` : 'Mic meter stopped'}
+    ·
+    {#if !voiceSettings.captureFloorEnabled}
+      gate off
+    {:else if voiceSettings.captureFloorCalibrationInvalidated}
+      recalibration required
+    {:else if meterDb >= voiceSettings.captureFloorDb}
+      would be captured
+    {:else}
+      would be ignored
+    {/if}
+    · AGC {actualAgc ?? voiceSettings.autoGainControl ? 'on' : 'off'}
+  </p>
+  {#if meterError}
+    <p class="calibration-warning" role="alert">{meterError}</p>
+  {/if}
+  <button class="toggle-btn gesture-hoverable" type="button" disabled={calibrating} onclick={toggleMeter}>
+    {meterRunning ? 'Stop live mic meter' : 'Start live mic meter'}
+  </button>
 
   {#if devices.length > 0}
     <label class="device-control">
       <span>Microphone</span>
       <select
         value={voiceSettings.microphoneDeviceId}
-        onchange={(event) =>
-          voiceSettings.setMicrophoneDevice((event.currentTarget as HTMLSelectElement).value)}
+        onchange={changeMicrophone}
       >
         <option value="">System default</option>
         {#each devices as device}
@@ -164,12 +363,15 @@
     </label>
   {/if}
   <label class="agc-control">
-    <span>Automatic microphone gain</span>
+    <span>
+      Automatic microphone gain
+      <small>AGC equalizes near/far loudness. Turn it off and recalibrate when using Capture Floor.</small>
+    </span>
     <input
       type="checkbox"
       checked={voiceSettings.autoGainControl}
-      onchange={(event) =>
-        voiceSettings.setAutoGainControl((event.currentTarget as HTMLInputElement).checked)}
+      disabled={calibrating}
+      onchange={changeAgc}
     />
   </label>
 </div>
@@ -264,5 +466,60 @@
     background: rgba(0, 243, 255, 0.05);
     color: #d7fbff;
     padding: 7px;
+  }
+
+  .agc-control small {
+    display: block;
+    margin-top: 4px;
+    color: rgba(215, 251, 255, 0.62);
+    font-size: 0.68rem;
+    line-height: 1.4;
+  }
+
+  .level-meter {
+    position: relative;
+    height: 12px;
+    overflow: hidden;
+    border: 1px solid rgba(0, 243, 255, 0.4);
+    border-radius: 6px;
+    background: rgba(0, 243, 255, 0.08);
+  }
+
+  .level-meter-fill {
+    position: absolute;
+    inset: 0 auto 0 0;
+    background: linear-gradient(90deg, #00a7af, #00f3ff);
+    transition: width 80ms linear;
+  }
+
+  .level-meter-floor {
+    position: absolute;
+    top: -2px;
+    bottom: -2px;
+    width: 2px;
+    background: #ffca67;
+    box-shadow: 0 0 5px #ffca67;
+  }
+
+  .meter-status,
+  .calibration-result,
+  .calibration-warning {
+    margin: 0;
+    font-size: 0.72rem;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+  }
+
+  .meter-status,
+  .calibration-result {
+    color: #d7fbff;
+  }
+
+  .calibration-warning {
+    color: #ffd28b;
+  }
+
+  .floor-slider:disabled {
+    opacity: 0.55;
   }
 </style>

@@ -528,15 +528,25 @@
   }
 
   function getCaptureFloorDb(): number | null {
-    if (!voiceSettings.captureFloorEnabled) return null;
-    return voiceSettings.captureFloorAuto
-      ? captureFloor.getThresholdDb()
-      : voiceSettings.captureFloorDb;
+    if (
+      !voiceSettings.captureFloorEnabled ||
+      voiceSettings.captureFloorCalibrationInvalidated
+    ) {
+      return null;
+    }
+    return voiceSettings.captureFloorDb;
   }
 
   function handleSamples(samples: Float32Array, sampleRate: number, generation: number) {
     const rmsDb = rmsDbFromSamples(samples);
     captureFloor.step(rmsDb, performance.now(), 1);
+    const autoNoiseFloor = Math.min(-10, Math.max(-70, captureFloor.getThresholdDb()));
+    if (
+      voiceSettings.captureFloorAuto &&
+      Math.abs(autoNoiseFloor - voiceSettings.captureFloorDb) >= 0.1
+    ) {
+      voiceSettings.setAutoNoiseFloorDb(autoNoiseFloor);
+    }
     audioDb = rmsDb;
     audioLevel = Math.min(1, 10 ** (rmsDb / 20));
 

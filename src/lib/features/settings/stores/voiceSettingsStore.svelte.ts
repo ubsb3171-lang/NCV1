@@ -11,6 +11,7 @@ export interface MicrophoneSettings {
   captureFloorDb: number;
   captureFloorAuto: boolean;
   calibratedDb: number | null;
+  calibrationInvalidated: boolean;
 }
 
 function isSttMode(value: unknown): value is SttMode {
@@ -37,6 +38,7 @@ function readStoredMicrophoneSettings(): MicrophoneSettings {
     captureFloorDb: DEFAULT_CAPTURE_FLOOR_DB,
     captureFloorAuto: true,
     calibratedDb: null,
+    calibrationInvalidated: false,
   };
   try {
     const raw = localStorage.getItem(VOICE_SETTINGS_STORAGE_KEY);
@@ -44,7 +46,7 @@ function readStoredMicrophoneSettings(): MicrophoneSettings {
     const parsed = JSON.parse(raw) as Partial<MicrophoneSettings> | null;
     const threshold =
       typeof parsed?.captureFloorDb === 'number' && Number.isFinite(parsed.captureFloorDb)
-        ? Math.min(0, Math.max(-120, parsed.captureFloorDb))
+        ? Math.min(-10, Math.max(-70, parsed.captureFloorDb))
         : fallback.captureFloorDb;
     return {
       deviceId: typeof parsed?.deviceId === 'string' ? parsed.deviceId : '',
@@ -65,6 +67,7 @@ function readStoredMicrophoneSettings(): MicrophoneSettings {
         typeof parsed?.calibratedDb === 'number' && Number.isFinite(parsed.calibratedDb)
           ? parsed.calibratedDb
           : null,
+      calibrationInvalidated: parsed?.calibrationInvalidated === true,
     };
   } catch {
     return fallback;
@@ -103,6 +106,10 @@ export class VoiceSettingsStore {
     return this.microphone.calibratedDb;
   }
 
+  get captureFloorCalibrationInvalidated() {
+    return this.microphone.calibrationInvalidated;
+  }
+
   setSttMode(mode: SttMode) {
     this.sttMode = mode;
     try {
@@ -119,29 +126,56 @@ export class VoiceSettingsStore {
 
   setMicrophoneDevice(deviceId: string) {
     if (this.microphone.deviceId === deviceId) return;
-    this.microphone = { ...this.microphone, deviceId, calibratedDb: null };
+    const calibrationInvalidated =
+      this.microphone.calibrationInvalidated || this.microphone.calibratedDb !== null;
+    this.microphone = {
+      ...this.microphone,
+      deviceId,
+      calibratedDb: null,
+      calibrationInvalidated,
+      captureFloorEnabled: calibrationInvalidated ? false : this.microphone.captureFloorEnabled,
+    };
     this.persistMicrophone();
   }
 
   setAutoGainControl(enabled: boolean) {
     if (this.microphone.autoGainControl === enabled) return;
-    this.microphone = { ...this.microphone, autoGainControl: enabled, calibratedDb: null };
+    const calibrationInvalidated =
+      this.microphone.calibrationInvalidated || this.microphone.calibratedDb !== null;
+    this.microphone = {
+      ...this.microphone,
+      autoGainControl: enabled,
+      calibratedDb: null,
+      calibrationInvalidated,
+      captureFloorEnabled: calibrationInvalidated ? false : this.microphone.captureFloorEnabled,
+    };
     this.persistMicrophone();
   }
 
   setCaptureFloorDb(db: number) {
     if (!Number.isFinite(db)) return;
-    const threshold = Math.min(0, Math.max(-120, db));
+    const threshold = Math.min(-10, Math.max(-70, db));
     this.microphone = {
       ...this.microphone,
       captureFloorDb: threshold,
       captureFloorAuto: false,
       calibratedDb: null,
+      calibrationInvalidated: false,
+    };
+    this.persistMicrophone();
+  }
+
+  setAutoNoiseFloorDb(db: number) {
+    if (!Number.isFinite(db)) return;
+    this.microphone = {
+      ...this.microphone,
+      captureFloorDb: Math.min(-10, Math.max(-70, db)),
     };
     this.persistMicrophone();
   }
 
   setCaptureFloorEnabled(enabled: boolean) {
+    if (enabled && this.microphone.calibrationInvalidated) return;
     this.microphone = { ...this.microphone, captureFloorEnabled: enabled };
     this.persistMicrophone();
   }
@@ -151,12 +185,24 @@ export class VoiceSettingsStore {
       ...this.microphone,
       captureFloorAuto: enabled,
       calibratedDb: null,
+      calibrationInvalidated: false,
     };
     this.persistMicrophone();
   }
 
   setCalibratedCaptureFloorDb(db: number | null) {
-    this.microphone = { ...this.microphone, calibratedDb: db };
+    if (db === null) {
+      this.microphone = { ...this.microphone, calibratedDb: null };
+    } else {
+      const threshold = Math.min(-10, Math.max(-70, db));
+      this.microphone = {
+        ...this.microphone,
+        captureFloorDb: threshold,
+        captureFloorAuto: false,
+        calibratedDb: threshold,
+        calibrationInvalidated: false,
+      };
+    }
     this.persistMicrophone();
   }
 

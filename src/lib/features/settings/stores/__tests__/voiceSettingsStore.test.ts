@@ -8,7 +8,9 @@ describe('VoiceSettingsStore', () => {
   });
 
   it('defaults to Live STT', () => {
-    expect(new VoiceSettingsStore().sttMode).toBe('live');
+    const store = new VoiceSettingsStore();
+    expect(store.sttMode).toBe('live');
+    expect(store.captureFloorEnabled).toBe(false);
   });
 
   it('persists the chosen STT mode and restores it', () => {
@@ -33,5 +35,52 @@ describe('VoiceSettingsStore', () => {
     const store = new VoiceSettingsStore();
     expect(() => store.setSttMode('local')).not.toThrow();
     expect(store.sttMode).toBe('local');
+  });
+
+  it('persists and clamps Capture Floor settings', () => {
+    const store = new VoiceSettingsStore();
+    store.setCaptureFloorEnabled(true);
+    store.setCaptureFloorAuto(false);
+    store.setCaptureFloorDb(-100);
+    store.setMicrophoneDevice('mic-1');
+    store.setAutoGainControl(false);
+
+    const restored = new VoiceSettingsStore();
+    expect(restored.captureFloorEnabled).toBe(true);
+    expect(restored.captureFloorAuto).toBe(false);
+    expect(restored.captureFloorDb).toBe(-70);
+    expect(restored.microphoneDeviceId).toBe('mic-1');
+    expect(restored.autoGainControl).toBe(false);
+  });
+
+  it('defaults malformed settings safely and clamps stored floor values', () => {
+    localStorage.setItem(
+      VOICE_SETTINGS_STORAGE_KEY,
+      JSON.stringify({
+        captureFloorEnabled: 'yes',
+        captureFloorDb: -100,
+        autoGainControl: 'false',
+      }),
+    );
+    const store = new VoiceSettingsStore();
+    expect(store.captureFloorEnabled).toBe(false);
+    expect(store.captureFloorDb).toBe(-70);
+    expect(store.autoGainControl).toBe(true);
+  });
+
+  it('invalidates and disables calibrated floors when microphone settings change', () => {
+    const store = new VoiceSettingsStore();
+    store.setCalibratedCaptureFloorDb(-35);
+    store.setCaptureFloorEnabled(true);
+    store.setAutoGainControl(false);
+    expect(store.calibratedCaptureFloorDb).toBe(null);
+    expect(store.captureFloorCalibrationInvalidated).toBe(true);
+    expect(store.captureFloorEnabled).toBe(false);
+    store.setCaptureFloorEnabled(true);
+    expect(store.captureFloorEnabled).toBe(false);
+
+    store.setCaptureFloorDb(-40);
+    expect(store.captureFloorCalibrationInvalidated).toBe(false);
+    expect(store.captureFloorEnabled).toBe(false);
   });
 });
