@@ -253,6 +253,9 @@ describe('VoiceCall with Silero VAD', () => {
     expect(text).toBe('hello');
     expect(history).toEqual([]);
     expect(options.systemPrompt).toMatch(/phone call/i);
+    expect(options.systemPrompt).toContain(
+      'keep English words, names, and technical terms in standard English spelling',
+    );
     expect(options.signal).toBeInstanceOf(AbortSignal);
     expect(h.ttsMock.push).toHaveBeenCalledWith('Hi there. ');
   });
@@ -293,6 +296,37 @@ describe('VoiceCall with Silero VAD', () => {
 
     expect(h.sendMessageStream).toHaveBeenCalledTimes(1);
     expect(h.sendMessageStream.mock.calls[0][3].systemPrompt).toMatch(/phone call/i);
+  });
+
+  it('shows a distinct status while the idle classifier is deciding', async () => {
+    voiceSettings.setSttMode('live');
+    callSettings.setEarMode('on');
+    let classifierSignal: AbortSignal | undefined;
+    h.sendMessageStream.mockImplementation(
+      async (
+        _text: string,
+        _onChunk: (chunk: string) => void,
+        _history: unknown,
+        options: { systemPrompt?: string; signal?: AbortSignal },
+      ) => {
+        if (options.systemPrompt?.includes('idle-listening classifier')) {
+          classifierSignal = options.signal;
+          await new Promise<void>((resolve) => {
+            options.signal?.addEventListener('abort', () => resolve(), { once: true });
+          });
+        }
+      },
+    );
+    await startCall();
+    await feed([...speech(12), ...quiet(30)]);
+    await settle();
+
+    expect(document.body.textContent).toContain('စကားကို စစ်ဆေးနေသည်');
+    expect(document.body.textContent).not.toContain('စကားသံကို စာသားပြောင်းနေသည်');
+    expect(classifierSignal?.aborted).toBe(false);
+    uiState.isVoiceCallOpen = false;
+    await settle();
+    expect(classifierSignal?.aborted).toBe(true);
   });
 
   it('does not let Shadow mode delay or change the Live STT reply', async () => {
@@ -588,7 +622,7 @@ describe('VoiceCall with Silero VAD', () => {
 
     await feed(speech(4)); // ~128 ms of speech → duck
     await settle();
-    expect(h.ttsMock.setVolume).toHaveBeenCalledWith(0.25);
+    expect(h.ttsMock.setVolume).toHaveBeenCalledWith(0.65);
     expect(h.ttsMock.stop).not.toHaveBeenCalled();
 
     await feed(speech(12)); // sustained → confirmed
@@ -797,7 +831,7 @@ describe('VoiceCall with Silero VAD', () => {
     h.ttsMock.stop.mockClear();
     await feed([...speech(4), ...quiet(30)]);
     await settle();
-    expect(h.ttsMock.setVolume).toHaveBeenCalledWith(0.25);
+    expect(h.ttsMock.setVolume).toHaveBeenCalledWith(0.65);
     expect(h.ttsMock.setVolume).toHaveBeenLastCalledWith(1, 120);
     expect(h.ttsMock.stop).not.toHaveBeenCalled();
   });
@@ -815,7 +849,7 @@ describe('VoiceCall with Silero VAD', () => {
     h.vadReset.mockClear();
     await feed(speech(4));
     await settle();
-    expect(h.ttsMock.setVolume).toHaveBeenCalledWith(0.25);
+    expect(h.ttsMock.setVolume).toHaveBeenCalledWith(0.65);
 
     finishAnswer();
     await settle();
@@ -1016,7 +1050,7 @@ describe('VoiceCall with Silero VAD', () => {
       await settle();
       expect(shadows).toHaveLength(1);
       expect(h.ttsMock.stop).not.toHaveBeenCalled();
-      expect(h.ttsMock.setVolume).toHaveBeenCalledWith(0.25, 120);
+      expect(h.ttsMock.setVolume).toHaveBeenCalledWith(0.65, 120);
       finishTurn();
     });
 
@@ -1028,7 +1062,7 @@ describe('VoiceCall with Silero VAD', () => {
 
       await feedLoud(12);
       await settle();
-      expect(h.ttsMock.setVolume).toHaveBeenCalledWith(0.25, 120);
+      expect(h.ttsMock.setVolume).toHaveBeenCalledWith(0.65, 120);
       await feed(quiet(30));
       await settle();
 
@@ -1383,6 +1417,8 @@ describe('VoiceCall with Silero VAD', () => {
       await interruptWith('something failed');
       expect(h.ttsMock.stop).not.toHaveBeenCalled();
       expect(h.ttsMock.setGain).toHaveBeenLastCalledWith(1.15, 120);
+      expect(document.body.textContent).toContain('do not store unconfirmed speech');
+      expect(document.body.textContent).not.toContain('overheard memory (1)');
       finishTurn();
     });
   });

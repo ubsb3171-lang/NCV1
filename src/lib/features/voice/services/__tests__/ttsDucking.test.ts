@@ -2,6 +2,13 @@ import { describe, expect, it, vi } from 'vitest';
 import { TtsDuckingController } from '../ttsDucking';
 
 describe('TtsDuckingController', () => {
+  it('uses a moderate default duck level', () => {
+    const setVolume = vi.fn();
+    const ducking = new TtsDuckingController();
+    ducking.duck(1, setVolume);
+    expect(setVolume).toHaveBeenCalledWith(0.65, 120);
+  });
+
   it('ducks once and restores the previous gain', () => {
     const setVolume = vi.fn();
     const setGain = vi.fn();

@@ -11,6 +11,7 @@ import { transcribePcm } from './sttService';
 const DIRECT_PROMPT =
   'Transcribe the speech in its original language. ' +
   'Then answer the user in the same language. ' +
+  'When code-switching, keep English words, names, and technical terms in standard English spelling; do not transliterate them into Burmese script. ' +
   'Return exactly two lines in this format:\n' +
   'U: <transcript>\nA: <answer>';
 

@@ -16,6 +16,7 @@ import {
 describe('callFlow', () => {
   it('maps the phase to a speech-start action', () => {
     expect(actionOnSpeechStart('transcribing')).toBe('merge-audio');
+    expect(actionOnSpeechStart('classifying')).toBe('merge-audio');
     expect(actionOnSpeechStart('thinking')).toBe('merge-text');
     for (const p of ['idle', 'connecting', 'listening', 'speaking', 'error'] as const) {
       expect(actionOnSpeechStart(p)).toBe('ignore');
@@ -26,6 +27,7 @@ describe('callFlow', () => {
     expect(shouldFeedVad('speaking', false)).toBe(false);
     expect(shouldFeedVad('speaking', true)).toBe(true);
     expect(shouldFeedVad('listening', false)).toBe(true);
+    expect(shouldFeedVad('classifying', false)).toBe(true);
     expect(shouldFeedVad('thinking', false)).toBe(true);
     expect(shouldFeedVad('idle', true)).toBe(false);
     expect(shouldFeedVad('error', true)).toBe(false);

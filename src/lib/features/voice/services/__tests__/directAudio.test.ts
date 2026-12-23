@@ -50,6 +50,9 @@ describe('directAudio', () => {
     ).resolves.toEqual({ transcript: 'hello', answer: 'Hi there', source: 'cloud' });
     expect(onTranscript).toHaveBeenCalledWith('hello');
     expect(onAnswer.mock.calls.map(([text]) => text).join('')).toBe('Hi there');
+    expect(JSON.stringify(generate.mock.calls[0][0].contents)).toContain(
+      'keep English words, names, and technical terms in standard English spelling',
+    );
   });
 
   it('does not speak an answer when the transcript callback drops it as echo', async () => {

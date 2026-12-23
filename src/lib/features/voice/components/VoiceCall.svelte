@@ -73,12 +73,13 @@
   const LIVE_EMPTY_FALLBACK = false;
   const EARLY_ENDPOINT_PUNCTUATION = /[။!?.]$/;
   /** Nova's volume while a possible interruption is being confirmed. */
-  const DUCK_VOLUME = 0.25;
+  const DUCK_VOLUME = 0.65;
   const SMART_BASE_GAIN = 1.15;
   const SMART_DECISION_MS = 4_000;
   /** Phone only: short spoken-style answers. Sent as the 3rd (systemPrompt) argument; Chat is unaffected. */
   const PHONE_SYSTEM_PROMPT =
     'You are in a live voice phone call. Reply in the same language the user speaks. ' +
+    'When code-switching, keep English words, names, and technical terms in standard English spelling; do not transliterate them into Burmese script. ' +
     'Keep answers short and conversational (one to three sentences) unless asked for detail. ' +
     'Write plain spoken text only: no Markdown, no bullet lists, no headings, no emoji, no code blocks. ' +
     'If the user continues or corrects an earlier message that was not answered yet, answer the combined request. ' +
@@ -218,6 +219,7 @@
       connecting: 'မိုက်ခရိုဖုန်း ချိတ်ဆက်နေသည်…',
       listening: 'နားထောင်နေသည် — စကားပြီး တိတ်ဆိတ်သွားလျှင် အလိုအလျောက် ပို့မည်',
       transcribing: 'စကားသံကို စာသားပြောင်းနေသည်…',
+      classifying: 'စကားကို စစ်ဆေးနေသည်…',
       thinking: 'Gemini ထံမှ အဖြေကို စောင့်နေသည်…',
       speaking: 'ပြန်လည်ပြောဆိုနေသည်…',
       error: 'မိုက်ခရိုဖုန်း ချိတ်ဆက်မရပါ',
@@ -921,10 +923,9 @@
     } catch (error) {
       if (stale()) return;
       count('classifier_failure');
-      classificationError =
-        controller.signal.aborted && !classificationBuffer
-          ? 'Classifier timed out; safe ignore.'
-          : `Classifier error (${errorText(error)}); safe ignore.`;
+      classificationError = controller.signal.aborted
+        ? 'Classifier timed out; safe ignore.'
+        : `Classifier error (${errorText(error)}); safe ignore.`;
     } finally {
       deadline.cancel();
       classifierControllers.delete(turnId);
@@ -943,10 +944,14 @@
       transcript,
       classificationError || undefined,
     );
+    const storesOverheard =
+      resolved.decision === 'IGNORE' && resolved.confident && !classificationError;
     const nextAction =
       resolved.effectiveDecision === 'ANSWER'
         ? 'stop TTS & answer user'
-        : 'keep TTS & store overheard memory';
+        : storesOverheard
+          ? 'keep TTS & store overheard memory'
+          : 'keep TTS; do not store unconfirmed speech';
     smartDebug = {
       turnId,
       state: smartV2.getSnapshot().state,
@@ -966,7 +971,9 @@
         ? 'dry-run'
         : resolved.effectiveDecision === 'ANSWER'
           ? 'direct'
-          : 'overheard',
+          : storesOverheard
+            ? 'overheard'
+            : 'pending',
     };
     if (callSettings.smartBargeInDryRun) {
       dryRunPreviews = [
@@ -985,12 +992,14 @@
     }
     if (resolved.effectiveDecision === 'IGNORE') {
       count('ignore_decision');
-      overheard.add(transcript, 'ignore', Date.now(), {
-        turnId,
-        confidence: resolved.confidence,
-        reason: resolved.reason,
-      });
-      overheardEntries = overheard.entries();
+      if (storesOverheard) {
+        overheard.add(transcript, 'ignore', Date.now(), {
+          turnId,
+          confidence: resolved.confidence,
+          reason: resolved.reason,
+        });
+        overheardEntries = overheard.entries();
+      }
       absorbSmart(turnId);
       await flushNextPendingAnswer(generation);
       return;
@@ -1295,6 +1304,7 @@
       return 'answer';
     }
 
+    phase = 'classifying';
     const verdict = await runEarClassifier(candidate, turn);
     if (!isCurrentCall(generation) || !turn.isCurrent()) return 'cancelled';
     if (!verdict) return 'cancelled';
@@ -1656,7 +1666,7 @@
       class="waveform"
       class:listening={phase === 'listening'}
       class:speaking={phase === 'speaking'}
-      class:thinking={phase === 'thinking' || phase === 'transcribing'}
+      class:thinking={phase === 'thinking' || phase === 'transcribing' || phase === 'classifying'}
       style={`--audio-level: ${audioLevel}`}
       role="img"
       aria-label={phaseLabel}

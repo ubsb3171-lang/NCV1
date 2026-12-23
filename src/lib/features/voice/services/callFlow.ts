@@ -3,13 +3,21 @@
  */
 
 export type CallPhase =
-  'idle' | 'connecting' | 'listening' | 'transcribing' | 'thinking' | 'speaking' | 'error';
+  | 'idle'
+  | 'connecting'
+  | 'listening'
+  | 'transcribing'
+  | 'classifying'
+  | 'thinking'
+  | 'speaking'
+  | 'error';
 
 /** What to do when new speech starts while a previous utterance is still being processed. */
 export type SpeechStartAction = 'ignore' | 'merge-audio' | 'merge-text';
 
 export function actionOnSpeechStart(phase: CallPhase): SpeechStartAction {
-  if (phase === 'transcribing') return 'merge-audio'; // cancel STT, send both utterances as one audio
+  if (phase === 'transcribing' || phase === 'classifying')
+    return 'merge-audio'; // cancel STT/classification and send both utterances as one audio
   if (phase === 'thinking') return 'merge-text'; // cancel Gemini, send both transcripts as one message
   return 'ignore';
 }
@@ -19,6 +27,7 @@ export function shouldFeedVad(phase: CallPhase, bargeIn: boolean): boolean {
   return (
     phase === 'listening' ||
     phase === 'transcribing' ||
+    phase === 'classifying' ||
     phase === 'thinking' ||
     (phase === 'speaking' && bargeIn)
   );
