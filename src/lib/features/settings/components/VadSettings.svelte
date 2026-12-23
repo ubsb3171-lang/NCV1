@@ -1,10 +1,33 @@
 <script lang="ts">
   import { callSettings, type VadMode } from '../stores/callSettingsStore.svelte';
+  import { voiceSettings } from '../stores/voiceSettingsStore.svelte';
+  import { onMount } from 'svelte';
 
   const DETECTORS: { mode: VadMode; label: string }[] = [
     { mode: 'auto', label: 'Smart (Silero)' },
     { mode: 'rms', label: 'Basic (volume)' },
   ];
+  let devices = $state<MediaDeviceInfo[]>([]);
+
+  onMount(() => {
+    void refreshDevices();
+  });
+
+  async function refreshDevices() {
+    if (!navigator.mediaDevices?.enumerateDevices) return;
+    try {
+      devices = (await navigator.mediaDevices.enumerateDevices()).filter(
+        (device) => device.kind === 'audioinput',
+      );
+    } catch {
+      devices = [];
+    }
+  }
+
+  function setCaptureFloor(event: Event) {
+    const value = Number((event.currentTarget as HTMLInputElement).value);
+    voiceSettings.setCaptureFloorDb(value);
+  }
 </script>
 
 <div class="setting-section">
@@ -82,6 +105,73 @@
       Smart dry run
     </button>
   {/if}
+
+  <div class="section-header">
+    <span class="section-title">Capture Floor</span>
+    <p class="section-hint">Ignore microphone audio below this level before VAD and STT.</p>
+  </div>
+  <label class="floor-control" for="capture-floor">
+    <span>Manual threshold</span>
+    <strong>{voiceSettings.captureFloorDb.toFixed(0)} dBFS</strong>
+  </label>
+  <input
+    id="capture-floor"
+    class="floor-slider"
+    type="range"
+    min="-90"
+    max="-20"
+    step="1"
+    value={voiceSettings.captureFloorDb}
+    oninput={setCaptureFloor}
+    aria-label="Capture Floor threshold"
+  />
+  <div class="toggle-group" role="group" aria-label="Capture Floor calibration">
+    <button
+      class="toggle-btn gesture-hoverable"
+      class:active={voiceSettings.captureFloorAuto}
+      type="button"
+      aria-pressed={voiceSettings.captureFloorAuto}
+      onclick={() => voiceSettings.setCaptureFloorAuto(true)}
+    >
+      Auto
+    </button>
+    <button
+      class="toggle-btn gesture-hoverable"
+      class:active={!voiceSettings.captureFloorAuto}
+      type="button"
+      aria-pressed={!voiceSettings.captureFloorAuto}
+      onclick={() => voiceSettings.setCaptureFloorAuto(false)}
+    >
+      Manual
+    </button>
+  </div>
+
+  {#if devices.length > 0}
+    <label class="device-control">
+      <span>Microphone</span>
+      <select
+        value={voiceSettings.microphoneDeviceId}
+        onchange={(event) =>
+          voiceSettings.setMicrophoneDevice((event.currentTarget as HTMLSelectElement).value)}
+      >
+        <option value="">System default</option>
+        {#each devices as device}
+          <option value={device.deviceId}>
+            {device.label || `Microphone ${device.deviceId.slice(0, 6)}`}
+          </option>
+        {/each}
+      </select>
+    </label>
+  {/if}
+  <label class="agc-control">
+    <span>Automatic microphone gain</span>
+    <input
+      type="checkbox"
+      checked={voiceSettings.autoGainControl}
+      onchange={(event) =>
+        voiceSettings.setAutoGainControl((event.currentTarget as HTMLInputElement).checked)}
+    />
+  </label>
 </div>
 
 <style>
@@ -149,5 +239,30 @@
     color: #7df9ff;
     font-size: 0.78rem;
     line-height: 1.5;
+  }
+
+  .floor-control,
+  .device-control,
+  .agc-control {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    color: #d7fbff;
+    font-size: 0.78rem;
+  }
+
+  .floor-slider,
+  .device-control select {
+    width: 100%;
+  }
+
+  .device-control select {
+    max-width: 70%;
+    border: 1px solid rgba(0, 243, 255, 0.35);
+    border-radius: 4px;
+    background: rgba(0, 243, 255, 0.05);
+    color: #d7fbff;
+    padding: 7px;
   }
 </style>

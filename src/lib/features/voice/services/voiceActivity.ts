@@ -7,7 +7,7 @@ export interface VoiceActivityOptions {
 }
 
 export class VoiceActivityDetector {
-  private readonly threshold: number;
+  private threshold: number;
   private readonly silenceSamples: number;
   private readonly minSpeechSamples: number;
   private readonly maxUtteranceSamples: number;
@@ -75,6 +75,12 @@ export class VoiceActivityDetector {
     this.frameLength = 0;
     this.speechLength = 0;
     this.quietLength = 0;
+  }
+
+  setThresholdDb(db: number): void {
+    if (!Number.isFinite(db)) return;
+    const bounded = Math.min(0, Math.max(-120, db));
+    this.threshold = 10 ** (bounded / 20);
   }
 
   private remember(frame: Float32Array): void {
