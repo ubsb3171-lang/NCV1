@@ -8,8 +8,12 @@ const h = vi.hoisted(() => {
     push: vi.fn(),
     flush: vi.fn(),
     stop: vi.fn(),
+    stopSession: vi.fn(),
     setVolume: vi.fn(),
     setGain: vi.fn(),
+    currentGain: 1.15,
+    sessionId: 1,
+    currentOutputDb: -120,
     isSpeaking: true,
   };
   return {
@@ -129,6 +133,7 @@ describe('VoiceCall with Silero VAD', () => {
     callSettings.setBargeInMode('classic');
     callSettings.setBargeIn(false);
     callSettings.setVadMode('auto');
+    callSettings.setSmartBargeInDryRun(false);
     addModule = vi.fn<(...args: unknown[]) => Promise<void>>().mockResolvedValue(undefined);
     h.vadAvailable.mockReturnValue(true);
     h.liveWarmup.mockResolvedValue(20);
@@ -208,6 +213,17 @@ describe('VoiceCall with Silero VAD', () => {
     h.ttsMock.flush.mockResolvedValue(undefined);
     h.ttsMock.onSentence = null;
     h.ttsMock.isSpeaking = true;
+    h.ttsMock.currentGain = 1.15;
+    h.ttsMock.sessionId = 1;
+    h.ttsMock.currentOutputDb = -120;
+    h.ttsMock.stop.mockImplementation(() => {
+      h.ttsMock.sessionId += 1;
+    });
+    h.ttsMock.stopSession.mockImplementation((sessionId: number) => {
+      if (sessionId !== h.ttsMock.sessionId) return false;
+      h.ttsMock.stop();
+      return true;
+    });
     (globalThis as Record<string, unknown>).AudioContext = FakeAudioContext;
     (globalThis as Record<string, unknown>).AudioWorkletNode = FakeWorkletNode;
     Object.defineProperty(navigator, 'mediaDevices', {
@@ -783,7 +799,7 @@ describe('VoiceCall with Silero VAD', () => {
           _h: unknown,
           opts?: { systemPrompt?: string },
         ) => {
-          if (opts?.systemPrompt?.includes('<IGNORE>')) {
+          if (opts?.systemPrompt?.includes('smart barge-in classifier')) {
             await classify(onChunk);
             return;
           }
@@ -812,28 +828,29 @@ describe('VoiceCall with Silero VAD', () => {
       await settle();
     }
 
-    it('opens a shadow capture without stopping Nova and boosts her volume', async () => {
+    it('opens a shadow capture without stopping Nova and ducks her volume', async () => {
       await startSmartCall();
       await feedLoud(12);
       await settle();
       expect(shadows).toHaveLength(1);
       expect(h.ttsMock.stop).not.toHaveBeenCalled();
-      expect(h.ttsMock.setGain).toHaveBeenCalledWith(1.3);
+      expect(h.ttsMock.setVolume).toHaveBeenCalledWith(0.25, 120);
       finishTurn();
     });
 
-    it('absorbs a smart capture when Live STT is unavailable', async () => {
+    it('absorbs a smart capture when Live STT is unavailable and restores volume', async () => {
       await startSmartCall();
       voiceSettings.setSttMode('cloud');
       h.ttsMock.setGain.mockClear();
+      h.ttsMock.setVolume.mockClear();
 
       await feedLoud(12);
       await settle();
-      expect(h.ttsMock.setGain).toHaveBeenCalledWith(1.3);
+      expect(h.ttsMock.setVolume).toHaveBeenCalledWith(0.25, 120);
       await feed(quiet(30));
       await settle();
 
-      expect(h.ttsMock.setGain).toHaveBeenLastCalledWith(1.15);
+      expect(h.ttsMock.setGain).toHaveBeenLastCalledWith(1.15, 120);
       expect(h.ttsMock.stop).not.toHaveBeenCalled();
       finishTurn();
     });
@@ -877,19 +894,49 @@ describe('VoiceCall with Silero VAD', () => {
       finishTurn();
     });
 
-    it('speech meant for someone else is kept and Nova keeps talking', async () => {
+    it('speech meant for someone else is kept in overheard memory and Nova keeps talking', async () => {
       await startSmartCall();
-      classify = async (onChunk) => onChunk('<IGNORE>');
+      classify = async (onChunk) =>
+        onChunk(
+          JSON.stringify({
+            decision: 'IGNORE',
+            confidence: 0.95,
+            reason: 'The user is speaking to someone else.',
+            transcript: 'pass me the salt',
+          }),
+        );
       await interruptWith('pass me the salt');
       expect(h.sendMessageStream).toHaveBeenCalledTimes(1);
       expect(h.ttsMock.stop).not.toHaveBeenCalled();
-      expect(h.ttsMock.setGain).toHaveBeenLastCalledWith(1.15);
+      expect(h.ttsMock.setGain).toHaveBeenLastCalledWith(1.15, 120);
       finishTurn();
     });
 
     it('a related question stops Nova and is answered straight away', async () => {
       await startSmartCall();
-      classify = async (onChunk) => onChunk('Sure, here is more.');
+      classify = async (onChunk) =>
+        onChunk(
+          JSON.stringify({
+            decision: 'ANSWER',
+            confidence: 0.95,
+            reason: 'The user directly addressed Nova.',
+            transcript: 'what do you mean by second?',
+          }),
+        );
+      h.sendMessageStream.mockImplementation(
+        async (
+          _t: string,
+          onChunk: (c: string) => void,
+          _h: unknown,
+          opts?: { systemPrompt?: string },
+        ) => {
+          if (opts?.systemPrompt?.includes('smart barge-in classifier')) {
+            await classify(onChunk);
+            return;
+          }
+          onChunk('Sure, here is more.');
+        },
+      );
       await interruptWith('what do you mean by second?');
       expect(h.ttsMock.stop).toHaveBeenCalledTimes(1);
       expect(h.ttsMock.push).toHaveBeenCalledWith('Sure, here is more.');
@@ -901,7 +948,29 @@ describe('VoiceCall with Silero VAD', () => {
 
     it('does not stop or duplicate history when Nova already finished before the decision', async () => {
       await startSmartCall();
-      classify = async (onChunk) => onChunk('Here you go.');
+      classify = async (onChunk) =>
+        onChunk(
+          JSON.stringify({
+            decision: 'ANSWER',
+            confidence: 0.95,
+            reason: 'The user directly addressed Nova.',
+            transcript: 'and one more thing',
+          }),
+        );
+      h.sendMessageStream.mockImplementation(
+        async (
+          _t: string,
+          onChunk: (c: string) => void,
+          _h: unknown,
+          opts?: { systemPrompt?: string },
+        ) => {
+          if (opts?.systemPrompt?.includes('smart barge-in classifier')) {
+            await classify(onChunk);
+            return;
+          }
+          onChunk('Here you go.');
+        },
+      );
       await feedLoud(12);
       await settle();
       await feed(quiet(30));
@@ -915,12 +984,223 @@ describe('VoiceCall with Silero VAD', () => {
       expect(h.ttsMock.push).toHaveBeenCalledWith('Here you go.');
     });
 
-    it('dry-run captures and logs but never stops or asks the model', async () => {
+    it('dry-run classifies and previews memory without stopping or answering', async () => {
       await startSmartCall();
       callSettings.setSmartBargeInDryRun(true);
-      await interruptWith('stop');
+      classify = async (onChunk) =>
+        onChunk(
+          JSON.stringify({
+            decision: 'ANSWER',
+            confidence: 0.95,
+            reason: 'The user directly addressed Nova.',
+            transcript: 'what time is it',
+          }),
+        );
+      await interruptWith('what time is it');
       expect(h.ttsMock.stop).not.toHaveBeenCalled();
+      expect(h.ttsMock.push).not.toHaveBeenCalledWith(expect.stringContaining('Sure'));
+      expect(h.sendMessageStream).toHaveBeenCalledTimes(1);
+      expect(h.sendMessageStream.mock.calls[0][3]).toEqual(
+        expect.objectContaining({
+          systemPrompt: expect.stringContaining('smart barge-in classifier'),
+        }),
+      );
+      expect(h.ttsMock.setGain).toHaveBeenLastCalledWith(1.15, 120);
+      finishTurn();
+    });
+
+    it('injects overheard IGNORE context into subsequent ANSWER systemPrompt', async () => {
+      await startSmartCall();
+      classify = async (onChunk) =>
+        onChunk(
+          JSON.stringify({
+            decision: 'IGNORE',
+            confidence: 0.92,
+            reason: 'Side conversation',
+            transcript: 'အခန်းထဲမှာ ၂၅ ဒီဂရီ ရှိတယ်',
+          }),
+        );
+      await interruptWith('အခန်းထဲမှာ ၂၅ ဒီဂရီ ရှိတယ်');
+      expect(h.ttsMock.stop).not.toHaveBeenCalled();
+
+      const nowSpy = vi.spyOn(performance, 'now').mockReturnValue(performance.now() + 2_500);
+      try {
+        classify = async (onChunk) =>
+          onChunk(
+            JSON.stringify({
+              decision: 'ANSWER',
+              confidence: 0.95,
+              reason: 'Direct Burmese question',
+              transcript: 'အခန်းအပူချိန် ဘယ်လောက်လဲ',
+            }),
+          );
+        h.sendMessageStream.mockImplementation(
+          async (
+            _t: string,
+            onChunk: (c: string) => void,
+            _h: unknown,
+            opts?: { systemPrompt?: string },
+          ) => {
+            if (opts?.systemPrompt?.includes('smart barge-in classifier')) {
+              await classify(onChunk);
+              return;
+            }
+            onChunk('၂၅ ဒီဂရီ ရှိပါတယ်။');
+          },
+        );
+        await feedLoud(12);
+        await settle();
+        await feed(quiet(30));
+        await settle();
+        shadows[1].resolve('အခန်းအပူချိန် ဘယ်လောက်လဲ');
+        await vi.waitFor(() =>
+          expect(h.ttsMock.push).toHaveBeenCalledWith('၂၅ ဒီဂရီ ရှိပါတယ်။'),
+        );
+
+        const answerCall = h.sendMessageStream.mock.calls.at(-1)!;
+        expect(answerCall[3].systemPrompt).toContain(
+          '[overheard, not addressed to you] အခန်းထဲမှာ ၂၅ ဒီဂရီ ရှိတယ်',
+        );
+        expect(h.ttsMock.push).toHaveBeenCalledWith('၂၅ ဒီဂရီ ရှိပါတယ်။');
+        finishTurn();
+      } finally {
+        nowSpy.mockRestore();
+      }
+    });
+
+    it('handles multiple overlapping utterances without losing turns or restoring volume prematurely', async () => {
+      await startSmartCall();
+      let releaseFirst!: () => void;
+      let classifyCount = 0;
+      classify = async (onChunk) => {
+        classifyCount += 1;
+        if (classifyCount === 1) {
+          await new Promise<void>((r) => (releaseFirst = r));
+          onChunk(
+            JSON.stringify({
+              decision: 'IGNORE',
+              confidence: 0.9,
+              reason: 'First was overheard',
+              transcript: 'first overheard',
+            }),
+          );
+          return;
+        }
+        onChunk(
+          JSON.stringify({
+            decision: 'IGNORE',
+            confidence: 0.91,
+            reason: 'Second was overheard',
+            transcript: 'second overheard',
+          }),
+        );
+      };
+
+      await feedLoud(12);
+      await settle();
+      await feed(quiet(30));
+      await settle();
+      shadows[0].resolve('first overheard');
+      await settle();
+
+      await feedLoud(12);
+      await settle();
+      expect(shadows).toHaveLength(2);
+      h.ttsMock.setGain.mockClear();
+
+      releaseFirst();
+      await settle();
+      // Volume must NOT be restored while the second utterance is still active.
+      expect(h.ttsMock.setGain).not.toHaveBeenCalledWith(1.15, 120);
+
+      await feed(quiet(30));
+      await settle();
+      shadows[1].resolve('second overheard');
+      await settle();
+      expect(h.ttsMock.setGain).toHaveBeenLastCalledWith(1.15, 120);
+      finishTurn();
+    });
+
+    it('prevents a stale classification from cancelling a newer TTS session', async () => {
+      await startSmartCall();
+      let releaseStale!: () => void;
+      let classifyCount = 0;
+      classify = async (onChunk) => {
+        classifyCount += 1;
+        if (classifyCount === 1) {
+          await new Promise<void>((r) => (releaseStale = r));
+          onChunk(
+            JSON.stringify({
+              decision: 'ANSWER',
+              confidence: 0.96,
+              reason: 'Stale answer',
+              transcript: 'old question',
+            }),
+          );
+          return;
+        }
+        onChunk(
+          JSON.stringify({
+            decision: 'ANSWER',
+            confidence: 0.97,
+            reason: 'Newer answer',
+            transcript: 'new question',
+          }),
+        );
+      };
+      h.sendMessageStream.mockImplementation(
+        async (
+          _t: string,
+          onChunk: (c: string) => void,
+          _h: unknown,
+          opts?: { systemPrompt?: string },
+        ) => {
+          if (opts?.systemPrompt?.includes('smart barge-in classifier')) {
+            await classify(onChunk);
+            return;
+          }
+          onChunk('New answer.');
+        },
+      );
+
+      await feedLoud(12);
+      await settle();
+      await feed(quiet(30));
+      await settle();
+      shadows[0].resolve('old question');
+      await settle();
+
+      await feedLoud(12);
+      await settle();
+      await feed(quiet(30));
+      await settle();
+      shadows[1].resolve('new question');
+      await settle();
+
+      const stopCallsAfterNewAnswer = h.ttsMock.stop.mock.calls.length;
+      releaseStale();
+      await settle();
+      expect(h.ttsMock.stop).toHaveBeenCalledTimes(stopCallsAfterNewAnswer);
+      finishTurn();
+    });
+
+    it('drops echo transcript matching Nova spoken sentences without calling classifier', async () => {
+      await startSmartCall();
+      await interruptWith('First sentence.');
       expect(h.sendMessageStream).not.toHaveBeenCalled();
+      expect(h.ttsMock.stop).not.toHaveBeenCalled();
+      expect(h.ttsMock.setGain).toHaveBeenLastCalledWith(1.15, 120);
+      finishTurn();
+    });
+
+    it('recovers volume and state when STT or classifier fails', async () => {
+      await startSmartCall();
+      classify = async () => {
+        throw new Error('Classifier network failure');
+      };
+      await interruptWith('something failed');
+      expect(h.ttsMock.stop).not.toHaveBeenCalled();
+      expect(h.ttsMock.setGain).toHaveBeenLastCalledWith(1.15, 120);
       finishTurn();
     });
   });

@@ -63,4 +63,12 @@ describe('EchoFloor', () => {
     expect(rmsDbFromAudioLevel(0.1)).toBe(-40);
     expect(rmsDbFromAudioLevel(0)).toBe(-120);
   });
+
+  it('gates echo using TTS reference output level without blocking louder user speech', () => {
+    const floor = new EchoFloor({ marginDb: 8, absoluteMinDb: -45, ttsCouplingDb: 26 });
+    floor.startTurn(0, -50);
+    for (let i = 0; i < 20; i++) floor.observe(-45, i * 32, false, -6);
+    expect(floor.isAboveFloor(-26, 640, -6)).toBe(false);
+    expect(floor.isAboveFloor(-20, 640, -6)).toBe(true);
+  });
 });

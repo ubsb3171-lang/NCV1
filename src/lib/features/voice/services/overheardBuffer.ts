@@ -1,7 +1,16 @@
 export interface OverheardItem {
   time: number;
+  turnId?: number;
   text: string;
   decision: 'absorb' | 'ignore';
+  confidence?: number;
+  reason?: string;
+}
+
+export interface OverheardMetadata {
+  turnId?: number;
+  confidence?: number;
+  reason?: string;
 }
 
 export class OverheardBuffer {
@@ -12,12 +21,35 @@ export class OverheardBuffer {
     private readonly ttlMs = 10 * 60_000,
   ) {}
 
-  add(text: string, decision: OverheardItem['decision'], now = Date.now()): void {
+  add(
+    text: string,
+    decision: OverheardItem['decision'],
+    now = Date.now(),
+    metadata: OverheardMetadata = {},
+  ): boolean {
     const clean = text.trim();
-    if (!clean) return;
+    if (!clean) return false;
     this.prune(now);
-    this.items.push({ time: now, text: clean, decision });
-    if (this.items.length > this.cap) this.items.shift();
+    const normalised = clean.normalize('NFKC').toLowerCase();
+    if (this.items.some((item) => item.text.normalize('NFKC').toLowerCase() === normalised)) {
+      return false;
+    }
+    this.items.push({
+      time: now,
+      text: clean,
+      decision,
+      turnId: metadata.turnId,
+      confidence: metadata.confidence,
+      reason: metadata.reason,
+    });
+    this.items.sort((a, b) => a.time - b.time || (a.turnId ?? 0) - (b.turnId ?? 0));
+    while (this.items.length > this.cap) this.items.shift();
+    return true;
+  }
+
+  entries(now = Date.now()): OverheardItem[] {
+    this.prune(now);
+    return this.items.map((item) => ({ ...item }));
   }
 
   lines(now = Date.now()): string[] {
@@ -27,6 +59,11 @@ export class OverheardBuffer {
 
   clear(): void {
     this.items = [];
+  }
+
+  preview(text: string, turnId: number): string {
+    const clean = text.trim();
+    return clean ? `[dry-run memory preview, turn ${turnId}] ${clean}` : '';
   }
 
   private prune(now: number): void {

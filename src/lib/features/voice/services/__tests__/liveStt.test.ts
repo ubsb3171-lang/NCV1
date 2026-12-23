@@ -52,6 +52,13 @@ describe('liveStt', () => {
     expect(config.inputAudioTranscription).not.toHaveProperty('languageCodes');
     expect(config.contextWindowCompression).toEqual({ slidingWindow: {} });
     expect(config.responseModalities).toEqual(['TEXT']);
+    expect(config.systemInstruction).toEqual({
+      parts: [
+        {
+          text: expect.stringContaining('Write Burmese speech in Burmese script'),
+        },
+      ],
+    });
   });
 
   it('resamples PCM and sends little-endian 16 kHz audio in 100 ms chunks', async () => {

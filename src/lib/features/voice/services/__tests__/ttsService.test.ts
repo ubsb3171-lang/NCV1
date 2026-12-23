@@ -183,6 +183,36 @@ describe('ttsService', () => {
     tts.stop();
   });
 
+  it('reports the current gain for ducking restore', async () => {
+    const tts = await loadTts();
+    tts.push('One.');
+    void tts.flush();
+    await flushMicrotasks();
+    tts.setGain(1.15, 80);
+    expect(tts.currentGain).toBe(1.15);
+    tts.stop();
+  });
+
+  it('stopSession only cancels the matching TTS session and never a newer session', async () => {
+    const tts = await loadTts();
+    tts.push('First answer.');
+    void tts.flush();
+    await flushMicrotasks();
+    const firstSession = tts.sessionId;
+
+    tts.stop();
+    tts.push('Second answer.');
+    void tts.flush();
+    await flushMicrotasks();
+    const secondSession = tts.sessionId;
+
+    expect(secondSession).not.toBe(firstSession);
+    expect(tts.stopSession(firstSession)).toBe(false);
+    expect(tts.isSpeaking).toBe(true);
+    expect(tts.stopSession(secondSession)).toBe(true);
+    expect(tts.isSpeaking).toBe(false);
+  });
+
   it('keeps classic playback on the direct destination graph', async () => {
     const tts = await loadTts();
     tts.push('One.');

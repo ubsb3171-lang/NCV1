@@ -65,6 +65,7 @@ export class SmartBargeIn {
     }
     if (this.state !== 'candidate') return false;
     if (aboveFloor) this.candidateMs += FRAME_MS;
+    else this.candidateMs = Math.max(0, this.candidateMs - FRAME_MS);
     if (this.candidateMs < this.confirmMs || this.streams >= this.maxStreams) return false;
     this.streams++;
     this.state = 'shadow-capturing';

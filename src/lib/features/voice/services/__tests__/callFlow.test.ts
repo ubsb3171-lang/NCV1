@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   actionOnSpeechStart,
+  cleanSttTranscript,
   concatPcm,
   heardText,
+  isMeaningfulTranscript,
   isTranscriptEcho,
   isTranscriptEchoAgainstAnswer,
   mergeTranscripts,
@@ -93,5 +95,22 @@ describe('callFlow', () => {
       ),
     ).toBe(true);
     expect(isTranscriptEchoAgainstAnswer('ဟုတ်', 'ယနေ့ ရာသီဥတု ပူပါသည်')).toBe(false);
+    expect(
+      isTranscriptEchoAgainstAnswer(
+        'ရာသီဥတု ပူပါသည်',
+        'ယနေ့ ရာသီဥတု ပူပါသည်။ မနက်ဖြန် မိုးရွာမည်။',
+        12,
+        ['ယနေ့ ရာသီဥတု ပူပါသည်။ ', 'မနက်ဖြန် မိုးရွာမည်။'],
+      ),
+    ).toBe(true);
+  });
+
+  it('cleans non-speech STT markers and deduplicates repeated Burmese transcripts', () => {
+    expect(cleanSttTranscript('[silence]')).toBe('');
+    expect(cleanSttTranscript('  မင်္ဂလာပါ  [noise]  ')).toBe('မင်္ဂလာပါ');
+    expect(isMeaningfulTranscript('...')).toBe(false);
+    expect(isMeaningfulTranscript('ဟုတ်')).toBe(true);
+    expect(mergeTranscripts('မင်္ဂလာပါ', 'မင်္ဂလာပါ')).toBe('မင်္ဂလာပါ');
+    expect(mergeTranscripts('မင်္ဂလာ', 'မင်္ဂလာပါ ခင်ဗျာ')).toBe('မင်္ဂလာပါ ခင်ဗျာ');
   });
 });
