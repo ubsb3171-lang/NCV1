@@ -1,5 +1,6 @@
 export type VadMode = 'auto' | 'rms';
 export type BargeInMode = 'classic' | 'smart';
+export type EarMode = 'off' | 'shadow' | 'on';
 
 export const CALL_SETTINGS_STORAGE_KEY = 'nova-call-settings';
 
@@ -8,6 +9,7 @@ interface Stored {
   vadMode?: unknown;
   bargeInMode?: unknown;
   smartBargeInDryRun?: unknown;
+  earMode?: unknown;
 }
 
 function read(): {
@@ -15,12 +17,14 @@ function read(): {
   vadMode: VadMode;
   bargeInMode: BargeInMode;
   smartBargeInDryRun: boolean;
+  earMode: EarMode;
 } {
   const fallback = {
     bargeIn: true,
     vadMode: 'auto' as VadMode,
     bargeInMode: 'classic' as BargeInMode,
     smartBargeInDryRun: false,
+    earMode: 'off' as EarMode,
   };
   try {
     const raw = localStorage.getItem(CALL_SETTINGS_STORAGE_KEY);
@@ -34,6 +38,8 @@ function read(): {
         typeof parsed?.smartBargeInDryRun === 'boolean'
           ? parsed.smartBargeInDryRun
           : fallback.smartBargeInDryRun,
+      earMode:
+        parsed?.earMode === 'shadow' || parsed?.earMode === 'on' ? parsed.earMode : 'off',
     };
   } catch {
     return fallback;
@@ -50,6 +56,7 @@ export class CallSettingsStore {
   vadMode = $state<VadMode>(this.initial.vadMode);
   bargeInMode = $state<BargeInMode>(this.initial.bargeInMode);
   smartBargeInDryRun = $state<boolean>(this.initial.smartBargeInDryRun);
+  earMode = $state<EarMode>(this.initial.earMode);
 
   setBargeIn(value: boolean) {
     this.bargeIn = value;
@@ -72,6 +79,11 @@ export class CallSettingsStore {
     this.persist();
   }
 
+  setEarMode(mode: EarMode) {
+    this.earMode = mode;
+    this.persist();
+  }
+
   private persist() {
     try {
       localStorage.setItem(
@@ -81,6 +93,7 @@ export class CallSettingsStore {
           vadMode: this.vadMode,
           bargeInMode: this.bargeInMode,
           smartBargeInDryRun: this.smartBargeInDryRun,
+          earMode: this.earMode,
         }),
       );
     } catch {

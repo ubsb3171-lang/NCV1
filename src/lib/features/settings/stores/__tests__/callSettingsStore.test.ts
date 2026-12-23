@@ -11,6 +11,7 @@ describe('CallSettingsStore', () => {
     const s = new CallSettingsStore();
     expect(s.bargeIn).toBe(true);
     expect(s.vadMode).toBe('auto');
+    expect(s.earMode).toBe('off');
   });
 
   it('persists and restores both settings', () => {
@@ -22,6 +23,7 @@ describe('CallSettingsStore', () => {
       vadMode: 'rms',
       bargeInMode: 'classic',
       smartBargeInDryRun: false,
+      earMode: 'off',
     });
     const again = new CallSettingsStore();
     expect(again.bargeIn).toBe(true);
@@ -53,6 +55,20 @@ describe('CallSettingsStore', () => {
     s.setSmartBargeInDryRun(true);
     expect(new CallSettingsStore().bargeInMode).toBe('smart');
     expect(new CallSettingsStore().smartBargeInDryRun).toBe(true);
+  });
+
+  it('defaults Ear Mode to off and persists valid choices', () => {
+    const s = new CallSettingsStore();
+    expect(s.earMode).toBe('off');
+    s.setEarMode('shadow');
+    expect(new CallSettingsStore().earMode).toBe('shadow');
+    s.setEarMode('on');
+    expect(new CallSettingsStore().earMode).toBe('on');
+  });
+
+  it('defaults invalid stored Ear Mode values to off', () => {
+    localStorage.setItem(CALL_SETTINGS_STORAGE_KEY, JSON.stringify({ earMode: 'answer' }));
+    expect(new CallSettingsStore().earMode).toBe('off');
   });
 
   it('keeps the choice for the session when storage throws', () => {

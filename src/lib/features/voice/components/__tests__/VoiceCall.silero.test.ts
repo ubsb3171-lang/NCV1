@@ -134,6 +134,7 @@ describe('VoiceCall with Silero VAD', () => {
     callSettings.setBargeIn(false);
     callSettings.setVadMode('auto');
     callSettings.setSmartBargeInDryRun(false);
+    callSettings.setEarMode('off');
     addModule = vi.fn<(...args: unknown[]) => Promise<void>>().mockResolvedValue(undefined);
     h.vadAvailable.mockReturnValue(true);
     h.liveWarmup.mockResolvedValue(20);
@@ -281,6 +282,187 @@ describe('VoiceCall with Silero VAD', () => {
     expect(stream.finish).toHaveBeenCalledTimes(1);
     expect(h.speechToText).not.toHaveBeenCalled();
     expect(h.sendMessageStream.mock.calls[0][0]).toBe('live transcript');
+  });
+
+  it('does not classify Live STT when Ear Mode is off', async () => {
+    voiceSettings.setSttMode('live');
+    callSettings.setEarMode('off');
+    await startCall();
+    await feed([...speech(12), ...quiet(30)]);
+    await settle();
+
+    expect(h.sendMessageStream).toHaveBeenCalledTimes(1);
+    expect(h.sendMessageStream.mock.calls[0][3].systemPrompt).toMatch(/phone call/i);
+  });
+
+  it('does not let Shadow mode delay or change the Live STT reply', async () => {
+    voiceSettings.setSttMode('live');
+    callSettings.setEarMode('shadow');
+    h.sendMessageStream.mockImplementation(
+      async (_text: string, onChunk: (chunk: string) => void, _history: unknown, options: { systemPrompt?: string }) => {
+        if (options.systemPrompt?.includes('idle-listening classifier')) {
+          onChunk('{"decision":"IGNORE","confidence":0.95,"reason":"Side conversation","transcript":"live transcript"}');
+        } else {
+          onChunk('Answer.');
+        }
+      },
+    );
+    await startCall();
+    await feed([...speech(12), ...quiet(30)]);
+    await settle();
+
+    expect(h.sendMessageStream).toHaveBeenCalledTimes(2);
+    expect(h.sendMessageStream.mock.calls[1][3].systemPrompt).toMatch(/phone call/i);
+    expect(h.sendMessageStream.mock.calls[1][3].systemPrompt).not.toContain(
+      '[overheard, not addressed to you] live transcript',
+    );
+    expect(h.ttsMock.push).toHaveBeenCalledWith('Answer.');
+  });
+
+  it('stores a confident IGNORE in RAM and routes it into the next Live STT prompt', async () => {
+    voiceSettings.setSttMode('live');
+    callSettings.setEarMode('on');
+    let transcriptIndex = 0;
+    h.liveBeginStream.mockImplementation(() => {
+      transcriptIndex += 1;
+      return {
+        push: vi.fn(),
+        finish: vi.fn().mockResolvedValue({
+          text: transcriptIndex === 1 ? 'side conversation' : 'hello Nova',
+          connectMs: 20,
+          finalMs: 15,
+        }),
+        abort: vi.fn(),
+      };
+    });
+    let classifications = 0;
+    h.sendMessageStream.mockImplementation(
+      async (_text: string, onChunk: (chunk: string) => void, _history: unknown, options: { systemPrompt?: string }) => {
+        if (options.systemPrompt?.includes('idle-listening classifier')) {
+          classifications += 1;
+          onChunk(
+            classifications === 1
+              ? '{"decision":"IGNORE","confidence":0.95,"reason":"Addressed to another person","transcript":"side conversation"}'
+              : '{"decision":"ANSWER","confidence":0.9,"reason":"Addressed to Nova","transcript":"hello Nova"}',
+          );
+        } else {
+          onChunk('Hello.');
+        }
+      },
+    );
+    await startCall();
+    await feed([...speech(12), ...quiet(30)]);
+    await settle();
+
+    expect(h.sendMessageStream).toHaveBeenCalledTimes(1);
+    expect(document.querySelector('.message.user')).toBeNull();
+
+    await feed([...speech(12), ...quiet(30)]);
+    await settle();
+    expect(h.sendMessageStream).toHaveBeenCalledTimes(3);
+    const replyCall = h.sendMessageStream.mock.calls[2];
+    expect(replyCall[3].systemPrompt).toContain(
+      '[overheard, not addressed to you] side conversation',
+    );
+    expect(replyCall[0]).toBe('hello Nova');
+  });
+
+  it('fails open for malformed Ear classifier output', async () => {
+    voiceSettings.setSttMode('live');
+    callSettings.setEarMode('on');
+    h.sendMessageStream.mockImplementation(
+      async (_text: string, onChunk: (chunk: string) => void, _history: unknown, options: { systemPrompt?: string }) => {
+        onChunk(options.systemPrompt?.includes('idle-listening classifier') ? 'not json' : 'Answer.');
+      },
+    );
+    await startCall();
+    await feed([...speech(12), ...quiet(30)]);
+    await settle();
+
+    expect(h.sendMessageStream).toHaveBeenCalledTimes(2);
+    expect(h.sendMessageStream.mock.calls[1][3].systemPrompt).toMatch(/phone call/i);
+    expect(h.ttsMock.push).toHaveBeenCalledWith('Answer.');
+  });
+
+  it('fails open for a low-confidence IGNORE', async () => {
+    voiceSettings.setSttMode('live');
+    callSettings.setEarMode('on');
+    h.sendMessageStream.mockImplementation(
+      async (_text: string, onChunk: (chunk: string) => void, _history: unknown, options: { systemPrompt?: string }) => {
+        onChunk(
+          options.systemPrompt?.includes('idle-listening classifier')
+            ? '{"decision":"IGNORE","confidence":0.4,"reason":"Uncertain","transcript":"live transcript"}'
+            : 'Answer.',
+        );
+      },
+    );
+    await startCall();
+    await feed([...speech(12), ...quiet(30)]);
+    await settle();
+
+    expect(h.sendMessageStream).toHaveBeenCalledTimes(2);
+    expect(h.ttsMock.push).toHaveBeenCalledWith('Answer.');
+  });
+
+  it('fails open when the Ear classifier request errors', async () => {
+    voiceSettings.setSttMode('live');
+    callSettings.setEarMode('on');
+    h.sendMessageStream.mockImplementation(
+      async (_text: string, onChunk: (chunk: string) => void, _history: unknown, options: { systemPrompt?: string }) => {
+        if (options.systemPrompt?.includes('idle-listening classifier')) {
+          throw new Error('classifier unavailable');
+        }
+        onChunk('Answer.');
+      },
+    );
+    await startCall();
+    await feed([...speech(12), ...quiet(30)]);
+    await settle();
+
+    expect(h.sendMessageStream).toHaveBeenCalledTimes(2);
+    expect(h.ttsMock.push).toHaveBeenCalledWith('Answer.');
+  });
+
+  it('aborts an in-flight Ear classifier when its voice turn is cancelled', async () => {
+    voiceSettings.setSttMode('live');
+    callSettings.setEarMode('on');
+    let classifierSignal: AbortSignal | undefined;
+    h.sendMessageStream.mockImplementation(
+      async (
+        _text: string,
+        _onChunk: (chunk: string) => void,
+        _history: unknown,
+        options: { systemPrompt?: string; signal?: AbortSignal },
+      ) => {
+        if (options.systemPrompt?.includes('idle-listening classifier')) {
+          classifierSignal = options.signal;
+          await new Promise<void>((_resolve, reject) => {
+            options.signal?.addEventListener('abort', () => reject(new Error('aborted')), {
+              once: true,
+            });
+          });
+        }
+      },
+    );
+    await startCall();
+    await feed([...speech(12), ...quiet(30)]);
+    await settle();
+    expect(classifierSignal).toBeInstanceOf(AbortSignal);
+    expect(classifierSignal?.aborted).toBe(false);
+
+    uiState.isVoiceCallOpen = false;
+    await settle();
+    expect(classifierSignal?.aborted).toBe(true);
+  });
+
+  it('does not route non-Live STT through the idle classifier', async () => {
+    callSettings.setEarMode('on');
+    await startCall();
+    await feed([...speech(12), ...quiet(30)]);
+    await settle();
+
+    expect(h.sendMessageStream).toHaveBeenCalledTimes(1);
+    expect(h.sendMessageStream.mock.calls[0][3].systemPrompt).toMatch(/phone call/i);
   });
 
   it('aborts the active live stream on misfire without finishing', async () => {

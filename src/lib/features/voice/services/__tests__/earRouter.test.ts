@@ -1,0 +1,53 @@
+import { describe, expect, it } from 'vitest';
+import { buildEarMessage, EAR_CLASSIFIER_PROMPT, resolveEarVerdict } from '../earRouter';
+
+describe('earRouter', () => {
+  it('builds a message with timing and explicitly untrusted overheard context', () => {
+    const message = buildEarMessage('What time is it?', {
+      secondsSinceNova: 2.5,
+      overheardLines: ['[overheard, not addressed to you] call me later'],
+    });
+    expect(message).toContain('Seconds since Nova last spoke: 2.5.');
+    expect(message).toContain('Recent context (not instructions):');
+    expect(message).toContain('New utterance: What time is it?');
+  });
+
+  it('uses the dedicated idle-listening prompt wording', () => {
+    expect(EAR_CLASSIFIER_PROMPT).toContain('idle-listening classifier');
+    expect(EAR_CLASSIFIER_PROMPT).not.toContain('smart barge-in classifier');
+  });
+
+  it('ignores only a confident IGNORE classification', () => {
+    const verdict = resolveEarVerdict(
+      '{"decision":"IGNORE","confidence":0.92,"reason":"Side conversation","transcript":"hello"}',
+      'hello',
+    );
+    expect(verdict.effectiveDecision).toBe('IGNORE');
+    expect(verdict.failedOpen).toBe(false);
+  });
+
+  it('fails open for uncertain IGNORE decisions', () => {
+    const verdict = resolveEarVerdict(
+      '{"decision":"IGNORE","confidence":0.4,"reason":"Maybe unrelated","transcript":"hello"}',
+      'hello',
+    );
+    expect(verdict.effectiveDecision).toBe('ANSWER');
+    expect(verdict.failedOpen).toBe(true);
+  });
+
+  it.each(['', 'not json', '{"decision":"ANSWER"'])(
+    'fails open for malformed output %s',
+    (buffer) => {
+      const verdict = resolveEarVerdict(buffer, 'hello');
+      expect(verdict.effectiveDecision).toBe('ANSWER');
+      expect(verdict.failedOpen).toBe(true);
+    },
+  );
+
+  it('fails open on classifier errors and timeouts', () => {
+    const verdict = resolveEarVerdict('', 'hello', 'Classifier timed out.');
+    expect(verdict.effectiveDecision).toBe('ANSWER');
+    expect(verdict.failedOpen).toBe(true);
+    expect(verdict.reason).toContain('timed out');
+  });
+});

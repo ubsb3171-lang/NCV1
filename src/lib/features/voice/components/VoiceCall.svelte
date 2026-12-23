@@ -28,6 +28,13 @@
     resolveSmartClassification,
     type SmartDecision,
   } from '../services/smartClassification';
+  import {
+    buildEarMessage,
+    EAR_CLASSIFIER_PROMPT,
+    EAR_DECISION_MS,
+    resolveEarVerdict,
+    type EarVerdict,
+  } from '../services/earRouter';
   import { TtsDuckingController } from '../services/ttsDucking';
   import { parseHardStop, type HardStopMatch } from '../services/hardStop';
   import { OverheardBuffer, type OverheardItem } from '../services/overheardBuffer';
@@ -49,7 +56,10 @@
   } from '../services/callFlow';
   import { EchoFloor, rmsDbFromAudioLevel } from '../services/echoFloor';
   import { CaptureFloor, rmsDbFromSamples } from '../services/captureFloor';
-  import { callSettings } from '$lib/features/settings/stores/callSettingsStore.svelte';
+  import {
+    callSettings,
+    type EarMode,
+  } from '$lib/features/settings/stores/callSettingsStore.svelte';
   import { voiceSettings } from '$lib/features/settings/stores/voiceSettingsStore.svelte';
   import ChatWindow from '$lib/features/chat/components/ChatWindow.svelte';
   import { uiState } from '$lib/stores/uiStore.svelte';
@@ -108,6 +118,12 @@
     confidence: number;
     reason: string;
     nextAction: string;
+  }
+
+  interface EarDebugInfo {
+    mode: EarMode;
+    transcript: string;
+    verdict: EarVerdict;
   }
 
   interface CaptureEvent {
@@ -174,6 +190,7 @@
   let shadowHardStopFired = false;
   let currentAnswerText = '';
   let smartDebug = $state<SmartDebugInfo | null>(null);
+  let earDebug = $state<EarDebugInfo | null>(null);
   let overheardEntries = $state<OverheardItem[]>([]);
   let dryRunPreviews = $state<DryRunPreviewEntry[]>([]);
   let liveInterimText = $state('');
@@ -256,6 +273,7 @@
     activeSmartTurnId = 0;
     pendingAnswerUtterances.clear();
     smartDebug = null;
+    earDebug = null;
     overheardEntries = [];
     overheard.clear();
     dryRunPreviews = [];
@@ -1178,6 +1196,124 @@
     return generation === callGeneration && uiState.isVoiceCallOpen;
   }
 
+  function runEarClassifier(transcript: string, turn: ReturnType<typeof turns.begin>) {
+    count('ear_classify');
+    let buffer = '';
+    const controller = new AbortController();
+
+    return new Promise<EarVerdict | null>((resolve) => {
+      if (turn.signal.aborted) {
+        resolve(null);
+        return;
+      }
+
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let abortFromTurn = () => controller.abort();
+      const finish = (errorReason?: string) => {
+        if (settled) return;
+        settled = true;
+        if (timer !== undefined) clearTimeout(timer);
+        turn.signal.removeEventListener('abort', abortFromTurn);
+        if (turn.signal.aborted) {
+          resolve(null);
+          return;
+        }
+        const malformed = !parseSmartClassification(buffer, transcript);
+        if (errorReason || malformed) count('ear_failure');
+        const verdict = resolveEarVerdict(
+          buffer,
+          transcript,
+          errorReason || (malformed ? 'Classifier returned malformed output.' : undefined),
+        );
+        if (verdict.failedOpen) count('ear_failed_open');
+        resolve(verdict);
+      };
+
+      abortFromTurn = () => {
+        controller.abort();
+        finish('Classifier cancelled because the voice turn ended.');
+      };
+      turn.signal.addEventListener('abort', abortFromTurn, { once: true });
+      timer = setTimeout(() => {
+        controller.abort();
+        finish(`Classifier timed out after ${EAR_DECISION_MS} ms.`);
+      }, EAR_DECISION_MS);
+
+      const onChunk = (chunk: string) => {
+        if (settled) return;
+        buffer += chunk;
+        if (parseSmartClassification(buffer, transcript)) {
+          finish();
+          controller.abort();
+        }
+      };
+
+      void Promise.resolve()
+        .then(() =>
+          chatService.sendMessageStream(
+            buildEarMessage(transcript, {
+              secondsSinceNova:
+                lastTtsEndedAt > 0 ? (performance.now() - lastTtsEndedAt) / 1000 : undefined,
+              overheardLines: overheard.lines(),
+            }),
+            onChunk,
+            history,
+            {
+              systemPrompt: EAR_CLASSIFIER_PROMPT,
+              signal: controller.signal,
+              minimalThinking: true,
+            },
+          ),
+        )
+        .then(() => finish(), (error) => finish(errorText(error)));
+    });
+  }
+
+  async function routeIdleUtterance(
+    text: string,
+    turn: ReturnType<typeof turns.begin>,
+    generation: number,
+  ): Promise<'answer' | 'ignored' | 'cancelled'> {
+    const mode = callSettings.earMode;
+    if (mode === 'off') return 'answer';
+
+    const candidate = carryText ? mergeTranscripts(carryText, text) : text;
+    const now = performance.now();
+    if (
+      (phase === 'speaking' || now - lastTtsEndedAt <= 3_000) &&
+      isTranscriptEcho(candidate, spokenAnswers, now)
+    ) {
+      return 'answer';
+    }
+
+    if (mode === 'shadow') {
+      void runEarClassifier(candidate, turn).then((verdict) => {
+        if (!verdict || !isCurrentCall(generation) || !turn.isCurrent()) return;
+        if (import.meta.env.DEV) earDebug = { mode, transcript: candidate, verdict };
+      });
+      return 'answer';
+    }
+
+    const verdict = await runEarClassifier(candidate, turn);
+    if (!isCurrentCall(generation) || !turn.isCurrent()) return 'cancelled';
+    if (!verdict) return 'cancelled';
+    if (import.meta.env.DEV) earDebug = { mode, transcript: candidate, verdict };
+    if (verdict.effectiveDecision === 'IGNORE') {
+      count('ear_ignored');
+      overheard.add(candidate, 'ignore', Date.now(), {
+        confidence: verdict.confidence,
+        reason: verdict.reason,
+      });
+      overheardEntries = overheard.entries();
+      carryText = '';
+      phase = 'listening';
+      turns.cancel();
+      return 'ignored';
+    }
+    return 'answer';
+  }
+
   async function processUtterance(
     samples: Float32Array,
     sampleRate: number,
@@ -1185,6 +1321,7 @@
     liveStream: LiveSttStream | null = null,
     transcriptOverride?: string,
   ) {
+    const phaseAtStart = phase;
     smartTurnStarted = false;
     currentAnswerText = '';
     smartBarge.resetTurn();
@@ -1287,6 +1424,16 @@
         phase = 'listening';
         resumeCarry(generation);
         return;
+      }
+
+      if (
+        liveTranscript.trim() &&
+        voiceSettings.sttMode === 'live' &&
+        !transcriptOverride &&
+        phaseAtStart === 'listening'
+      ) {
+        const route = await routeIdleUtterance(liveTranscript, turn, generation);
+        if (route === 'ignored' || route === 'cancelled') return;
       }
 
       const result = liveTranscript.trim()
@@ -1535,6 +1682,12 @@
           RMS fallback · capture gate off
         {/if}
         · AGC {voiceSettings.autoGainControl ? 'on' : 'off'}<br />
+        {#if earDebug}
+          ear[{earDebug.mode}] {earDebug.verdict.effectiveDecision}
+          ({Math.round(earDebug.verdict.confidence * 100)}%)
+          {#if earDebug.verdict.failedOpen} · failed open{/if}
+          · {earDebug.transcript} — {earDebug.verdict.reason}<br />
+        {/if}
         {#each captureEvents as event}
           {event.label} · {event.detail}{#if event.transcript} · {event.transcript}{/if}<br />
         {/each}

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { callSettings, type VadMode } from '../stores/callSettingsStore.svelte';
+  import { callSettings, type EarMode, type VadMode } from '../stores/callSettingsStore.svelte';
   import { voiceSettings } from '../stores/voiceSettingsStore.svelte';
   import { onDestroy, onMount } from 'svelte';
   import { MicLevelMeter, type CalibrationProgress } from '$lib/features/voice/services/micLevelMeter';
@@ -8,6 +8,11 @@
   const DETECTORS: { mode: VadMode; label: string }[] = [
     { mode: 'auto', label: 'Smart (Silero)' },
     { mode: 'rms', label: 'Basic (volume)' },
+  ];
+  const EAR_MODES: { mode: EarMode; label: string }[] = [
+    { mode: 'off', label: 'Off' },
+    { mode: 'shadow', label: 'Shadow' },
+    { mode: 'on', label: 'On' },
   ];
   let devices = $state<MediaDeviceInfo[]>([]);
   let meterDb = $state(-120);
@@ -218,6 +223,29 @@
       Smart dry run
     </button>
   {/if}
+
+  <div class="section-header">
+    <span class="section-title">Hear everyone</span>
+    <p class="section-hint">
+      Idle listening routes Live STT transcripts. Low-confidence decisions fail open so speech is not silently discarded.
+    </p>
+  </div>
+  <div class="toggle-group" role="group" aria-label="Hear everyone">
+    {#each EAR_MODES as option (option.mode)}
+      <button
+        class="toggle-btn gesture-hoverable"
+        class:active={callSettings.earMode === option.mode}
+        type="button"
+        aria-pressed={callSettings.earMode === option.mode}
+        onclick={() => callSettings.setEarMode(option.mode)}
+      >
+        {option.label}
+      </button>
+    {/each}
+  </div>
+  <p class="mode-note">
+    Shadow runs classification in parallel without changing replies or memory. On stores confident unrelated speech in RAM and answers the rest. Only Live STT is routed.
+  </p>
 
   <div class="section-header">
     <span class="section-title">Capture Floor</span>
