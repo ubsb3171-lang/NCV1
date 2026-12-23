@@ -1,14 +1,14 @@
 export interface OverheardItem {
   time: number;
-  turnId?: number;
+  turnId?: number | string;
   text: string;
-  decision: 'absorb' | 'ignore';
+  decision: 'store';
   confidence?: number;
   reason?: string;
 }
 
 export interface OverheardMetadata {
-  turnId?: number;
+  turnId?: number | string;
   confidence?: number;
   reason?: string;
 }
@@ -30,6 +30,12 @@ export class OverheardBuffer {
     const clean = text.trim();
     if (!clean) return false;
     this.prune(now);
+    if (
+      metadata.turnId !== undefined &&
+      this.items.some((item) => item.turnId === metadata.turnId)
+    ) {
+      return false;
+    }
     const normalised = clean.normalize('NFKC').toLowerCase();
     if (this.items.some((item) => item.text.normalize('NFKC').toLowerCase() === normalised)) {
       return false;
@@ -42,7 +48,7 @@ export class OverheardBuffer {
       confidence: metadata.confidence,
       reason: metadata.reason,
     });
-    this.items.sort((a, b) => a.time - b.time || (a.turnId ?? 0) - (b.turnId ?? 0));
+    this.items.sort((a, b) => a.time - b.time);
     while (this.items.length > this.cap) this.items.shift();
     return true;
   }

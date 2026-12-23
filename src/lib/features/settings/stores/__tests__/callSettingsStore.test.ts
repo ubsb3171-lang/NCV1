@@ -71,6 +71,20 @@ describe('CallSettingsStore', () => {
     expect(new CallSettingsStore().earMode).toBe('off');
   });
 
+  it('keeps Ear Mode, barge-in mode, and dry-run independent', () => {
+    const s = new CallSettingsStore();
+    s.setEarMode('on');
+    expect(s.bargeInMode).toBe('classic');
+    expect(s.smartBargeInDryRun).toBe(false);
+
+    s.setBargeInMode('smart');
+    s.setSmartBargeInDryRun(true);
+    s.setEarMode('shadow');
+    expect(s.earMode).toBe('shadow');
+    expect(s.bargeInMode).toBe('smart');
+    expect(s.smartBargeInDryRun).toBe(true);
+  });
+
   it('keeps the choice for the session when storage throws', () => {
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
       throw new Error('blocked');

@@ -1,4 +1,6 @@
-export type SmartDecision = 'ANSWER' | 'IGNORE';
+export type SmartDecision = 'ANSWER' | 'STORE' | 'IGNORE';
+export type ClassificationAction = SmartDecision;
+export type ClassificationMode = 'idle' | 'speaking';
 
 export interface SmartClassification {
   decision: SmartDecision;
@@ -7,9 +9,13 @@ export interface SmartClassification {
   transcript: string;
 }
 
-export interface ResolvedSmartClassification extends SmartClassification {
-  confident: boolean;
-  effectiveDecision: SmartDecision;
+export interface ClassificationResolution {
+  action: ClassificationAction;
+  decision: SmartDecision | null;
+  confidence?: number;
+  reason: string;
+  transcript: string;
+  usedFallback: boolean;
 }
 
 export const SMART_CONFIDENCE_THRESHOLD = 0.65;
@@ -32,15 +38,26 @@ export function parseSmartClassification(
     };
     const decision =
       typeof parsed.decision === 'string' ? parsed.decision.trim().toUpperCase() : '';
-    if (decision !== 'ANSWER' && decision !== 'IGNORE') return null;
-    if (typeof parsed.confidence !== 'number' || !Number.isFinite(parsed.confidence)) return null;
+    if (decision !== 'ANSWER' && decision !== 'STORE' && decision !== 'IGNORE') return null;
+    if (
+      typeof parsed.confidence !== 'number' ||
+      !Number.isFinite(parsed.confidence) ||
+      parsed.confidence < 0 ||
+      parsed.confidence > 1
+    ) {
+      return null;
+    }
     if (typeof parsed.reason !== 'string') return null;
     const transcript =
-      typeof parsed.transcript === 'string' ? parsed.transcript.trim() : fallbackTranscript?.trim();
+      fallbackTranscript !== undefined
+        ? fallbackTranscript.trim()
+        : typeof parsed.transcript === 'string'
+          ? parsed.transcript.trim()
+          : undefined;
     if (transcript === undefined) return null;
     return {
       decision,
-      confidence: Math.min(1, Math.max(0, parsed.confidence)),
+      confidence: parsed.confidence,
       reason: parsed.reason.trim(),
       transcript,
     };
@@ -56,35 +73,50 @@ export function isConfidentSmartClassification(
   return classification.confidence >= threshold;
 }
 
-export function resolveSmartClassification(
+export function resolveClassification(
   buffer: string,
   transcript: string,
+  mode: ClassificationMode,
   errorReason?: string,
   threshold = SMART_CONFIDENCE_THRESHOLD,
-): ResolvedSmartClassification {
+): ClassificationResolution {
   const parsed = parseSmartClassification(buffer, transcript);
-  if (!parsed) {
+  if (errorReason || !parsed) {
     return {
-      decision: 'IGNORE',
-      confidence: 0,
-      reason: errorReason || 'Classifier returned malformed output; safe ignore.',
+      action: mode === 'idle' ? 'ANSWER' : 'STORE',
+      decision: null,
+      reason: errorReason || 'Classifier returned malformed output.',
       transcript: transcript.trim(),
-      confident: false,
-      effectiveDecision: 'IGNORE',
+      usedFallback: true,
     };
   }
-  const confident = isConfidentSmartClassification(parsed, threshold);
-  if (parsed.decision === 'ANSWER' && !confident) {
-    return {
-      ...parsed,
-      confident: false,
-      effectiveDecision: 'IGNORE',
-      reason: `Low confidence (${Math.round(parsed.confidence * 100)}%); safe ignore: ${parsed.reason}`,
-    };
+
+  const confident = parsed.confidence >= threshold;
+  if (mode === 'idle') {
+    if (parsed.decision === 'ANSWER') {
+      return { ...parsed, action: 'ANSWER', usedFallback: false };
+    }
+    if (!confident) {
+      return {
+        ...parsed,
+        action: 'ANSWER',
+        reason: `Low-confidence ${parsed.decision} (${Math.round(parsed.confidence * 100)}%); fail open: ${parsed.reason}`,
+        usedFallback: true,
+      };
+    }
+    return { ...parsed, action: parsed.decision, usedFallback: false };
+  }
+
+  if (confident && parsed.decision !== 'STORE') {
+    return { ...parsed, action: parsed.decision, usedFallback: false };
+  }
+  if (confident && parsed.decision === 'STORE') {
+    return { ...parsed, action: 'STORE', usedFallback: false };
   }
   return {
     ...parsed,
-    confident,
-    effectiveDecision: parsed.decision,
+    action: 'STORE',
+    reason: `Uncertain ${parsed.decision} (${Math.round(parsed.confidence * 100)}%); preserve transcript: ${parsed.reason}`,
+    usedFallback: true,
   };
 }

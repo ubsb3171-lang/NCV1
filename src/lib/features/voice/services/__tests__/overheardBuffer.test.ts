@@ -4,9 +4,9 @@ import { OverheardBuffer } from '../overheardBuffer';
 describe('OverheardBuffer', () => {
   it('caps, expires and formats session-only lines', () => {
     const buffer = new OverheardBuffer(2, 1_000);
-    buffer.add('one', 'ignore', 0);
-    buffer.add('two', 'ignore', 100);
-    buffer.add('three', 'ignore', 200);
+    buffer.add('one', 'store', 0);
+    buffer.add('two', 'store', 100);
+    buffer.add('three', 'store', 200);
     expect(buffer.lines(300)).toEqual([
       '[overheard, not addressed to you] two',
       '[overheard, not addressed to you] three',
@@ -16,24 +16,75 @@ describe('OverheardBuffer', () => {
 
   it('clears all session memory', () => {
     const buffer = new OverheardBuffer();
-    buffer.add('one', 'ignore', 0);
+    buffer.add('one', 'store', 0);
     buffer.clear();
     expect(buffer.lines(1)).toEqual([]);
   });
 
-  it('deduplicates text and preserves metadata', () => {
+  it('enforces the default 20-entry capacity', () => {
     const buffer = new OverheardBuffer();
-    buffer.add('  pass me the salt ', 'ignore', 10, {
-      turnId: 7,
-      confidence: 0.9,
-      reason: 'Another person',
-    });
-    buffer.add('pass me the salt', 'ignore', 20, { turnId: 8 });
-    expect(buffer.lines(30)).toEqual([
-      '[overheard, not addressed to you] pass me the salt',
+    for (let index = 0; index < 21; index++) {
+      buffer.add(`speech ${index}`, 'store', index, { turnId: `ear:${index}` });
+    }
+    expect(buffer.entries(21)).toHaveLength(20);
+    expect(buffer.entries(21)[0].text).toBe('speech 1');
+  });
+
+  it('deduplicates text and turns and preserves STORE metadata', () => {
+    const buffer = new OverheardBuffer();
+    expect(
+      buffer.add('  call me later ', 'store', 10, {
+        turnId: 'ear:7',
+        confidence: 0.9,
+        reason: 'Useful commitment',
+      }),
+    ).toBe(true);
+    expect(
+      buffer.add('a different transcript', 'store', 15, {
+        turnId: 'ear:7',
+        confidence: 0.8,
+      }),
+    ).toBe(false);
+    expect(
+      buffer.add('call me later', 'store', 20, {
+        turnId: 'ear:8',
+      }),
+    ).toBe(false);
+    expect(buffer.entries(30)).toEqual([
+      {
+        time: 10,
+        text: 'call me later',
+        decision: 'store',
+        turnId: 'ear:7',
+        confidence: 0.9,
+        reason: 'Useful commitment',
+      },
     ]);
-    expect(buffer.preview('pass me the salt', 9)).toBe(
-      '[dry-run memory preview, turn 9] pass me the salt',
+    expect(buffer.preview('call me later', 9)).toBe(
+      '[dry-run memory preview, turn 9] call me later',
     );
+  });
+
+  it('rejects empty and whitespace-only transcripts', () => {
+    const buffer = new OverheardBuffer();
+    expect(buffer.add('', 'store', 10, { turnId: 'ear:1' })).toBe(false);
+    expect(buffer.add('   \n\t  ', 'store', 20, { turnId: 'ear:2' })).toBe(false);
+    expect(buffer.entries(30)).toEqual([]);
+  });
+
+  it('does not require turn metadata for generic session entries', () => {
+    const buffer = new OverheardBuffer();
+    buffer.add('generic memory', 'store', 10, {
+      confidence: 0.9,
+      reason: 'Relevant',
+    });
+    expect(buffer.entries(30)[0]).toMatchObject({
+      time: 10,
+      turnId: undefined,
+      text: 'generic memory',
+      decision: 'store',
+      confidence: 0.9,
+      reason: 'Relevant',
+    });
   });
 });

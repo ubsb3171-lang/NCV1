@@ -335,7 +335,7 @@ describe('VoiceCall with Silero VAD', () => {
     h.sendMessageStream.mockImplementation(
       async (_text: string, onChunk: (chunk: string) => void, _history: unknown, options: { systemPrompt?: string }) => {
         if (options.systemPrompt?.includes('idle-listening classifier')) {
-          onChunk('{"decision":"IGNORE","confidence":0.95,"reason":"Side conversation","transcript":"live transcript"}');
+          onChunk('{"decision":"STORE","confidence":0.95,"reason":"Useful context","transcript":"live transcript"}');
         } else {
           onChunk('Answer.');
         }
@@ -353,7 +353,7 @@ describe('VoiceCall with Silero VAD', () => {
     expect(h.ttsMock.push).toHaveBeenCalledWith('Answer.');
   });
 
-  it('stores a confident IGNORE in RAM and routes it into the next Live STT prompt', async () => {
+  it('stores a confident STORE in RAM and routes it into the next Live STT prompt', async () => {
     voiceSettings.setSttMode('live');
     callSettings.setEarMode('on');
     let transcriptIndex = 0;
@@ -376,7 +376,7 @@ describe('VoiceCall with Silero VAD', () => {
           classifications += 1;
           onChunk(
             classifications === 1
-              ? '{"decision":"IGNORE","confidence":0.95,"reason":"Addressed to another person","transcript":"side conversation"}'
+              ? '{"decision":"STORE","confidence":0.95,"reason":"Useful commitment","transcript":"side conversation"}'
               : '{"decision":"ANSWER","confidence":0.9,"reason":"Addressed to Nova","transcript":"hello Nova"}',
           );
         } else {
@@ -399,6 +399,34 @@ describe('VoiceCall with Silero VAD', () => {
       '[overheard, not addressed to you] side conversation',
     );
     expect(replyCall[0]).toBe('hello Nova');
+  });
+
+  it('discards a confident idle IGNORE without answering or storing it', async () => {
+    voiceSettings.setSttMode('live');
+    callSettings.setEarMode('on');
+    h.liveBeginStream.mockReturnValue({
+      push: vi.fn(),
+      finish: vi.fn().mockResolvedValue({
+        text: 'background television',
+        connectMs: 20,
+        finalMs: 15,
+      }),
+      abort: vi.fn(),
+    });
+    h.sendMessageStream.mockImplementation(
+      async (_text: string, onChunk: (chunk: string) => void) => {
+        onChunk(
+          '{"decision":"IGNORE","confidence":0.95,"reason":"Television","transcript":"background television"}',
+        );
+      },
+    );
+    await startCall();
+    await feed([...speech(12), ...quiet(30)]);
+    await settle();
+
+    expect(h.sendMessageStream).toHaveBeenCalledTimes(1);
+    expect(h.ttsMock.push).not.toHaveBeenCalled();
+    expect(document.body.textContent).not.toContain('overheard memory (1)');
   });
 
   it('fails open for malformed Ear classifier output', async () => {
@@ -436,6 +464,27 @@ describe('VoiceCall with Silero VAD', () => {
 
     expect(h.sendMessageStream).toHaveBeenCalledTimes(2);
     expect(h.ttsMock.push).toHaveBeenCalledWith('Answer.');
+  });
+
+  it('fails open for a low-confidence STORE instead of retaining the speech silently', async () => {
+    voiceSettings.setSttMode('live');
+    callSettings.setEarMode('on');
+    h.sendMessageStream.mockImplementation(
+      async (_text: string, onChunk: (chunk: string) => void, _history: unknown, options: { systemPrompt?: string }) => {
+        onChunk(
+          options.systemPrompt?.includes('idle-listening classifier')
+            ? '{"decision":"STORE","confidence":0.4,"reason":"Uncertain","transcript":"live transcript"}'
+            : 'Answer.',
+        );
+      },
+    );
+    await startCall();
+    await feed([...speech(12), ...quiet(30)]);
+    await settle();
+
+    expect(h.sendMessageStream).toHaveBeenCalledTimes(2);
+    expect(h.ttsMock.push).toHaveBeenCalledWith('Answer.');
+    expect(document.body.textContent).not.toContain('overheard memory (1)');
   });
 
   it('fails open when the Ear classifier request errors', async () => {
@@ -497,6 +546,35 @@ describe('VoiceCall with Silero VAD', () => {
 
     expect(h.sendMessageStream).toHaveBeenCalledTimes(1);
     expect(h.sendMessageStream.mock.calls[0][3].systemPrompt).toMatch(/phone call/i);
+  });
+
+  it('clears stored speech when the call ends', async () => {
+    voiceSettings.setSttMode('live');
+    callSettings.setEarMode('on');
+    h.liveBeginStream.mockReturnValue({
+      push: vi.fn(),
+      finish: vi.fn().mockResolvedValue({
+        text: 'appointment is tomorrow',
+        connectMs: 20,
+        finalMs: 15,
+      }),
+      abort: vi.fn(),
+    });
+    h.sendMessageStream.mockImplementation(
+      async (_text: string, onChunk: (chunk: string) => void) => {
+        onChunk(
+          '{"decision":"STORE","confidence":0.95,"reason":"Appointment","transcript":"appointment is tomorrow"}',
+        );
+      },
+    );
+    await startCall();
+    await feed([...speech(12), ...quiet(30)]);
+    await settle();
+    expect(document.body.textContent).toContain('overheard memory (1)');
+
+    uiState.isVoiceCallOpen = false;
+    await settle();
+    expect(document.body.textContent).not.toContain('overheard memory (1)');
   });
 
   it('aborts the active live stream on misfire without finishing', async () => {
@@ -1110,21 +1188,59 @@ describe('VoiceCall with Silero VAD', () => {
       finishTurn();
     });
 
-    it('speech meant for someone else is kept in overheard memory and Nova keeps talking', async () => {
+    it('stores useful speech from someone else while Nova keeps talking', async () => {
+      await startSmartCall();
+      classify = async (onChunk) =>
+        onChunk(
+          JSON.stringify({
+            decision: 'STORE',
+            confidence: 0.95,
+            reason: 'Useful nearby information.',
+            transcript: 'pass me the salt',
+          }),
+        );
+      await interruptWith('pass me the salt');
+      expect(h.sendMessageStream).toHaveBeenCalledTimes(1);
+      expect(h.sendMessageStream.mock.calls[0][3].systemPrompt).toContain(
+        'decision must be ANSWER, STORE, or IGNORE',
+      );
+      expect(h.ttsMock.stop).not.toHaveBeenCalled();
+      expect(h.ttsMock.setGain).toHaveBeenLastCalledWith(1.15, 120);
+      expect(document.body.textContent).toContain('overheard memory (1): pass me the salt');
+      finishTurn();
+    });
+
+    it('does not store a confident Smart Barge-in IGNORE', async () => {
       await startSmartCall();
       classify = async (onChunk) =>
         onChunk(
           JSON.stringify({
             decision: 'IGNORE',
             confidence: 0.95,
-            reason: 'The user is speaking to someone else.',
-            transcript: 'pass me the salt',
+            reason: 'Unrelated noise.',
+            transcript: 'random background noise',
           }),
         );
-      await interruptWith('pass me the salt');
-      expect(h.sendMessageStream).toHaveBeenCalledTimes(1);
+      await interruptWith('random background noise');
       expect(h.ttsMock.stop).not.toHaveBeenCalled();
-      expect(h.ttsMock.setGain).toHaveBeenLastCalledWith(1.15, 120);
+      expect(document.body.textContent).not.toContain('overheard memory (1)');
+      finishTurn();
+    });
+
+    it('stores low-confidence Smart Barge-in speech without stopping Nova', async () => {
+      await startSmartCall();
+      classify = async (onChunk) =>
+        onChunk(
+          JSON.stringify({
+            decision: 'ANSWER',
+            confidence: 0.649,
+            reason: 'Uncertain addressee.',
+            transcript: 'maybe useful speech',
+          }),
+        );
+      await interruptWith('maybe useful speech');
+      expect(h.ttsMock.stop).not.toHaveBeenCalled();
+      expect(document.body.textContent).toContain('overheard memory (1): maybe useful speech');
       finishTurn();
     });
 
@@ -1200,19 +1316,19 @@ describe('VoiceCall with Silero VAD', () => {
       expect(h.ttsMock.push).toHaveBeenCalledWith('Here you go.');
     });
 
-    it('dry-run classifies and previews memory without stopping or answering', async () => {
+    it('dry-run previews STORE without mutating memory or interrupting TTS', async () => {
       await startSmartCall();
       callSettings.setSmartBargeInDryRun(true);
       classify = async (onChunk) =>
         onChunk(
           JSON.stringify({
-            decision: 'ANSWER',
+            decision: 'STORE',
             confidence: 0.95,
-            reason: 'The user directly addressed Nova.',
-            transcript: 'what time is it',
+            reason: 'Useful nearby information.',
+            transcript: 'the appointment is tomorrow',
           }),
         );
-      await interruptWith('what time is it');
+      await interruptWith('the appointment is tomorrow');
       expect(h.ttsMock.stop).not.toHaveBeenCalled();
       expect(h.ttsMock.push).not.toHaveBeenCalledWith(expect.stringContaining('Sure'));
       expect(h.sendMessageStream).toHaveBeenCalledTimes(1);
@@ -1222,17 +1338,19 @@ describe('VoiceCall with Silero VAD', () => {
         }),
       );
       expect(h.ttsMock.setGain).toHaveBeenLastCalledWith(1.15, 120);
+      expect(document.body.textContent).toContain('dry-run memory preview');
+      expect(document.body.textContent).not.toContain('overheard memory (1)');
       finishTurn();
     });
 
-    it('injects overheard IGNORE context into subsequent ANSWER systemPrompt', async () => {
+    it('injects stored speech into a subsequent ANSWER systemPrompt', async () => {
       await startSmartCall();
       classify = async (onChunk) =>
         onChunk(
           JSON.stringify({
-            decision: 'IGNORE',
+            decision: 'STORE',
             confidence: 0.92,
-            reason: 'Side conversation',
+            reason: 'Useful context',
             transcript: 'အခန်းထဲမှာ ၂၅ ဒီဂရီ ရှိတယ်',
           }),
         );
@@ -1294,7 +1412,7 @@ describe('VoiceCall with Silero VAD', () => {
           await new Promise<void>((r) => (releaseFirst = r));
           onChunk(
             JSON.stringify({
-              decision: 'IGNORE',
+              decision: 'STORE',
               confidence: 0.9,
               reason: 'First was overheard',
               transcript: 'first overheard',
@@ -1304,7 +1422,7 @@ describe('VoiceCall with Silero VAD', () => {
         }
         onChunk(
           JSON.stringify({
-            decision: 'IGNORE',
+            decision: 'STORE',
             confidence: 0.91,
             reason: 'Second was overheard',
             transcript: 'second overheard',
@@ -1409,7 +1527,7 @@ describe('VoiceCall with Silero VAD', () => {
       finishTurn();
     });
 
-    it('recovers volume and state when STT or classifier fails', async () => {
+    it('preserves speech in memory and recovers when the classifier fails', async () => {
       await startSmartCall();
       classify = async () => {
         throw new Error('Classifier network failure');
@@ -1417,8 +1535,7 @@ describe('VoiceCall with Silero VAD', () => {
       await interruptWith('something failed');
       expect(h.ttsMock.stop).not.toHaveBeenCalled();
       expect(h.ttsMock.setGain).toHaveBeenLastCalledWith(1.15, 120);
-      expect(document.body.textContent).toContain('do not store unconfirmed speech');
-      expect(document.body.textContent).not.toContain('overheard memory (1)');
+      expect(document.body.textContent).toContain('overheard memory (1): something failed');
       finishTurn();
     });
   });
