@@ -28,11 +28,33 @@ export function shouldFinishShadowCapture(shadowOpen: boolean, smartCapturing = 
   return shadowOpen || smartCapturing;
 }
 
+const NON_SPEECH_MARKERS =
+  /^(?:\[[^\]]{1,24}\]|\([^)]{1,24}\)|<[^>]{1,24}>|\.{2,}|…+|,+|။+)$/u;
+
+export function cleanSttTranscript(text: string): string {
+  const normalized = text.normalize('NFC').replace(/\s+/g, ' ').trim();
+  if (!normalized || NON_SPEECH_MARKERS.test(normalized)) return '';
+  return normalized
+    .replace(/(?:^|\s)(?:\[(?:silence|noise|inaudible|music|blank_audio)\]|\((?:silence|noise|inaudible)\))(?=\s|$)/giu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function isMeaningfulTranscript(text: string): boolean {
+  const clean = cleanSttTranscript(text);
+  return clean.length > 0 && /[\p{L}\p{N}]/u.test(clean);
+}
+
 export function mergeTranscripts(first: string, second: string): string {
-  const a = first.trim();
-  const b = second.trim();
+  const a = cleanSttTranscript(first);
+  const b = cleanSttTranscript(second);
   if (!a) return b;
   if (!b) return a;
+  const normA = a.normalize('NFKC').toLowerCase();
+  const normB = b.normalize('NFKC').toLowerCase();
+  if (normA === normB) return a;
+  if (normB.startsWith(normA)) return b;
+  if (normA.endsWith(normB)) return a;
   return `${a} ${b}`;
 }
 
@@ -89,7 +111,7 @@ function normalise(text: string): string {
   return text
     .normalize('NFKC')
     .toLowerCase()
-    .replace(/[^\p{L}\p{N}]+/gu, '');
+    .replace(/[^\p{L}\p{M}\p{N}]+/gu, '');
 }
 
 function bigrams(text: string): Set<string> {
@@ -125,13 +147,31 @@ export function isTranscriptEchoAgainstAnswer(
   transcript: string,
   answerText: string,
   minimumLength = 12,
+  sentences?: readonly string[],
 ): boolean {
   const text = normalise(transcript);
+  if (text.length < 8) return false;
+  if (sentences?.length) {
+    for (const sentence of sentences) {
+      const sTarget = normalise(sentence);
+      if (sTarget.length < 8) continue;
+      if (text.length >= minimumLength && sTarget.includes(text)) return true;
+      const left = bigrams(text);
+      const right = bigrams(sTarget);
+      let overlap = 0;
+      for (const gram of left) if (right.has(gram)) overlap++;
+      if (left.size > 0 && right.size > 0 && (2 * overlap) / (left.size + right.size) >= 0.75) {
+        return true;
+      }
+    }
+  }
   const target = normalise(answerText);
   if (text.length < minimumLength || target.length < minimumLength) return false;
+  if (target.includes(text)) return true;
   const left = bigrams(text);
   const right = bigrams(target);
   let overlap = 0;
   for (const gram of left) if (right.has(gram)) overlap++;
-  return (2 * overlap) / (left.size + right.size) >= 0.75;
+  if ((2 * overlap) / (left.size + right.size) >= 0.75) return true;
+  return left.size >= 9 && overlap / left.size >= 0.8;
 }

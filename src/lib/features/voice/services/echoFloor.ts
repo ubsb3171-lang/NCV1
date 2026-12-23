@@ -3,6 +3,7 @@ export interface EchoFloorOptions {
   absoluteMinDb?: number;
   windowMs?: number;
   initialCalibrationMs?: number;
+  ttsCouplingDb?: number;
 }
 
 export function rmsDbFromAudioLevel(audioLevel: number): number {
@@ -14,6 +15,7 @@ export class EchoFloor {
   private readonly absoluteMinDb: number;
   private readonly windowMs: number;
   private readonly initialCalibrationMs: number;
+  private readonly ttsCouplingDb: number;
   private floor = -120;
   private calibrated = false;
   private calibrationStart = 0;
@@ -24,6 +26,7 @@ export class EchoFloor {
     this.absoluteMinDb = options.absoluteMinDb ?? -45;
     this.windowMs = options.windowMs ?? 8_000;
     this.initialCalibrationMs = options.initialCalibrationMs ?? 400;
+    this.ttsCouplingDb = options.ttsCouplingDb ?? 26;
   }
 
   startTurn(now: number, initialRmsDb: number): void {
@@ -33,17 +36,21 @@ export class EchoFloor {
     this.updateFloor(now);
   }
 
-  observe(rmsDb: number, now: number, userCandidate: boolean): void {
+  observe(rmsDb: number, now: number, userCandidate: boolean, ttsOutputDb = -120): void {
     if (userCandidate) return;
-    this.samples.push({ rmsDb, at: now });
+    const referenceDb = ttsOutputDb > -60 ? Math.max(rmsDb, ttsOutputDb - this.ttsCouplingDb) : rmsDb;
+    this.samples.push({ rmsDb: referenceDb, at: now });
     this.updateFloor(now);
   }
 
-  isAboveFloor(rmsDb: number, now: number): boolean {
+  isAboveFloor(rmsDb: number, now: number, ttsOutputDb = -120): boolean {
     void now;
     const aboveMinimum = rmsDb >= this.absoluteMinDb;
-    if (!this.calibrated) return aboveMinimum && rmsDb >= this.absoluteMinDb + 18;
-    return aboveMinimum && rmsDb >= this.floor + this.marginDb;
+    const refGate = ttsOutputDb > -60 ? ttsOutputDb - this.ttsCouplingDb + this.marginDb : -120;
+    if (!this.calibrated) {
+      return aboveMinimum && rmsDb >= Math.max(this.absoluteMinDb + 18, refGate);
+    }
+    return aboveMinimum && rmsDb >= Math.max(this.floor + this.marginDb, refGate);
   }
 
   reset(): void {

@@ -66,6 +66,16 @@ export function buildLiveSttConfig(handle?: string): LiveConnectConfig {
   return {
     responseModalities: [Modality.TEXT],
     inputAudioTranscription: {},
+    systemInstruction: {
+      parts: [
+        {
+          text:
+            'Transcribe the speech exactly in the original language. ' +
+            'Write Burmese speech in Burmese script. Preserve short utterances and natural pauses. ' +
+            'Do not translate or add punctuation that was not spoken.',
+        },
+      ],
+    },
     contextWindowCompression: { slidingWindow: {} },
     sessionResumption: { ...(handle ? { handle } : {}) },
   };
@@ -80,6 +90,7 @@ interface PendingTranscription {
   resolve: (text: string) => void;
   reject: (error: Error) => void;
   transcript: string;
+  lastInterim?: string;
   timer: ReturnType<typeof setTimeout>;
   firstInterimMs?: number;
   sentAt: number;
@@ -402,16 +413,20 @@ export function createLiveStt(deps: LiveSttDependencies) {
           return;
         }
         if (content.interimInputTranscription?.text) {
-          if (pending.firstInterimMs === undefined) {
-            pending.firstInterimMs = Math.max(0, Math.round(performance.now() - pending.sentAt));
+          const interimText = content.interimInputTranscription.text.normalize('NFC').trim();
+          if (interimText && interimText !== pending.lastInterim) {
+            pending.lastInterim = interimText;
+            if (pending.firstInterimMs === undefined) {
+              pending.firstInterimMs = Math.max(0, Math.round(performance.now() - pending.sentAt));
+            }
+            pending.onInterim?.(interimText);
           }
-          pending.onInterim?.(content.interimInputTranscription.text);
         }
         if (content.inputTranscription) {
-          pending.transcript = content.inputTranscription.text ?? '';
+          pending.transcript = (content.inputTranscription.text ?? '').normalize('NFC').trim();
           const request = pending;
           clearPending(request);
-          request.resolve(request.transcript.trim());
+          request.resolve(request.transcript);
         }
       },
       onerror: () => {

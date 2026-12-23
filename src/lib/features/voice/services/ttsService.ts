@@ -74,9 +74,24 @@ class TtsService {
   private sentenceIndex = 0;
   private firstClausePending = true;
   private volume = 1;
+  private lastChunkRms = 0;
 
   get isSpeaking(): boolean {
     return this.sources.size > 0 || this.workletSegments.size > 0;
+  }
+
+  get currentGain(): number {
+    return this.volume;
+  }
+
+  get sessionId(): number {
+    return this.turn;
+  }
+
+  /** Estimated current TTS output level in dBFS for playback-aware echo suppression. */
+  get currentOutputDb(): number {
+    if (!this.isSpeaking || this.lastChunkRms <= 0 || this.volume <= 0) return -120;
+    return 20 * Math.log10(Math.min(1, this.lastChunkRms * this.volume));
   }
 
   /** barge-in မှာ အသံကို ခဏ ချ (0..1)။ stop() ဒါမှမဟုတ် စကားပြောအသစ် စရင် 1 ပြန်ဖြစ် */
@@ -90,6 +105,9 @@ class TtsService {
     const context = this.context;
     const master = this.master;
     if (!context || !master) return;
+    if (context.state === 'suspended') {
+      void context.resume().catch(() => undefined);
+    }
     if (this.volume > 1) this.ensureLimiter(context);
     else this.bypassLimiter(context);
     const now = context.currentTime;
@@ -137,8 +155,16 @@ class TtsService {
     return `${this.sessionPrefix}:${turn}`;
   }
 
+  /** Cancels playback only if `sessionId` matches the active TTS turn. */
+  stopSession(sessionId: number): boolean {
+    if (sessionId !== this.turn) return false;
+    this.stop();
+    return true;
+  }
+
   /** barge-in / stop ခလုတ် */
   stop(): void {
+    this.lastChunkRms = 0;
     const cancelledTurnKey = this.turnKeyFor(this.turn);
     this.turn += 1;
     this.pending = '';
@@ -295,6 +321,12 @@ class TtsService {
     const sampleRate = new DataView(data).getUint32(0, true);
     const samples = new Float32Array(data, 8);
     if (!samples.length) return;
+    let sum = 0;
+    for (let i = 0; i < samples.length; i += 4) {
+      sum += samples[i] * samples[i];
+    }
+    const sampledCount = Math.max(1, Math.ceil(samples.length / 4));
+    this.lastChunkRms = Math.sqrt(sum / sampledCount);
     const context = (this.context ??= new AudioContext({ sampleRate }));
     if (context.state === 'suspended') await context.resume();
     if (turn !== this.turn) return;

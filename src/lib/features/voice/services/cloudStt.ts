@@ -2,7 +2,7 @@ import { classifyGeminiError, type ClassifiedError } from './geminiError';
 
 const RATE = 16000;
 const PROMPT =
-  'Generate a transcript of the speech. Keep the original language; write Burmese in Burmese script. Return only the transcript.';
+  'Generate a transcript of the speech. Keep the original language; write Burmese speech accurately in Burmese script. Preserve short utterances and natural pauses. Return only the transcript.';
 
 export function pcmToWavBase64(pcm: Float32Array, rate = RATE): string {
   const view = new DataView(new ArrayBuffer(44 + pcm.length * 2));
