@@ -7,6 +7,7 @@ export const DEFAULT_CAPTURE_FLOOR_DB = -50;
 export interface MicrophoneSettings {
   deviceId: string;
   autoGainControl: boolean;
+  captureFloorEnabled: boolean;
   captureFloorDb: number;
   captureFloorAuto: boolean;
   calibratedDb: number | null;
@@ -32,6 +33,7 @@ function readStoredMicrophoneSettings(): MicrophoneSettings {
   const fallback: MicrophoneSettings = {
     deviceId: '',
     autoGainControl: true,
+    captureFloorEnabled: false,
     captureFloorDb: DEFAULT_CAPTURE_FLOOR_DB,
     captureFloorAuto: true,
     calibratedDb: null,
@@ -50,6 +52,10 @@ function readStoredMicrophoneSettings(): MicrophoneSettings {
         typeof parsed?.autoGainControl === 'boolean'
           ? parsed.autoGainControl
           : fallback.autoGainControl,
+      captureFloorEnabled:
+        typeof parsed?.captureFloorEnabled === 'boolean'
+          ? parsed.captureFloorEnabled
+          : fallback.captureFloorEnabled,
       captureFloorDb: threshold,
       captureFloorAuto:
         typeof parsed?.captureFloorAuto === 'boolean'
@@ -83,6 +89,10 @@ export class VoiceSettingsStore {
 
   get captureFloorDb() {
     return this.microphone.captureFloorDb;
+  }
+
+  get captureFloorEnabled() {
+    return this.microphone.captureFloorEnabled;
   }
 
   get captureFloorAuto() {
@@ -128,6 +138,11 @@ export class VoiceSettingsStore {
       captureFloorAuto: false,
       calibratedDb: null,
     };
+    this.persistMicrophone();
+  }
+
+  setCaptureFloorEnabled(enabled: boolean) {
+    this.microphone = { ...this.microphone, captureFloorEnabled: enabled };
     this.persistMicrophone();
   }
 

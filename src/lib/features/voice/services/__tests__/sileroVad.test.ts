@@ -8,6 +8,15 @@ function audio(probs: number[]): Float32Array {
   return out;
 }
 
+function levelAudio(probs: number[], amplitude: number): Float32Array {
+  const out = new Float32Array(probs.length * FRAME_SAMPLES);
+  probs.forEach((prob, i) => {
+    out.fill(amplitude, i * FRAME_SAMPLES, (i + 1) * FRAME_SAMPLES);
+    out[i * FRAME_SAMPLES] = prob;
+  });
+  return out;
+}
+
 const fakeInfer = async (frames: Float32Array) =>
   Array.from({ length: frames.length / FRAME_SAMPLES }, (_, i) => frames[i * FRAME_SAMPLES]);
 
@@ -194,5 +203,118 @@ describe('SileroVad', () => {
     expect(vad.flushEarly()).toBe(true);
     expect(events.utterance).toHaveBeenCalledTimes(1);
     expect(vad.flushEarly()).toBe(false);
+  });
+
+  it('does not start below the capture floor and reports one rejected speech segment', async () => {
+    const rejected = vi.fn();
+    const { vad, events } = make({
+      captureFloorDb: () => -20,
+      onGateReject: rejected,
+      batchFrames: 1,
+      maxBacklogBatches: 100,
+    });
+    vad.push(levelAudio([...speech(12), ...quiet(12)], 0.01));
+    await settle();
+    expect(events.start).not.toHaveBeenCalled();
+    expect(events.utterance).not.toHaveBeenCalled();
+    expect(rejected).toHaveBeenCalledTimes(1);
+    expect(rejected.mock.calls[0][0].durationMs).toBeGreaterThanOrEqual(96);
+  });
+
+  it('passes full unfiltered frames through when the gate is open and reports level statistics', async () => {
+    const speechFrames: Float32Array[] = [];
+    const level = vi.fn();
+    const { vad, events } = make({
+      captureFloorDb: () => -20,
+      onSpeechFrame: (frame) => speechFrames.push(frame),
+      onUtteranceLevel: level,
+      batchFrames: 1,
+      maxBacklogBatches: 100,
+    });
+    vad.push(levelAudio([...speech(12), ...quiet(12)], 0.5));
+    await settle();
+    expect(events.start).toHaveBeenCalledTimes(1);
+    expect(events.utterance).toHaveBeenCalledTimes(1);
+    expect(speechFrames.every((frame) => frame.length === FRAME_SAMPLES)).toBe(true);
+    expect(level).toHaveBeenCalledTimes(1);
+    expect(level.mock.calls[0][0]).toMatchObject({
+      voicedMs: expect.any(Number),
+      floorDb: -20,
+    });
+    expect(level.mock.calls[0][0].medianDb).toBeGreaterThan(-20);
+  });
+
+  it('retains the first loud frames despite the four-frame gate opening lag', async () => {
+    const { vad, events } = make({
+      captureFloorDb: () => -8,
+      batchFrames: 1,
+      maxBacklogBatches: 100,
+    });
+    const probs = [...speech(12), ...quiet(12)];
+    const onset = new Float32Array(probs.length * FRAME_SAMPLES);
+    probs.forEach((prob, i) => {
+      const amplitude = i < 3 ? 0.01 : i < 12 ? 0.5 : 0.001;
+      onset.fill(amplitude, i * FRAME_SAMPLES, (i + 1) * FRAME_SAMPLES);
+      onset[i * FRAME_SAMPLES] = prob;
+    });
+    vad.push(onset);
+    await settle();
+    const initial = events.start.mock.calls[0][0] as Float32Array;
+    expect(initial.length).toBeGreaterThanOrEqual(5 * FRAME_SAMPLES);
+    expect(initial[0]).toBeCloseTo(0.9, 5);
+    expect(initial[100]).toBeCloseTo(0.01, 5);
+    expect(initial[3 * FRAME_SAMPLES + 100]).toBeCloseTo(0.5, 5);
+  });
+
+  it('does not split speech over a brief below-floor dip', async () => {
+    const levels = [
+      ...Array(12).fill(0.5),
+      ...Array(4).fill(0.001),
+      ...Array(12).fill(0.5),
+      ...Array(12).fill(0.001),
+    ];
+    const audioWithDip = new Float32Array(levels.length * FRAME_SAMPLES);
+    levels.forEach((amplitude, i) => {
+      audioWithDip.fill(amplitude, i * FRAME_SAMPLES, (i + 1) * FRAME_SAMPLES);
+      audioWithDip[i * FRAME_SAMPLES] = i < 28 ? 0.9 : 0.02;
+    });
+    const { vad, events } = make({
+      captureFloorDb: () => -20,
+      batchFrames: 1,
+      maxBacklogBatches: 100,
+    });
+    vad.push(audioWithDip);
+    await settle();
+    expect(events.utterance).toHaveBeenCalledTimes(1);
+    const pcm = events.utterance.mock.calls[0][0] as Float32Array;
+    expect(pcm.length).toBeGreaterThanOrEqual(28 * FRAME_SAMPLES);
+    expect(pcm[12 * FRAME_SAMPLES + 100]).toBeCloseTo(0.001, 5);
+  });
+
+  it('ends an active utterance after sustained below-floor speech is treated as silence', async () => {
+    const levels = [...Array(12).fill(0.5), ...Array(32).fill(0.001)];
+    const probs = [...speech(12), ...speech(32)];
+    const data = new Float32Array(levels.length * FRAME_SAMPLES);
+    levels.forEach((amplitude, i) => {
+      data.fill(amplitude, i * FRAME_SAMPLES, (i + 1) * FRAME_SAMPLES);
+      data[i * FRAME_SAMPLES] = probs[i];
+    });
+    const { vad, events } = make({
+      captureFloorDb: () => -20,
+      silenceMs: 320,
+      batchFrames: 1,
+      maxBacklogBatches: 100,
+    });
+    vad.push(data);
+    await settle();
+    expect(events.utterance).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves existing behavior when no capture floor is configured', async () => {
+    const { vad, events } = make({ batchFrames: 1, maxBacklogBatches: 100 });
+    vad.push(levelAudio([...speech(12), ...quiet(12)], 0.01));
+    await settle();
+    expect(events.start).toHaveBeenCalledTimes(1);
+    expect(events.utterance).toHaveBeenCalledTimes(1);
   });
 });

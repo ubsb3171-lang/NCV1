@@ -10,8 +10,27 @@
  * to the RMS detector without the call dying.
  */
 
+import { CaptureGate, framePower, percentile, powerToDb } from './captureGate';
+
 export const FRAME_SAMPLES = 512;
 export const FRAME_MS = 32;
+
+export interface UtteranceLevelInfo {
+  medianDb: number;
+  windowP10Db: number;
+  windowMedianDb: number;
+  peakDb: number;
+  noiseDb: number;
+  snrDb: number;
+  voicedMs: number;
+  floorDb: number | null;
+}
+
+export interface GateRejectInfo {
+  durationMs: number;
+  peakWindowDb: number;
+  floorDb: number | null;
+}
 
 export interface VadFrameInfo {
   state: 'idle' | 'speaking';
@@ -22,6 +41,8 @@ export interface VadFrameInfo {
   prob: number;
   /** RMS level for this 32 ms frame, in dBFS. */
   rmsDb: number;
+  windowDb: number;
+  gateOpen: boolean;
 }
 
 export interface SileroOptions {
@@ -47,11 +68,15 @@ export interface SileroOptions {
   batchFrames?: number;
   /** if inference falls this many batches behind, treat it as a failure */
   maxBacklogBatches?: number;
+  /** Dynamic dBFS threshold. Called once for every processed audio frame. */
+  captureFloorDb?: () => number | null;
   onSpeechStart?: (initialPcm: Float32Array) => void;
   onSpeechFrame?: (frame: Float32Array) => void;
   onFrame?: (info: VadFrameInfo) => void;
   onUtterance?: (pcm: Float32Array) => void;
   onMisfire?: () => void;
+  onUtteranceLevel?: (info: UtteranceLevelInfo) => void;
+  onGateReject?: (info: GateRejectInfo) => void;
   onFailure?: (error: unknown) => void;
 }
 
@@ -83,11 +108,23 @@ export class SileroVad {
 
   // state machine
   private ring: Float32Array[] = [];
+  private ringMetrics: Array<{ frameDb: number; windowDb: number; prob: number }> = [];
   private voicedRun = 0;
   private speaking = false;
   private buffer: Float32Array[] = [];
   private voicedFrames = 0;
   private quietFrames = 0;
+  private readonly captureGate = new CaptureGate();
+  private noiseFrameDbs: number[] = [];
+  private utteranceFrameDbs: number[] = [];
+  private utteranceWindowDbs: number[] = [];
+  private utterancePeakDb = -120;
+  private lastWindowDb = -120;
+  private lastGateOpen = true;
+  private gateRejectFrames = 0;
+  private gateRejectQuietFrames = 0;
+  private gateRejectPeakWindowDb = -120;
+  private gateRejectFloorDb: number | null = null;
 
   constructor(options: SileroOptions) {
     this.o = {
@@ -150,16 +187,26 @@ export class SileroVad {
     this.carry = new Float32Array(0);
     this.ready = [];
     this.clearMachine();
+    this.captureGate.reset();
+    this.noiseFrameDbs = [];
+    this.gateRejectFrames = 0;
+    this.gateRejectQuietFrames = 0;
+    this.gateRejectPeakWindowDb = -120;
+    this.gateRejectFloorDb = null;
     void Promise.resolve(this.o.resetModel?.()).catch(() => undefined);
   }
 
   private clearMachine(): void {
     this.ring = [];
+    this.ringMetrics = [];
     this.voicedRun = 0;
     this.speaking = false;
     this.buffer = [];
     this.voicedFrames = 0;
     this.quietFrames = 0;
+    this.utteranceFrameDbs = [];
+    this.utteranceWindowDbs = [];
+    this.utterancePeakDb = -120;
   }
 
   private dispatch(frames: Float32Array[]): void {
@@ -200,7 +247,20 @@ export class SileroVad {
     this.o.onFailure?.(error);
   }
 
-  private step(frame: Float32Array, prob: number): void {
+  private step(frame: Float32Array, rawProb: number): void {
+    const floorDb = this.o.captureFloorDb?.() ?? null;
+    const gate = this.captureGate.update(framePower(frame), floorDb);
+    const prob = gate.open ? rawProb : 0;
+    const frameDb = powerToDb(framePower(frame));
+    this.lastWindowDb = gate.windowDb;
+    this.lastGateOpen = gate.open;
+    this.updateGateReject(rawProb, gate.open, gate.windowDb, floorDb);
+
+    if (!this.speaking && rawProb < this.o.startThreshold) {
+      this.noiseFrameDbs.push(frameDb);
+      if (this.noiseFrameDbs.length > 250) this.noiseFrameDbs.shift();
+    }
+
     const {
       startThreshold,
       endThreshold,
@@ -213,13 +273,25 @@ export class SileroVad {
 
     if (!this.speaking) {
       this.ring.push(frame);
-      const cap = Math.ceil((this.o.preRollMs + minSpeechMs) / FRAME_MS);
-      if (this.ring.length > cap) this.ring.shift();
+      this.ringMetrics.push({ frameDb, windowDb: gate.windowDb, prob: rawProb });
+      const cap =
+        Math.ceil((this.o.preRollMs + minSpeechMs) / FRAME_MS) +
+        (floorDb === null ? 0 : this.captureGate.lagFrames);
+      if (this.ring.length > cap) {
+        this.ring.shift();
+        this.ringMetrics.shift();
+      }
       this.voicedRun = prob >= startThreshold ? this.voicedRun + 1 : 0;
       if (this.voicedRun * FRAME_MS >= minSpeechMs) {
         this.speaking = true;
         this.buffer = [...this.ring];
+        this.utteranceFrameDbs = this.ringMetrics
+          .filter((metric) => metric.prob >= endThreshold)
+          .map((metric) => metric.frameDb);
+        this.utteranceWindowDbs = this.ringMetrics.map((metric) => metric.windowDb);
+        this.utterancePeakDb = Math.max(-120, ...this.utteranceFrameDbs);
         this.ring = [];
+        this.ringMetrics = [];
         this.voicedFrames = this.voicedRun;
         this.quietFrames = 0;
         this.o.onSpeechStart?.(this.joinFrames(this.buffer));
@@ -232,9 +304,12 @@ export class SileroVad {
 
     this.buffer.push(frame);
     this.o.onSpeechFrame?.(frame);
+    this.utteranceWindowDbs.push(gate.windowDb);
     if (prob >= endThreshold) {
       this.voicedFrames++;
       this.quietFrames = 0;
+      this.utteranceFrameDbs.push(frameDb);
+      this.utterancePeakDb = Math.max(this.utterancePeakDb, frameDb);
     } else {
       this.quietFrames++;
     }
@@ -266,21 +341,93 @@ export class SileroVad {
       quietMs: this.speaking ? this.quietFrames * FRAME_MS : 0,
       prob,
       rmsDb,
+      windowDb: this.lastWindowDb,
+      gateOpen: this.lastGateOpen,
     });
   }
 
   private finish(): void {
     const voicedMs = this.voicedFrames * FRAME_MS;
     const frames = this.buffer;
+    const metrics = this.getUtteranceLevel(voicedMs);
     this.clearMachine();
+    this.o.onUtteranceLevel?.(metrics);
     if (voicedMs < this.o.minUtteranceMs) {
       this.o.onMisfire?.();
-      this.o.onFrame?.({ state: 'idle', voicedMs: 0, quietMs: 0, prob: 0, rmsDb: -120 });
+      this.o.onFrame?.({
+        state: 'idle',
+        voicedMs: 0,
+        quietMs: 0,
+        prob: 0,
+        rmsDb: -120,
+        windowDb: this.lastWindowDb,
+        gateOpen: this.lastGateOpen,
+      });
       return;
     }
     const pcm = this.joinFrames(frames);
     this.o.onUtterance?.(pcm);
-    this.o.onFrame?.({ state: 'idle', voicedMs: 0, quietMs: 0, prob: 0, rmsDb: -120 });
+    this.o.onFrame?.({
+      state: 'idle',
+      voicedMs: 0,
+      quietMs: 0,
+      prob: 0,
+      rmsDb: -120,
+      windowDb: this.lastWindowDb,
+      gateOpen: this.lastGateOpen,
+    });
+  }
+
+  private updateGateReject(
+    rawProb: number,
+    gateOpen: boolean,
+    windowDb: number,
+    floorDb: number | null,
+  ): void {
+    if (gateOpen && this.gateRejectFrames > 0) {
+      this.finishGateReject();
+      return;
+    }
+    if (!gateOpen && rawProb >= this.o.startThreshold) {
+      if (this.gateRejectFrames === 0) this.gateRejectFloorDb = floorDb;
+      this.gateRejectFrames += 1;
+      this.gateRejectQuietFrames = 0;
+      this.gateRejectPeakWindowDb = Math.max(this.gateRejectPeakWindowDb, windowDb);
+      return;
+    }
+    if (this.gateRejectFrames > 0) {
+      this.gateRejectQuietFrames += 1;
+      if (this.gateRejectQuietFrames >= 10) this.finishGateReject();
+    }
+  }
+
+  private finishGateReject(): void {
+    if (this.gateRejectFrames * FRAME_MS >= this.o.minSpeechMs) {
+      this.o.onGateReject?.({
+        durationMs: this.gateRejectFrames * FRAME_MS,
+        peakWindowDb: this.gateRejectPeakWindowDb,
+        floorDb: this.gateRejectFloorDb,
+      });
+    }
+    this.gateRejectFrames = 0;
+    this.gateRejectQuietFrames = 0;
+    this.gateRejectPeakWindowDb = -120;
+    this.gateRejectFloorDb = null;
+  }
+
+  private getUtteranceLevel(voicedMs: number): UtteranceLevelInfo {
+    const medianDb = percentile(this.utteranceFrameDbs, 0.5);
+    const noiseDb = percentile(this.noiseFrameDbs, 0.5);
+    return {
+      medianDb: Number.isFinite(medianDb) ? medianDb : -120,
+      windowP10Db: percentile(this.utteranceWindowDbs, 0.1),
+      windowMedianDb: percentile(this.utteranceWindowDbs, 0.5),
+      peakDb: this.utterancePeakDb,
+      noiseDb: Number.isFinite(noiseDb) ? noiseDb : -120,
+      snrDb: Number.isFinite(medianDb) && Number.isFinite(noiseDb) ? medianDb - noiseDb : 0,
+      voicedMs,
+      floorDb: this.o.captureFloorDb?.() ?? null,
+    };
   }
 
   private joinFrames(frames: readonly Float32Array[]): Float32Array {

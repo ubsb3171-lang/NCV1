@@ -110,9 +110,18 @@
     nextAction: string;
   }
 
+  interface CaptureEvent {
+    label: '✓heard' | '✗ignored';
+    detail: string;
+    transcript?: string;
+  }
+
   let phase = $state<CallPhase>('idle');
   let audioLevel = $state(0);
   let audioDb = $state(-120);
+  let liveWindowDb = $state(-120);
+  let liveGateOpen = $state(true);
+  let captureEvents = $state<CaptureEvent[]>([]);
   let errorMessage = $state('');
   let messages = $state<ConversationTurn[]>([]);
   let conversationEl = $state<HTMLDivElement | null>(null);
@@ -127,7 +136,7 @@
   let silentGain: GainNode | null = null;
   let detector: VoiceActivityDetector | null = null;
   // Silero (desktop only). When it is not running, the RMS detector above behaves exactly as before.
-  let silero: SileroVad | null = null;
+  let silero = $state<SileroVad | null>(null);
   const bargePolicy = new BargeInPolicy({ confirmMs: 280 });
   const echoFloor = new EchoFloor();
   const captureFloor = new CaptureFloor({
@@ -175,12 +184,14 @@
   $effect(() => {
     const autoMode = voiceSettings.captureFloorAuto;
     const thresholdDb = voiceSettings.captureFloorDb;
-    const agcEnabled = voiceSettings.autoGainControl;
-    const deviceId = voiceSettings.microphoneDeviceId;
     if (autoMode) captureFloor.setAutoMode(true);
     else captureFloor.setManualThresholdDb(thresholdDb);
+  });
+
+  $effect(() => {
+    const agcEnabled = voiceSettings.autoGainControl;
+    const deviceId = voiceSettings.microphoneDeviceId;
     captureFloor.setMicrophoneConfig(deviceId || null, agcEnabled);
-    detector?.setThresholdDb(captureFloor.getThresholdDb());
     if (microphone) void applyMicrophoneSettings(deviceId, agcEnabled);
   });
 
@@ -248,6 +259,7 @@
     overheardEntries = [];
     overheard.clear();
     dryRunPreviews = [];
+    captureEvents = [];
     echoFloor.reset();
     bargePolicy.reset();
     if (!sentenceHooked) {
@@ -412,37 +424,26 @@
     return new SileroVad({
       infer: vadProcess,
       resetModel: vadReset,
+      captureFloorDb: getCaptureFloorDb,
       onSpeechStart: (initialPcm) => {
         if (!isCurrentCall(generation)) return;
-        const eligiblePcm = filterPcmByCaptureFloor(initialPcm);
-        if (eligiblePcm.length === 0) return;
         const wasListening = phase === 'listening';
         handleSpeechStart();
-        if (wasListening) {
-          startLiveSpeechStream(eligiblePcm, generation);
-        }
+        if (wasListening) startLiveSpeechStream(initialPcm, generation);
       },
       onSpeechFrame: (frame) => {
         if (!isCurrentCall(generation)) return;
-        const rmsDb = rmsDbFromSamples(frame);
-        const snapshot = captureFloor.getSnapshot();
-        if (rmsDb >= snapshot.thresholdDb) {
-          activeLiveStream?.push(frame);
-          shadowLiveStream?.push(frame);
-        }
+        activeLiveStream?.push(frame);
+        shadowLiveStream?.push(frame);
       },
       onFrame: (info) => {
-        if (isCurrentCall(generation)) handleVadFrame(info, generation);
+        if (isCurrentCall(generation)) {
+          liveWindowDb = info.windowDb;
+          liveGateOpen = info.gateOpen;
+          handleVadFrame(info, generation);
+        }
       },
       onUtterance: (pcm) => {
-        const eligiblePcm = filterPcmByCaptureFloor(pcm);
-        if (eligiblePcm.length === 0) {
-          activeLiveStream?.abort();
-          activeLiveStream = null;
-          audioLevel = 0;
-          audioDb = -120;
-          return;
-        }
         if (
           callSettings.bargeInMode === 'smart' &&
           shouldFinishShadowCapture(
@@ -451,7 +452,7 @@
           )
         ) {
           const capturedTurnId = shadowStreamTurnId || activeSmartTurnId;
-          void finishShadowCapture(eligiblePcm, generation, capturedTurnId);
+          void finishShadowCapture(pcm, generation, capturedTurnId);
           return;
         }
         // Only a "listening" call takes a new utterance; echo of Nova's own voice is dropped.
@@ -462,17 +463,29 @@
           stream?.abort();
           return;
         }
-        if (eligiblePcm.length === 0) {
-          stream?.abort();
-          activeLiveStream = null;
-          audioLevel = 0;
-          audioDb = -120;
-          captureFloor.reset();
-          return;
-        }
         audioLevel = 0;
         audioDb = -120;
-        void processUtterance(eligiblePcm, SAMPLE_RATE, generation, stream);
+        void processUtterance(pcm, SAMPLE_RATE, generation, stream);
+      },
+      onUtteranceLevel: (info) => {
+        const label: CaptureEvent['label'] = info.voicedMs >= 240 ? '✓heard' : '✗ignored';
+        const detail =
+          `voice p10/median ${info.windowP10Db.toFixed(1)}/${info.windowMedianDb.toFixed(1)} dBFS · ` +
+          `frame median ${info.medianDb.toFixed(1)} · peak ${info.peakDb.toFixed(1)} · ` +
+          `room ${info.noiseDb.toFixed(1)} · SNR ${info.snrDb.toFixed(1)} · ` +
+          `floor ${info.floorDb === null ? 'off' : `${info.floorDb.toFixed(1)} dBFS`}`;
+        captureEvents = [{ label, detail }, ...captureEvents].slice(0, 8);
+      },
+      onGateReject: (info) => {
+        captureEvents = [
+          {
+            label: '✗ignored' as const,
+            detail:
+              `below floor · ${info.durationMs} ms · peak ${info.peakWindowDb.toFixed(1)} dBFS · ` +
+              `floor ${info.floorDb?.toFixed(1) ?? 'n/a'} dBFS`,
+          },
+          ...captureEvents,
+        ].slice(0, 8);
       },
       // Noise, not speech: whatever was cancelled to wait for the user's "continuation" is sent now.
       onMisfire: () => {
@@ -514,28 +527,16 @@
     });
   }
 
-  function filterPcmByCaptureFloor(pcm: Float32Array): Float32Array {
-    if (pcm.length === 0) return pcm;
-    const frameSize = 512;
-    const frames: Float32Array[] = [];
-    for (let offset = 0; offset < pcm.length; offset += frameSize) {
-      const frame = pcm.subarray(offset, Math.min(pcm.length, offset + frameSize));
-      const rmsDb = rmsDbFromSamples(frame);
-      if (rmsDb >= captureFloor.getThresholdDb()) frames.push(new Float32Array(frame));
-    }
-    const length = frames.reduce((total, frame) => total + frame.length, 0);
-    const eligible = new Float32Array(length);
-    let writeOffset = 0;
-    for (const frame of frames) {
-      eligible.set(frame, writeOffset);
-      writeOffset += frame.length;
-    }
-    return eligible;
+  function getCaptureFloorDb(): number | null {
+    if (!voiceSettings.captureFloorEnabled) return null;
+    return voiceSettings.captureFloorAuto
+      ? captureFloor.getThresholdDb()
+      : voiceSettings.captureFloorDb;
   }
 
   function handleSamples(samples: Float32Array, sampleRate: number, generation: number) {
     const rmsDb = rmsDbFromSamples(samples);
-    const snapshot = captureFloor.step(rmsDb, performance.now(), rmsDb >= captureFloor.getThresholdDb() ? 1 : 0);
+    captureFloor.step(rmsDb, performance.now(), 1);
     audioDb = rmsDb;
     audioLevel = Math.min(1, 10 ** (rmsDb / 20));
 
@@ -544,16 +545,13 @@
       return;
     }
     if (phase !== 'listening' || !detector) return;
-    const eligible = snapshot.eligible;
-    const utterance = detector.push(eligible ? samples : new Float32Array(samples.length));
+    // The RMS fallback intentionally has no Capture Gate; its legacy threshold behavior is preserved.
+    const utterance = detector.push(samples);
     if (utterance) {
       detector.reset();
       audioLevel = 0;
       audioDb = -120;
-      const eligibleUtterance = filterPcmByCaptureFloor(utterance);
-      if (eligibleUtterance.length > 0) {
-        void processUtterance(eligibleUtterance, sampleRate, generation);
-      }
+      void processUtterance(utterance, sampleRate, generation);
     }
   }
 
@@ -637,12 +635,11 @@
   function handleVadFrame(info: VadFrameInfo, generation: number) {
     lastQuietMs = info.quietMs;
     const now = performance.now();
-    const captureSnapshot = captureFloor.getSnapshot(now);
     if (
       callSettings.bargeInMode === 'smart' &&
       (phase === 'speaking' || smartBarge.isMerging(now))
     ) {
-      const candidate = info.state === 'speaking' && captureSnapshot.eligible;
+      const candidate = info.state === 'speaking' && info.gateOpen;
       const ttsOutputDb = typeof tts.currentOutputDb === 'number' ? tts.currentOutputDb : -120;
       echoFloor.observe(info.rmsDb, now, candidate, ttsOutputDb);
       const aboveFloor = echoFloor.isAboveFloor(info.rmsDb, now, ttsOutputDb);
@@ -1514,16 +1511,23 @@
       {/each}
     </div>
 
-    <p class="meter-readout" role="status">
-      Mic {audioDb.toFixed(1)} dBFS · Floor {captureFloor.getSnapshot().thresholdDb.toFixed(1)} dBFS
-    </p>
     <p class="phase-label" role="status" aria-live="polite">{phaseLabel}</p>
 
     {#if errorMessage}
       <p class="call-error" role="alert">{errorMessage}</p>
     {/if}
-    {#if import.meta.env.DEV && (smartDebug || overheardEntries.length > 0 || dryRunPreviews.length > 0)}
+    {#if import.meta.env.DEV}
       <div class="smart-debug">
+        Mic {audioDb.toFixed(1)} dBFS ·
+        {#if silero}
+          window {liveWindowDb.toFixed(1)} dBFS · gate {liveGateOpen ? 'open' : 'below floor'}
+        {:else}
+          RMS fallback · capture gate off
+        {/if}
+        · AGC {voiceSettings.autoGainControl ? 'on' : 'off'}<br />
+        {#each captureEvents as event}
+          {event.label} · {event.detail}{#if event.transcript} · {event.transcript}{/if}<br />
+        {/each}
         {#if smartDebug}
           turn #{smartDebug.turnId} · {smartDebug.state} · {smartDebug.status} · TTS {smartDebug.tts}
           {#if smartDebug.isPending} · pending{/if}<br />
@@ -1661,13 +1665,6 @@
     color: #00f3ff;
     text-align: center;
     font-size: 0.8rem;
-  }
-
-  .meter-readout {
-    margin: -8px 0 0;
-    color: rgba(215, 251, 255, 0.72);
-    text-align: center;
-    font-size: 0.68rem;
   }
 
   .smart-debug {

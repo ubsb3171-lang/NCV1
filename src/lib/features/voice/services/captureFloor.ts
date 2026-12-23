@@ -156,6 +156,7 @@ export class CaptureFloor {
   }
 
   setAutoMode(enabled: boolean): void {
+    if (this.autoMode === enabled) return;
     this.autoMode = enabled;
     if (enabled) this.resetCalibration();
   }
