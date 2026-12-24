@@ -15,46 +15,67 @@
     () => starEl,
     () => dockElement,
   );
+  const dragSurfaceSize = STAR_OUTER_RING_SIZE + 40;
+
+  function handleHubClick(event: MouseEvent) {
+    if (drag.consumeClick()) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+    event.stopPropagation();
+    event.preventDefault();
+    onToggleBar();
+  }
 </script>
 
 <div
   bind:this={starEl}
-  class="outer-ring gesture-hoverable {drag.isDragging ? 'dragging' : ''} {isBarHidden
-    ? 'is-hidden-bar'
-    : ''}"
+  class="drag-surface gesture-hoverable {drag.isDragging ? 'dragging' : ''}"
+  data-draggable=""
   data-magnet-off
   role="presentation"
-  style="width: {STAR_OUTER_RING_SIZE}px; height: {STAR_OUTER_RING_SIZE}px;"
+  style="width: {dragSurfaceSize}px; height: {dragSurfaceSize}px;"
 >
-  <button
-    class="inner-star"
-    tabindex="0"
-    aria-label="AETHER Control Hub"
-    aria-expanded={isSubMenuVisible}
-    onpointerdown={(e) => e.stopPropagation()}
-    onclick={(e) => {
-      e.stopPropagation();
-      e.preventDefault();
-      onToggleBar();
-    }}
-    onkeydown={(e) => {
-      if (e.key === 'Enter' || e.key === 'Space') {
-        e.preventDefault();
-        onToggleBar();
-      }
-    }}
+  <div
+    class="outer-ring gesture-hoverable {isBarHidden ? 'is-hidden-bar' : ''}"
+    role="presentation"
+    style="width: {STAR_OUTER_RING_SIZE}px; height: {STAR_OUTER_RING_SIZE}px;"
   >
-    <svg viewBox="0 0 100 100" class="star-svg arc-svg" fill="none" stroke="currentColor">
-      <circle cx="50" cy="50" r="42" stroke-width="2" stroke-dasharray="10 5" opacity="0.8" />
-      <circle cx="50" cy="50" r="32" stroke-width="4" opacity="0.4" />
-      <polygon points="50,25 72,63 28,63" stroke-width="2" opacity="0.9" />
-      <circle cx="50" cy="50" r="12" fill="currentColor" opacity="0.8" />
-      <circle cx="50" cy="50" r="48" stroke-width="1" opacity="0.5" />
-    </svg>
-  </button>
+    <button
+      class="inner-star"
+      tabindex="0"
+      aria-label="AETHER Control Hub"
+      aria-expanded={isSubMenuVisible}
+      onclick={handleHubClick}
+      onkeydown={(event) => {
+        if (event.key === 'Enter' || event.key === 'Space') {
+          event.preventDefault();
+          onToggleBar();
+        }
+      }}
+    >
+      <svg viewBox="0 0 100 100" class="star-svg arc-svg" fill="none" stroke="currentColor">
+        <circle cx="50" cy="50" r="42" stroke-width="2" stroke-dasharray="10 5" opacity="0.8" />
+        <circle cx="50" cy="50" r="32" stroke-width="4" opacity="0.4" />
+        <polygon points="50,25 72,63 28,63" stroke-width="2" opacity="0.9" />
+        <circle cx="50" cy="50" r="12" fill="currentColor" opacity="0.8" />
+        <circle cx="50" cy="50" r="48" stroke-width="1" opacity="0.5" />
+      </svg>
+    </button>
+  </div>
 </div>
 
 <style>
+  .drag-surface {
+    position: relative;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    border-radius: 50%;
+    pointer-events: auto;
+    touch-action: none;
+  }
   .outer-ring {
     /* width/height are controlled by inline style */
     background-color: rgba(0, 243, 255, 0.04);

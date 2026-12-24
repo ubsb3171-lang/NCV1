@@ -1,7 +1,7 @@
 // gestureStore.svelte.ts
 // Phase 3 Gesture Architecture – Store that connects Worker → Engine → StateMachine → Router → UI
 
-import { areIndexFingerTipsTouching, detectPrimaryHandGestures } from '../engine/gestureEngine';
+import { detectPrimaryHandGestures } from '../engine/gestureEngine';
 import { GestureStateMachine } from '../engine/gestureStateMachine';
 import type { InteractionState } from '../engine/gestureStateMachine';
 import { identifyHands, type HandSide } from '../engine/handSelection';
@@ -53,8 +53,6 @@ let activeRegionCalibrationMessage = $state('');
 let debugHudEnabled = $state(false);
 let magnetEnabled = $state<boolean>(GESTURE_CONFIG.magnet.enabled);
 let magnetLockedEl = $state<HTMLElement | null>(null);
-let isGestureLocked = $state(false);
-let lockPoseActive = false;
 const _magnetLogic = new MagnetLogic();
 let debugMetrics = $state({
   detectionFps: 0,
@@ -280,6 +278,7 @@ const fistGrabTargets = new Map<
     ownerSide: HandSide;
     handoffSide: HandSide | null;
     handoffNeedsClose: boolean;
+    handoffMissingSince: number | null;
   }
 >();
 let pointerSide: HandSide | null = null;
@@ -502,7 +501,7 @@ function endFistGrab(pointerId: number) {
   fistGrabTargets.delete(pointerId);
 }
 
-function updateFistGrabHandoff(processedHands: ReadonlyMap<HandSide, ProcessedHand>) {
+function updateFistGrabHandoff(processedHands: ReadonlyMap<HandSide, ProcessedHand>, now: number) {
   for (const [pointerId, grab] of fistGrabTargets) {
     if (!grab.handoffSide) {
       const receivingSide = grab.ownerSide === 'right' ? 'left' : 'right';
@@ -520,12 +519,16 @@ function updateFistGrabHandoff(processedHands: ReadonlyMap<HandSide, ProcessedHa
 
     const receivingHand = processedHands.get(grab.handoffSide);
     if (!receivingHand) {
-      const ownerMachine = stateMachines.get(grab.ownerSide);
-      endFistGrab(pointerId);
-      if (ownerMachine?.getState() === 'GRABBING') ownerMachine.reset();
+      grab.handoffMissingSince ??= now;
+      if (now - grab.handoffMissingSince >= GESTURE_CONFIG.drag.handLossGraceMs) {
+        const ownerMachine = stateMachines.get(grab.ownerSide);
+        endFistGrab(pointerId);
+        if (ownerMachine?.getState() === 'GRABBING') ownerMachine.reset();
+      }
       continue;
     }
 
+    grab.handoffMissingSince = null;
     dispatchSyntheticEvents(
       'move',
       receivingHand.screenPosition.x,
@@ -844,6 +847,7 @@ function beginFistGrab(side: HandSide) {
     ownerSide: side,
     handoffSide: null,
     handoffNeedsClose: false,
+    handoffMissingSince: null,
   });
   cursorX = centerX;
   cursorY = centerY;
@@ -1372,29 +1376,6 @@ function handleResults(
     });
   }
 
-  const rightLockHand = processedHands.get('right');
-  const leftLockHand = processedHands.get('left');
-  const lockPoseDetected =
-    !!rightLockHand &&
-    !!leftLockHand &&
-    rightLockHand.detection.isIndexFingerExtended &&
-    leftLockHand.detection.isIndexFingerExtended &&
-    !rightLockHand.detection.isPinching &&
-    !leftLockHand.detection.isPinching &&
-    areIndexFingerTipsTouching(rightLockHand.landmarks, leftLockHand.landmarks);
-  if (!lockPoseDetected) {
-    lockPoseActive = false;
-  } else if (!lockPoseActive) {
-    lockPoseActive = true;
-    isGestureLocked = !isGestureLocked;
-    if (isGestureLocked) forceEndDockDrag();
-  }
-  if (isGestureLocked) {
-    interactionState = 'IDLE';
-    updateDebugMetrics(processedHands.size > 0, captureTimestamp ?? now, now);
-    return;
-  }
-
   const pointerHand = processedHands.get(pointerSide);
   if (!pointerHand) {
     isHandDetected = false;
@@ -1462,7 +1443,7 @@ function handleResults(
     machine.update(hand.detection, now, stableCursorPosition);
   }
 
-  updateFistGrabHandoff(processedHands);
+  updateFistGrabHandoff(processedHands, now);
 
   const rightMachine = stateMachines.get('right');
   const leftMachine = stateMachines.get('left');
@@ -1541,8 +1522,6 @@ function updateDebugMetrics(handDetected: boolean, captureTimestamp: number, now
 // ─── Public API: start / stop ────────────────────────────
 export function startGesture() {
   if (worker) return;
-  isGestureLocked = false;
-  lockPoseActive = false;
   activeRegion = getActiveRegionMargins();
   debugHudEnabled = GESTURE_CONFIG.debug.hudEnabled;
   lastDetectionTimestamp = null;
@@ -1554,8 +1533,6 @@ export function startGesture() {
 }
 
 export function stopGesture() {
-  isGestureLocked = false;
-  lockPoseActive = false;
   cursorSource = 'mouse';
   hasSeenHand = false;
   handWasLost = false;
@@ -1776,9 +1753,6 @@ export const gestureStore = {
   },
   get magnetEnabled() {
     return magnetEnabled;
-  },
-  get isGestureLocked() {
-    return isGestureLocked;
   },
   get isMagnetLocked() {
     return magnetLockedEl !== null;

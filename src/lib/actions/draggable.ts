@@ -109,15 +109,23 @@ export function draggable(
   }
 
   function applyBounds(x: number, y: number): { x: number; y: number } {
+    const fistGrabRect = node.dataset.fistGrabbed === 'true' ? node.getBoundingClientRect() : null;
+    if (fistGrabRect) {
+      const current = getCurrentTransform();
+      const minX = current.x - fistGrabRect.left;
+      const minY = current.y - fistGrabRect.top;
+      const maxX = Math.max(minX, current.x + window.innerWidth - fistGrabRect.right);
+      const maxY = Math.max(minY, current.y + window.innerHeight - fistGrabRect.bottom);
+      return {
+        x: Math.max(minX, Math.min(x, maxX)),
+        y: Math.max(minY, Math.min(y, maxY)),
+      };
+    }
+
     if (!options?.bounds) return { x, y };
     const effectiveMinY = Math.max(options.bounds.minY ?? 0, getTopBoundary());
-    const fistGrabRect = node.dataset.fistGrabbed === 'true' ? node.getBoundingClientRect() : null;
-    const maxX = fistGrabRect
-      ? Math.max(options.bounds.minX, window.innerWidth - fistGrabRect.width)
-      : options.bounds.maxX;
-    const maxY = fistGrabRect
-      ? Math.max(effectiveMinY, window.innerHeight - fistGrabRect.height)
-      : options.bounds.maxY;
+    const maxX = options.bounds.maxX;
+    const maxY = options.bounds.maxY;
     return {
       x: Math.max(options.bounds.minX, Math.min(x, maxX)),
       y: Math.max(effectiveMinY, Math.min(y, maxY)),

@@ -370,6 +370,54 @@ describe('draggable – titlebar clamp', () => {
     el.remove();
   });
 
+  it('lets a fist-grabbed small element reach all viewport edges', () => {
+    function createGrabbedElement() {
+      const el = document.createElement('div');
+      el.dataset.fistGrabbed = 'true';
+      el.style.width = '110px';
+      el.style.height = '55px';
+      el.style.transform = 'translate3d(100px, 100px, 0)';
+      vi.spyOn(el, 'getBoundingClientRect').mockImplementation(() => {
+        const position = getTranslate(el);
+        return new DOMRect(
+          position?.x ?? 0,
+          position?.y ?? 0,
+          Number.parseFloat(el.style.width),
+          Number.parseFloat(el.style.height),
+        );
+      });
+      document.body.append(el);
+      return el;
+    }
+
+    const bounds = {
+      minX: 100,
+      maxX: window.innerWidth - 200,
+      minY: 32,
+      maxY: window.innerHeight - 100,
+    };
+    const topLeft = createGrabbedElement();
+    const topLeftAction = draggable(topLeft, { bounds });
+    pointerdown(topLeft, 100, 100, 11);
+    pointermove(-100, -100, 11);
+    expect(getTranslate(topLeft)).toEqual({ x: 0, y: 0 });
+    pointerup(-100, -100, 11);
+    topLeftAction.destroy();
+    topLeft.remove();
+
+    const bottomRight = createGrabbedElement();
+    const bottomRightAction = draggable(bottomRight, { bounds });
+    pointerdown(bottomRight, 100, 100, 12);
+    pointermove(5000, 5000, 12);
+    expect(getTranslate(bottomRight)).toEqual({
+      x: window.innerWidth - 110,
+      y: window.innerHeight - 55,
+    });
+    pointerup(5000, 5000, 12);
+    bottomRightAction.destroy();
+    bottomRight.remove();
+  });
+
   // -------------------------------------------------------------------------
   // Test 8 – update() can change bounds and new bounds are respected
   // -------------------------------------------------------------------------

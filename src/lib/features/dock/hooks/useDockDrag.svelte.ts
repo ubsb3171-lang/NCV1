@@ -8,6 +8,8 @@ import {
 import { uiState } from '$lib/stores/uiStore.svelte';
 import { createDockDragEvents } from '../utils/dockDragEvents';
 
+const DRAG_THRESHOLD_PX = 5;
+
 // Covers the initial 75px submenu radius; radial items extend above and beside the hub.
 const SUBMENU_EDGE_MARGIN: DockDragMargins = {
   top: 60,
@@ -18,6 +20,9 @@ const SUBMENU_EDGE_MARGIN: DockDragMargins = {
 
 export function useDockDrag(starEl: () => HTMLElement | null, dockEl: () => HTMLElement | null) {
   let isDragging = $state(false);
+  let isPending = false;
+  let pendingFromInnerStar = false;
+  let suppressNextClick = false;
   let startX = 0,
     startY = 0;
   let startPointerX = 0,
@@ -49,15 +54,10 @@ export function useDockDrag(starEl: () => HTMLElement | null, dockEl: () => HTML
     const star = starEl();
     const dock = dockEl();
 
-    // If the click originated on the inner-star button (or its SVG child), skip drag.
-    const target = e.target as HTMLElement;
-    if (target.closest('.inner-star')) {
-      return false;
-    }
-
-    if (!uiState.isBarHidden || !star || !dock) return false;
-    e.preventDefault();
-    isDragging = true;
+    if (e.button !== 0 || !star || !dock) return false;
+    suppressNextClick = false;
+    isPending = true;
+    pendingFromInnerStar = e.target instanceof Element && Boolean(e.target.closest('.inner-star'));
     startPointerX = e.clientX;
     startPointerY = e.clientY;
     lastPointerX = e.clientX;
@@ -66,21 +66,38 @@ export function useDockDrag(starEl: () => HTMLElement | null, dockEl: () => HTML
     startX = currentX;
     startY = currentY;
     updateBounds(startX, startY);
+    return true;
+  }
+
+  function beginDrag(e: PointerEvent) {
+    const star = starEl();
+    const dock = dockEl();
+    if (!isPending || !star || !dock) return;
+    isPending = false;
+    isDragging = true;
+    suppressNextClick = pendingFromInnerStar;
+    e.preventDefault();
     try {
       star.setPointerCapture(e.pointerId);
     } catch {
-      // Ignore synthetic pointer id issues
+      // Synthetic gesture pointer ids cannot be captured by the browser.
     }
     star.style.cursor = 'grabbing';
     dock.style.transition = 'none';
-    return true;
   }
 
   function onPointerMove(e: PointerEvent) {
     const dock = dockEl();
-    if (!isDragging || !dock) return;
+    if (!dock) return;
     lastPointerX = e.clientX;
     lastPointerY = e.clientY;
+    if (isPending) {
+      if (Math.hypot(e.clientX - startPointerX, e.clientY - startPointerY) < DRAG_THRESHOLD_PX) {
+        return;
+      }
+      beginDrag(e);
+    }
+    if (!isDragging) return;
     if (rafId) cancelAnimationFrame(rafId);
     rafId = requestAnimationFrame(() => {
       const dx = e.clientX - startPointerX;
@@ -97,6 +114,12 @@ export function useDockDrag(starEl: () => HTMLElement | null, dockEl: () => HTML
   function endDrag(e?: PointerEvent | MouseEvent) {
     const star = starEl();
     const dock = dockEl();
+    if (isPending) {
+      isPending = false;
+      pendingFromInnerStar = false;
+      pointerId = null;
+      return;
+    }
     if (!isDragging) return;
     if (rafId) cancelAnimationFrame(rafId);
     rafId = null;
@@ -114,6 +137,7 @@ export function useDockDrag(starEl: () => HTMLElement | null, dockEl: () => HTML
       dock.style.transition = '';
     }
     isDragging = false;
+    pendingFromInnerStar = false;
     if (star) star.style.cursor = '';
     try {
       if (star && pointerId !== null && star.hasPointerCapture(pointerId)) {
@@ -206,6 +230,11 @@ export function useDockDrag(starEl: () => HTMLElement | null, dockEl: () => HTML
   return {
     get isDragging() {
       return isDragging;
+    },
+    consumeClick() {
+      const shouldSuppress = suppressNextClick;
+      suppressNextClick = false;
+      return shouldSuppress;
     },
   };
 }

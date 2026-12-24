@@ -199,40 +199,32 @@ describe('gesture store mouse activity tracking', () => {
     expect(gestureStore.isMouseActive).toBe(true);
   });
 
-  it('locks only when both index fingertips touch and toggles on a second touch', () => {
+  it('keeps gesture tracking active when both index fingertips touch', () => {
     const worker = startMockGesture();
     const now = vi.spyOn(performance, 'now');
 
     now.mockReturnValue(1000);
     sendLandmarks(worker, [createOpenHandLandmarks(0.35)]);
-    const cursorBeforeLock = { ...gestureStore.lastGesturePos };
-
-    now.mockReturnValue(1050);
-    sendLandmarks(worker, [createIndexPointingLandmarks(0.48)]);
-    expect(gestureStore.isGestureLocked).toBe(false);
-
-    now.mockReturnValue(1075);
-    sendLandmarks(worker, [createIndexPointingLandmarks(0.3), createIndexPointingLandmarks(0.7)]);
-    expect(gestureStore.isGestureLocked).toBe(false);
+    const cursorBeforeTouch = { ...gestureStore.lastGesturePos };
 
     now.mockReturnValue(1100);
     sendLandmarks(worker, [createIndexPointingLandmarks(0.48), createIndexPointingLandmarks(0.52)]);
-    expect(gestureStore.isGestureLocked).toBe(true);
-    const cursorWhileLocked = { ...gestureStore.lastGesturePos };
+    expect(gestureStore.interactionState).not.toBe('IDLE');
+    expect(gestureStore.lastGesturePos).not.toEqual(cursorBeforeTouch);
+    const cursorWhileTouching = { ...gestureStore.lastGesturePos };
 
     now.mockReturnValue(1150);
     sendLandmarks(worker, [createOpenHandLandmarks(0.3), createOpenHandLandmarks(0.7)]);
-    expect(gestureStore.isGestureLocked).toBe(true);
-    expect(gestureStore.lastGesturePos).toEqual(cursorWhileLocked);
+    expect(gestureStore.interactionState).not.toBe('IDLE');
+    expect(gestureStore.lastGesturePos).not.toEqual(cursorWhileTouching);
 
     now.mockReturnValue(1200);
     sendLandmarks(worker, [createIndexPointingLandmarks(0.48), createIndexPointingLandmarks(0.52)]);
-    expect(gestureStore.isGestureLocked).toBe(false);
-    expect(gestureStore.lastGesturePos.x).toBeGreaterThan(cursorBeforeLock.x);
+    expect(gestureStore.interactionState).not.toBe('IDLE');
 
     now.mockReturnValue(1250);
     sendLandmarks(worker, [createIndexPointingLandmarks(0.48), createIndexPointingLandmarks(0.52)]);
-    expect(gestureStore.isGestureLocked).toBe(false);
+    expect(gestureStore.interactionState).not.toBe('IDLE');
   });
 
   it('keeps the last gesture position and source when the hand is lost', () => {
@@ -904,9 +896,25 @@ describe('gesture store mouse activity tracking', () => {
       expect(card.style.width).toBe('110px');
 
       now.mockReturnValue(1200);
+      sendHandedLandmarks(worker, [createFistLandmarks(0.6)], ['Left']);
+      expect(pointerUp).not.toHaveBeenCalled();
+      expect(card.style.width).toBe('110px');
+
+      now.mockReturnValue(1250);
+      const edgePalmX = 1 - margins.right / 2;
       sendHandedLandmarks(
         worker,
-        [createFistLandmarks(0.6), createOpenHandLandmarks(0.75)],
+        [createFistLandmarks(0.6), createFistLandmarks(edgePalmX)],
+        ['Left', 'Right'],
+      );
+      const edgeMove = pointerMove.mock.calls[pointerMove.mock.calls.length - 1][0] as PointerEvent;
+      expect(edgeMove.clientX).toBeCloseTo(window.innerWidth);
+      expect(pointerUp).not.toHaveBeenCalled();
+
+      now.mockReturnValue(1300);
+      sendHandedLandmarks(
+        worker,
+        [createFistLandmarks(0.6), createOpenHandLandmarks(edgePalmX)],
         ['Left', 'Right'],
       );
       expect(pointerUp).toHaveBeenCalledOnce();
