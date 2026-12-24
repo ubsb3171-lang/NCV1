@@ -61,11 +61,23 @@ export class DevRecorder {
   language: DevRecorderLanguage = readStoredLanguage();
   notice = '';
   private timeline: Array<Record<string, unknown>> = [];
+  private timelineBucket: Array<{
+    rmsDb: number;
+    noiseDb: number;
+    effectiveFloorDb: number;
+    gateOpen: boolean;
+  }> = [];
+  private timelineSecond = 0;
 
   constructor(private readonly invoke: Invoke) {}
 
   setEnabled(enabled: boolean): void {
     this.enabled = enabled;
+    if (!enabled) {
+      this.timeline = [];
+      this.timelineBucket = [];
+      this.timelineSecond = 0;
+    }
     try {
       localStorage.setItem(DEV_RECORDER_STORAGE_KEY, enabled ? 'true' : 'false');
     } catch {
@@ -83,9 +95,40 @@ export class DevRecorder {
     try { localStorage.setItem(DEV_RECORDER_LANGUAGE_STORAGE_KEY, language); } catch {}
   }
 
-  recordTimelineSample(rmsDb: number, noiseDb: number, effectiveFloorDb: number, gateOpen: boolean): void {
+  recordTimelineSample(
+    rmsDb: number,
+    noiseDb: number,
+    effectiveFloorDb: number,
+    gateOpen: boolean,
+    now = Date.now(),
+  ): void {
     if (!this.enabled) return;
-    this.timeline.push({ rmsDb, noiseDb, effectiveFloorDb, gateOpen });
+    const second = Math.floor(now / 1000);
+    if (this.timelineSecond === 0) this.timelineSecond = second;
+    if (second !== this.timelineSecond) {
+      this.flushTimelineSecond();
+      this.timelineSecond = second;
+    }
+    this.timelineBucket.push({ rmsDb, noiseDb, effectiveFloorDb, gateOpen });
+  }
+
+  private flushTimelineSecond(): void {
+    if (this.timelineBucket.length === 0) return;
+    const median = (values: readonly number[]): number => {
+      const sorted = [...values].sort((a, b) => a - b);
+      const middle = Math.floor(sorted.length / 2);
+      return sorted.length % 2
+        ? sorted[middle]
+        : (sorted[middle - 1] + sorted[middle]) / 2;
+    };
+    const rmsDb = median(this.timelineBucket.map((frame) => frame.rmsDb));
+    const noiseDb = median(this.timelineBucket.map((frame) => frame.noiseDb));
+    const effectiveFloorDb = median(this.timelineBucket.map((frame) => frame.effectiveFloorDb));
+    const gateOpenFraction =
+      this.timelineBucket.filter((frame) => frame.gateOpen).length / this.timelineBucket.length;
+    this.timeline.push({ rmsDb, noiseDb, effectiveFloorDb, gateOpenFraction });
+    if (this.timeline.length > 14_400) this.timeline.shift();
+    this.timelineBucket = [];
   }
 
   async saveUtterance(
@@ -104,10 +147,10 @@ export class DevRecorder {
       return await this.invoke('dev_rec_save', bytes, {
         headers: {
           'x-sample-rate': '16000',
-          'x-dev-rec-metadata': JSON.stringify(full),
+          'x-dev-rec-metadata': encodeURIComponent(JSON.stringify(full)),
         },
       });
-    } catch (error) {
+    } catch {
       this.notice = 'Recording failed; recording stopped.';
       this.enabled = false;
       try { localStorage.setItem(DEV_RECORDER_STORAGE_KEY, 'false'); } catch {}
@@ -118,16 +161,17 @@ export class DevRecorder {
 
   async endCall(counters: Record<string, unknown>): Promise<unknown | null> {
     if (!this.enabled) return null;
+    this.flushTimelineSecond();
     try {
       return await this.invoke('dev_rec_save', new Uint8Array(0), {
         headers: {
           'x-sample-rate': '16000',
-          'x-dev-rec-metadata': JSON.stringify({
+          'x-dev-rec-metadata': encodeURIComponent(JSON.stringify({
             kind: 'call',
             timestamp: new Date().toISOString(),
             timeline: this.timeline,
             counters,
-          }),
+          })),
         },
       });
     } catch (error) {

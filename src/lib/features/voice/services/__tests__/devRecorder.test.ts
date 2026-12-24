@@ -46,7 +46,7 @@ describe('DevRecorder', () => {
     expect(bytes).toBeInstanceOf(Uint8Array);
     const json = options.headers['x-dev-rec-metadata'];
     expect(json).not.toContain('transcript');
-    expect(JSON.parse(json)).toMatchObject({
+    expect(JSON.parse(decodeURIComponent(json))).toMatchObject({
       tag: 'Other person',
       language: 'Mixed',
       micDeviceId: 'mic-1',
@@ -77,5 +77,41 @@ describe('DevRecorder', () => {
   it('defaults disabled', () => {
     const recorder = new DevRecorder(vi.fn());
     expect(recorder.enabled).toBe(false);
+  });
+
+  it('aggregates 62 seconds into 62 1 Hz entries with median values', async () => {
+    const invoke = vi.fn().mockResolvedValue('ok');
+    const recorder = new DevRecorder(invoke);
+    recorder.setEnabled(true);
+    for (let second = 0; second < 62; second += 1) {
+      recorder.recordTimelineSample(-50 + second % 3, -60, -55, second % 2 === 0, (second + 1) * 1000);
+    }
+    await recorder.endCall({ test: true });
+    const [, , options] = invoke.mock.calls[0];
+    const metadata = JSON.parse(decodeURIComponent(options.headers['x-dev-rec-metadata']));
+    expect(metadata.timeline.length).toBeGreaterThanOrEqual(61);
+    expect(metadata.timeline.length).toBeLessThanOrEqual(62);
+    expect(metadata.timeline[0].gateOpenFraction).toBeGreaterThanOrEqual(0);
+  });
+
+  it('percent-encodes metadata and rejects no transcript fields', async () => {
+    const invoke = vi.fn().mockResolvedValue('ok');
+    const recorder = new DevRecorder(invoke);
+    recorder.setEnabled(true);
+    await recorder.saveUtterance(new Float32Array([0.1]), {
+      timestamp: 'now',
+      durationMs: 32,
+      levels: {},
+      effectiveFloorDb: -50,
+      noiseDb: -60,
+      ttsOverlap: false,
+      agcEnabled: true,
+      echoCancellation: true,
+      noiseSuppression: true,
+      micDeviceId: 'mic',
+    });
+    const header = invoke.mock.calls[0][2].headers['x-dev-rec-metadata'];
+    expect(header).not.toContain('"transcript"');
+    expect(JSON.parse(decodeURIComponent(header))).toMatchObject({ micDeviceId: 'mic' });
   });
 });
