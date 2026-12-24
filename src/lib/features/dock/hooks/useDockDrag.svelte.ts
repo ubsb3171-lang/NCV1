@@ -18,11 +18,21 @@ const SUBMENU_EDGE_MARGIN: DockDragMargins = {
   left: 60,
 };
 
-export function useDockDrag(starEl: () => HTMLElement | null, dockEl: () => HTMLElement | null) {
+interface DockDragOptions {
+  dragSurface?: () => HTMLElement | null;
+  boundsElement?: () => HTMLElement | null;
+  margins?: () => DockDragMargins | undefined;
+}
+
+export function useDockDrag(
+  starEl: () => HTMLElement | null,
+  dockEl: () => HTMLElement | null,
+  options?: DockDragOptions,
+) {
   let isDragging = $state(false);
   let isPending = false;
-  let pendingFromInnerStar = false;
   let suppressNextClick = false;
+  let clickSuppressionTimer: ReturnType<typeof setTimeout> | null = null;
   let startX = 0,
     startY = 0;
   let startPointerX = 0,
@@ -39,10 +49,30 @@ export function useDockDrag(starEl: () => HTMLElement | null, dockEl: () => HTML
   let currentX = $derived(uiState.dockPosition.x);
   let currentY = $derived(uiState.dockPosition.y);
 
+  function getDragSurface() {
+    return options?.dragSurface?.() ?? starEl();
+  }
+
+  function getBoundsElement() {
+    return options?.boundsElement?.() ?? starEl();
+  }
+
+  function getBoundsMargins() {
+    return options?.margins?.() ?? SUBMENU_EDGE_MARGIN;
+  }
+
+  function clearClickSuppression() {
+    suppressNextClick = false;
+    if (clickSuppressionTimer) {
+      clearTimeout(clickSuppressionTimer);
+      clickSuppressionTimer = null;
+    }
+  }
+
   function updateBounds(positionX: number, positionY: number) {
-    const star = starEl();
-    if (!star) return;
-    const bounds = getValidDockDragBounds(star, positionX, positionY, SUBMENU_EDGE_MARGIN);
+    const boundsElement = getBoundsElement();
+    if (!boundsElement) return;
+    const bounds = getValidDockDragBounds(boundsElement, positionX, positionY, getBoundsMargins());
     if (!bounds) return;
     minX = bounds.minX;
     maxX = bounds.maxX;
@@ -55,9 +85,22 @@ export function useDockDrag(starEl: () => HTMLElement | null, dockEl: () => HTML
     const dock = dockEl();
 
     if (e.button !== 0 || !star || !dock) return false;
-    suppressNextClick = false;
+    clearClickSuppression();
+    const isHubTarget = e.target instanceof Node && star.contains(e.target);
+    if (!isHubTarget) {
+      const boundsElement = getBoundsElement();
+      const rect = boundsElement?.getBoundingClientRect();
+      if (
+        !rect ||
+        e.clientX < rect.left ||
+        e.clientX > rect.right ||
+        e.clientY < rect.top ||
+        e.clientY > rect.bottom
+      ) {
+        return false;
+      }
+    }
     isPending = true;
-    pendingFromInnerStar = e.target instanceof Element && Boolean(e.target.closest('.inner-star'));
     startPointerX = e.clientX;
     startPointerY = e.clientY;
     lastPointerX = e.clientX;
@@ -75,7 +118,7 @@ export function useDockDrag(starEl: () => HTMLElement | null, dockEl: () => HTML
     if (!isPending || !star || !dock) return;
     isPending = false;
     isDragging = true;
-    suppressNextClick = pendingFromInnerStar;
+    suppressNextClick = true;
     e.preventDefault();
     try {
       star.setPointerCapture(e.pointerId);
@@ -116,7 +159,6 @@ export function useDockDrag(starEl: () => HTMLElement | null, dockEl: () => HTML
     const dock = dockEl();
     if (isPending) {
       isPending = false;
-      pendingFromInnerStar = false;
       pointerId = null;
       return;
     }
@@ -137,8 +179,10 @@ export function useDockDrag(starEl: () => HTMLElement | null, dockEl: () => HTML
       dock.style.transition = '';
     }
     isDragging = false;
-    pendingFromInnerStar = false;
     if (star) star.style.cursor = '';
+    if (suppressNextClick) {
+      clickSuppressionTimer = setTimeout(clearClickSuppression, 0);
+    }
     try {
       if (star && pointerId !== null && star.hasPointerCapture(pointerId)) {
         star.releasePointerCapture(pointerId);
@@ -160,15 +204,24 @@ export function useDockDrag(starEl: () => HTMLElement | null, dockEl: () => HTML
   }
 
   $effect(() => {
-    const star = starEl();
-    if (!star) return;
-    const dragEvents = createDockDragEvents(star, {
+    const surface = getDragSurface();
+    if (!surface) return;
+    const dragEvents = createDockDragEvents(surface, {
       onStart: onPointerStart,
       onMove: onPointerMove,
       onEnd: endDrag,
     });
+    const onClickCapture = (event: MouseEvent) => {
+      if (!suppressNextClick) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      clearClickSuppression();
+    };
+    surface.addEventListener('click', onClickCapture, true);
     return () => {
+      surface.removeEventListener('click', onClickCapture, true);
       dragEvents.destroy();
+      clearClickSuppression();
     };
   });
 
@@ -180,15 +233,15 @@ export function useDockDrag(starEl: () => HTMLElement | null, dockEl: () => HTML
   });
 
   $effect(() => {
-    const star = starEl();
-    if (!star) return;
+    const boundsElement = getBoundsElement();
+    if (!boundsElement) return;
     untrack(() => {
       const position = { x: currentX, y: currentY };
       const clamped = clampDockPositionToViewport(
-        star,
+        boundsElement,
         position.x,
         position.y,
-        SUBMENU_EDGE_MARGIN,
+        getBoundsMargins(),
       );
       if (clamped && (clamped.x !== position.x || clamped.y !== position.y)) {
         uiState.setDockPosition(clamped.x, clamped.y);
@@ -204,7 +257,12 @@ export function useDockDrag(starEl: () => HTMLElement | null, dockEl: () => HTML
         rafId = null;
         if (dock) dock.style.transform = `translate(${positionX}px, ${positionY}px)`;
       }
-      const bounds = getValidDockDragBounds(star, positionX, positionY, SUBMENU_EDGE_MARGIN);
+      const bounds = getValidDockDragBounds(
+        boundsElement,
+        positionX,
+        positionY,
+        getBoundsMargins(),
+      );
       if (!bounds) return;
       minX = bounds.minX;
       maxX = bounds.maxX;

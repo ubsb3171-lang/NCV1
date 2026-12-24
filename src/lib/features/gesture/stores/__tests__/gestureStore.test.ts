@@ -824,6 +824,46 @@ describe('gesture store mouse activity tracking', () => {
     }
   });
 
+  it('does not resize a draggable surface that opts out of fist shrinking', () => {
+    const surface = document.createElement('div');
+    surface.dataset.draggable = '';
+    surface.dataset.noFistShrink = '';
+    surface.style.width = '500px';
+    surface.style.height = '60px';
+    surface.style.transform = 'translate(0px, 0px)';
+    vi.spyOn(surface, 'getBoundingClientRect').mockReturnValue(new DOMRect(100, 500, 500, 60));
+    document.body.append(surface);
+
+    const pointerDown = vi.fn();
+    surface.addEventListener('pointerdown', pointerDown);
+    const originalDescriptor = Object.getOwnPropertyDescriptor(document, 'elementFromPoint');
+    Object.defineProperty(document, 'elementFromPoint', {
+      configurable: true,
+      value: () => surface,
+    });
+
+    try {
+      const worker = startMockGesture();
+      const now = vi.spyOn(performance, 'now');
+
+      now.mockReturnValue(1000);
+      sendLandmarks(worker, [createFistLandmarks()]);
+
+      expect(pointerDown).toHaveBeenCalledOnce();
+      expect(surface.style.width).toBe('500px');
+      expect(surface.style.height).toBe('60px');
+      expect(surface.style.transform).toBe('translate(0px, 0px)');
+    } finally {
+      gestureStore.stopGesture();
+      if (originalDescriptor) {
+        Object.defineProperty(document, 'elementFromPoint', originalDescriptor);
+      } else {
+        Reflect.deleteProperty(document, 'elementFromPoint');
+      }
+      surface.remove();
+    }
+  });
+
   it('keeps a fist-grabbed card steady after reaching the viewport corner', () => {
     const card = document.createElement('div');
     card.dataset.draggable = '';

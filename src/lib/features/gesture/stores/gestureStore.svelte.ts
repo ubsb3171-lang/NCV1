@@ -771,6 +771,10 @@ function draggableHitAtPoint(x: number, y: number): { target: HTMLElement; hit: 
   if (!(hit instanceof HTMLElement)) return null;
   const target = hit.closest<HTMLElement>('[data-draggable]');
   if (!target) return null;
+  if (target.hasAttribute('data-dock-drag-region')) {
+    const rect = target.getBoundingClientRect();
+    if (x < rect.left || x > rect.right || y < rect.top || y > rect.bottom) return null;
+  }
   return { target, hit };
 }
 
@@ -836,15 +840,18 @@ function beginFistGrab(side: HandSide) {
   const originalRect = hit.target.getBoundingClientRect();
   const width = hit.target.offsetWidth || originalRect.width;
   const height = hit.target.offsetHeight || originalRect.height;
-  hit.target.dataset.fistGrabbed = 'true';
-  hit.target.style.width = `${Math.max(1, Math.round(width * 0.55))}px`;
-  hit.target.style.height = `${Math.max(1, Math.round(height * 0.55))}px`;
-  const shrunkenRect = hit.target.getBoundingClientRect();
-  offsetElementTransform(
-    hit.target,
-    originalRect.left + originalRect.width / 2 - (shrunkenRect.left + shrunkenRect.width / 2),
-    originalRect.top + originalRect.height / 2 - (shrunkenRect.top + shrunkenRect.height / 2),
-  );
+  const shouldShrink = !hit.target.hasAttribute('data-no-fist-shrink');
+  if (shouldShrink) {
+    hit.target.dataset.fistGrabbed = 'true';
+    hit.target.style.width = `${Math.max(1, Math.round(width * 0.55))}px`;
+    hit.target.style.height = `${Math.max(1, Math.round(height * 0.55))}px`;
+    const shrunkenRect = hit.target.getBoundingClientRect();
+    offsetElementTransform(
+      hit.target,
+      originalRect.left + originalRect.width / 2 - (shrunkenRect.left + shrunkenRect.width / 2),
+      originalRect.top + originalRect.height / 2 - (shrunkenRect.top + shrunkenRect.height / 2),
+    );
+  }
   const rect = hit.target.getBoundingClientRect();
   const centerX = rect.left + rect.width / 2;
   const centerY = rect.top + rect.height / 2;

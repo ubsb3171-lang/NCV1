@@ -9,6 +9,7 @@
   import { gestureStore } from '$lib/features/gesture/stores/gestureStore.svelte';
   import { DOCK_BAND_HEIGHT } from '$lib/config/constants';
 
+  let dockBandEl = $state<HTMLDivElement | null>(null);
   let { menuItems, onSubMenuItemActivate, submenuDelay, dockElement } = $props<{
     menuItems: MenuItem[];
     onSubMenuItemActivate: (item: MenuItem) => void;
@@ -54,7 +55,11 @@
 </script>
 
 <div
+  bind:this={dockBandEl}
   class="dock-band {uiState.isBarHidden ? 'bar-hidden' : ''}"
+  data-draggable=""
+  data-dock-drag-region=""
+  data-no-fist-shrink=""
   style="height: {DOCK_BAND_HEIGHT}px;"
 >
   <div class="dock-bg"></div>
@@ -98,6 +103,7 @@
         isSubMenuVisible={uiState.isSubMenuVisible}
         onToggleBar={() => uiState.toggleBar()}
         {dockElement}
+        dragSurface={dockBandEl}
       />
     </div>
   </div>
@@ -117,6 +123,7 @@
     align-items: center;
     padding: 0 15px;
     pointer-events: auto;
+    touch-action: none;
   }
 
   .dock-bg {

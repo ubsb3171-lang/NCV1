@@ -1,19 +1,32 @@
 <!-- src/lib/components/dock/StarDragHandle.svelte -->
 <script lang="ts">
   import { useDockDrag } from '$lib/features/dock/hooks/useDockDrag.svelte';
-  import { STAR_OUTER_RING_SIZE } from '$lib/config/constants';
+  import { STAR_OUTER_RING_SIZE, SUBMENU_DEFAULT_RADIUS } from '$lib/config/constants';
 
-  let { isBarHidden, isSubMenuVisible, onToggleBar, dockElement } = $props<{
+  let {
+    isBarHidden,
+    isSubMenuVisible,
+    onToggleBar,
+    dockElement,
+    dragSurface = null,
+  } = $props<{
     isBarHidden: boolean;
     isSubMenuVisible: boolean;
     onToggleBar: () => void;
     dockElement: HTMLElement | null;
+    dragSurface?: HTMLElement | null;
   }>();
 
   let starEl = $state<HTMLDivElement | null>(null);
+  const dockBandMargins = { top: SUBMENU_DEFAULT_RADIUS + 15, right: 0, bottom: 0, left: 0 };
   const drag = useDockDrag(
     () => starEl,
     () => dockElement,
+    {
+      dragSurface: () => dragSurface ?? starEl,
+      boundsElement: () => dragSurface ?? starEl,
+      margins: () => (dragSurface ? dockBandMargins : undefined),
+    },
   );
   const dragSurfaceSize = STAR_OUTER_RING_SIZE + 40;
 

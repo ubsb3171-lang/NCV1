@@ -1,6 +1,6 @@
 /**
  * Calculate the minimum and maximum allowed translation for the dock container
- * based on the outer ring's bounding box.
+ * based on the element that should remain inside the viewport.
  */
 import { getTopBoundary } from '$lib/utils/clampToWorkArea';
 
