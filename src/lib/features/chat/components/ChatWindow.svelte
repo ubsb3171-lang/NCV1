@@ -71,12 +71,7 @@
   let gestureResizeStart: { width: number; height: number } | null = null;
   // Per-window z-index — bumped on every focus so last-touched is always on top
   let myZ = $state(990);
-  // Plain (non-reactive) flag so the transform $effect cannot observe it and
-  // therefore never re-runs because of a drag start/end change.
-  // We write to it synchronously inside event callbacks, then read it in the effect.
-  // Because it is NOT $state, Svelte never tracks it → effect won't re-trigger when
-  // it changes, but it WILL see the latest value when the effect runs for other reasons.
-  let _isTransformLockedRef = { value: false };
+  let isTransformLocked = $state(false);
 
   function bringToFront() {
     myZ = uiState.bumpZ();
@@ -119,7 +114,7 @@
       height: size.height,
     };
     isResizing = true;
-    _isTransformLockedRef.value = true;
+    isTransformLocked = true;
   }
 
   function handleResizeMove(event: PointerEvent) {
@@ -174,7 +169,7 @@
     if (!activeResize || event.pointerId !== activeResize.pointerId) return;
     activeResize = null;
     isResizing = false;
-    _isTransformLockedRef.value = false;
+    isTransformLocked = false;
     updateBounds();
   }
 
@@ -185,14 +180,14 @@
       if (isDocked) return;
       gestureResizeStart = { ...size };
       isResizing = true;
-      _isTransformLockedRef.value = true;
+      isTransformLocked = true;
       return;
     }
 
     if (detail.phase === 'end') {
       gestureResizeStart = null;
       isResizing = false;
-      _isTransformLockedRef.value = false;
+      isTransformLocked = false;
       updateBounds();
       return;
     }
@@ -249,32 +244,29 @@
 
   $effect(() => {
     if (!windowEl) return;
+    if (isTransformLocked) return;
     // Set docked position in Svelte state
     if (isDocked) {
       x = 20;
       y = Math.max(getTopBoundary(), 70 + dockIndex * 60);
     }
-    // Skip DOM transform writes while dragging or resizing — the pointer handler owns it.
-    // _isTransformLockedRef is NOT $state, so reading it here doesn't add it as a reactive dep;
-    // the effect will never re-run because of a drag start/end, but always reads the
-    // latest value via the plain object reference.
-    if (_isTransformLockedRef.value) return;
     const scale = isDocked ? 0.5 : 1;
     windowEl.dataset.scale = scale.toString();
     windowEl.style.transform = `translate3d(${x}px, ${y}px, 0) scale(${scale})`;
   });
 
   function onDragStart() {
-    _isTransformLockedRef.value = true; // non-reactive — effect won't re-run, but reads fresh value
+    isTransformLocked = true;
     if (isDocked) {
       dockState.undockWindow(title);
+      if (windowEl) windowEl.dataset.scale = '1';
     }
   }
 
   function onDragEnd(finalX: number, finalY: number, e?: PointerEvent) {
-    _isTransformLockedRef.value = false; // Allow $effect to resume managing transform
     x = finalX;
     y = finalY;
+    isTransformLocked = false;
 
     if (e && dockState.isDockFrameVisible) {
       const rect = (window as any).__dockDropzoneRect;
@@ -319,6 +311,10 @@
     style:z-index={isDocked ? 900 + dockIndex : myZ}
     use:draggable={{
       bounds: dragBounds,
+      onMove: (nextX, nextY) => {
+        x = nextX;
+        y = nextY;
+      },
       onStart: onDragStart,
       onEnd: onDragEnd,
     }}

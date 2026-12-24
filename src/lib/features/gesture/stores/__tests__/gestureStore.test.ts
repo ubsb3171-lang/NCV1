@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { draggable } from '$lib/actions/draggable';
 import { GESTURE_CONFIG } from '../../config/gestureConfig';
+import { ACTIVE_REGION_STORAGE_KEY, DEFAULT_ACTIVE_REGION } from '../../utils/activeRegion';
 import { gestureStore } from '../gestureStore.svelte';
 
 const originalElementFromPoint = document.elementFromPoint;
@@ -104,7 +105,7 @@ describe('gesture store mouse activity tracking', () => {
     return landmarks;
   }
 
-  function createFistLandmarks(palmX = 0.4) {
+  function createFistLandmarks(palmX = 0.4, palmY = 0.45) {
     const landmarks = createHandLandmarks(palmX);
     const wristX = landmarks[0].x;
     for (const index of [5, 9, 13, 17]) {
@@ -114,6 +115,8 @@ describe('gesture store mouse activity tracking', () => {
       landmarks[index] = { x: wristX, y: 0.45, z: 0 };
     }
     landmarks[4] = { x: wristX, y: 0.35, z: 0 };
+    const verticalOffset = palmY - (landmarks[0].y + landmarks[9].y) / 2;
+    for (const landmark of landmarks) landmark.y += verticalOffset;
     return landmarks;
   }
 
@@ -552,7 +555,6 @@ describe('gesture store mouse activity tracking', () => {
       );
     });
     document.body.append(card);
-
     const pointerDown = vi.fn();
     button.addEventListener('pointerdown', pointerDown);
     const action = draggable(card, {
@@ -818,6 +820,86 @@ describe('gesture store mouse activity tracking', () => {
       } else {
         Reflect.deleteProperty(document, 'elementFromPoint');
       }
+      card.remove();
+    }
+  });
+
+  it('keeps a fist-grabbed card steady after reaching the viewport corner', () => {
+    const card = document.createElement('div');
+    card.dataset.draggable = '';
+    card.style.transform = 'translate3d(0px, 0px, 0)';
+    card.style.width = '200px';
+    card.style.height = '100px';
+    const layoutLeft = window.innerWidth / 2 - 100;
+    const layoutTop = window.innerHeight / 2 - 50;
+    vi.spyOn(card, 'getBoundingClientRect').mockImplementation(() => {
+      const transform = card.style.transform.match(/translate3d\(([-\d.]+)px,\s*([-\d.]+)px/);
+      return new DOMRect(
+        layoutLeft + (transform ? parseFloat(transform[1]) : 0),
+        layoutTop + (transform ? parseFloat(transform[2]) : 0),
+        Number.parseFloat(card.style.width),
+        Number.parseFloat(card.style.height),
+      );
+    });
+    document.body.append(card);
+
+    const originalMargins = localStorage.getItem(ACTIVE_REGION_STORAGE_KEY);
+    localStorage.setItem(ACTIVE_REGION_STORAGE_KEY, JSON.stringify(DEFAULT_ACTIVE_REGION));
+    const originalDescriptor = Object.getOwnPropertyDescriptor(document, 'elementFromPoint');
+    Object.defineProperty(document, 'elementFromPoint', {
+      configurable: true,
+      value: () => card,
+    });
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+      callback(0);
+      return 1;
+    });
+    const action = draggable(card, {});
+
+    try {
+      const worker = startMockGesture();
+      const now = vi.spyOn(performance, 'now');
+      const centerX = (DEFAULT_ACTIVE_REGION.left + 1 - DEFAULT_ACTIVE_REGION.right) / 2;
+      const centerY = (DEFAULT_ACTIVE_REGION.top + 1 - DEFAULT_ACTIVE_REGION.bottom) / 2;
+      const cornerX =
+        DEFAULT_ACTIVE_REGION.left +
+        (1 - DEFAULT_ACTIVE_REGION.left - DEFAULT_ACTIVE_REGION.right) * 0.995;
+      const cornerY =
+        DEFAULT_ACTIVE_REGION.top +
+        (1 - DEFAULT_ACTIVE_REGION.top - DEFAULT_ACTIVE_REGION.bottom) * 0.995;
+
+      now.mockReturnValue(1000);
+      sendLandmarks(worker, [createFistLandmarks(centerX, centerY)]);
+      now.mockReturnValue(1050);
+      sendLandmarks(worker, [createFistLandmarks(cornerX, cornerY)]);
+
+      const settledYPositions: number[] = [];
+      const settledXPositions: number[] = [];
+      for (let frame = 0; frame < 20; frame += 1) {
+        now.mockReturnValue(1100 + frame * 50);
+        const noise = frame % 2 === 0 ? 0.001 : -0.001;
+        sendLandmarks(worker, [createFistLandmarks(cornerX, cornerY + noise)]);
+        const transform = card.style.transform.match(/translate3d\(([-\d.]+)px,\s*([-\d.]+)px/);
+        settledXPositions.push(Number(transform?.[1]));
+        settledYPositions.push(Number(transform?.[2]));
+      }
+
+      const finalYPositions = settledYPositions.slice(-5);
+      expect(Math.max(...finalYPositions) - Math.min(...finalYPositions)).toBe(0);
+      const finalXPositions = settledXPositions.slice(-5);
+      expect(Math.max(...finalXPositions) - Math.min(...finalXPositions)).toBe(0);
+      expect(card.getBoundingClientRect().right).toBe(window.innerWidth);
+      expect(card.getBoundingClientRect().bottom).toBe(window.innerHeight);
+    } finally {
+      gestureStore.stopGesture();
+      action.destroy();
+      if (originalDescriptor) {
+        Object.defineProperty(document, 'elementFromPoint', originalDescriptor);
+      } else {
+        Reflect.deleteProperty(document, 'elementFromPoint');
+      }
+      if (originalMargins === null) localStorage.removeItem(ACTIVE_REGION_STORAGE_KEY);
+      else localStorage.setItem(ACTIVE_REGION_STORAGE_KEY, originalMargins);
       card.remove();
     }
   });

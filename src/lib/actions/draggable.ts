@@ -5,6 +5,7 @@ export function draggable(
   node: HTMLElement,
   options?: {
     onStart?: () => void;
+    onMove?: (x: number, y: number) => void;
     onEnd?: (x: number, y: number, e?: PointerEvent) => void;
     bounds?: { minX: number; maxX: number; minY: number; maxY: number };
     /**
@@ -29,6 +30,8 @@ export function draggable(
     startY = 0;
   let currentX = 0,
     currentY = 0;
+  let fistGrabGeometry: { offsetX: number; offsetY: number; width: number; height: number } | null =
+    null;
   let isDragging = false;
   let activePointerId: number | null = null;
   /** True after pointerdown but before the movement threshold is crossed (no-handle mode). */
@@ -40,6 +43,17 @@ export function draggable(
     if (!transform || transform === 'none') return { x: 0, y: 0 };
     const match = transform.match(/translate3d\(([-\d.]+)px,\s*([-\d.]+)px/);
     return match ? { x: parseFloat(match[1]), y: parseFloat(match[2]) } : { x: 0, y: 0 };
+  }
+
+  function measureFistGrabGeometry() {
+    const current = getCurrentTransform();
+    const rect = node.getBoundingClientRect();
+    return {
+      offsetX: rect.left - current.x,
+      offsetY: rect.top - current.y,
+      width: rect.width,
+      height: rect.height,
+    };
   }
 
   /**
@@ -58,7 +72,6 @@ export function draggable(
     const pos = getCurrentTransform();
     currentX = pos.x;
     currentY = pos.y;
-
     options?.onStart?.();
 
     // Re-apply after onStart to undo any Svelte $effect that ran during the call.
@@ -69,6 +82,7 @@ export function draggable(
     isDragging = true;
     isPending = false;
     node.classList.add('dragging');
+    fistGrabGeometry = node.dataset.fistGrabbed === 'true' ? measureFistGrabGeometry() : null;
   }
 
   function onPointerDown(e: PointerEvent) {
@@ -109,13 +123,17 @@ export function draggable(
   }
 
   function applyBounds(x: number, y: number): { x: number; y: number } {
-    const fistGrabRect = node.dataset.fistGrabbed === 'true' ? node.getBoundingClientRect() : null;
-    if (fistGrabRect) {
-      const current = getCurrentTransform();
-      const minX = current.x - fistGrabRect.left;
-      const minY = current.y - fistGrabRect.top;
-      const maxX = Math.max(minX, current.x + window.innerWidth - fistGrabRect.right);
-      const maxY = Math.max(minY, current.y + window.innerHeight - fistGrabRect.bottom);
+    if (fistGrabGeometry) {
+      const minX = -fistGrabGeometry.offsetX;
+      const minY = -fistGrabGeometry.offsetY;
+      const maxX = Math.max(
+        minX,
+        window.innerWidth - fistGrabGeometry.width - fistGrabGeometry.offsetX,
+      );
+      const maxY = Math.max(
+        minY,
+        window.innerHeight - fistGrabGeometry.height - fistGrabGeometry.offsetY,
+      );
       return {
         x: Math.max(minX, Math.min(x, maxX)),
         y: Math.max(minY, Math.min(y, maxY)),
@@ -166,6 +184,7 @@ export function draggable(
         currentY + (e.clientY - startY),
       );
       setTransform(x, y);
+      options?.onMove?.(x, y);
       rafId = null;
     });
   }
@@ -176,6 +195,7 @@ export function draggable(
       // Pointer went down and up without crossing threshold — it was a click.
       isPending = false;
       activePointerId = null;
+      fistGrabGeometry = null;
       return;
     }
     if (!isDragging) return;
@@ -184,13 +204,19 @@ export function draggable(
       rafId = null;
     }
 
+    if (node.dataset.fistGrabbed === 'true') {
+      fistGrabGeometry = measureFistGrabGeometry();
+    }
     const { x, y } = applyBounds(currentX + (e.clientX - startX), currentY + (e.clientY - startY));
     setTransform(x, y);
-    clampCurrentPosition(node);
-    options?.onEnd?.(x, y, e);
+    if (!fistGrabGeometry) clampCurrentPosition(node);
+    const finalPosition = getCurrentTransform();
+    options?.onMove?.(finalPosition.x, finalPosition.y);
+    options?.onEnd?.(finalPosition.x, finalPosition.y, e);
     node.classList.remove('dragging');
     isDragging = false;
     activePointerId = null;
+    fistGrabGeometry = null;
   }
 
   // Window-level move/up listeners track fast drags where cursor leaves the node.

@@ -402,6 +402,7 @@ describe('draggable – titlebar clamp', () => {
     pointermove(-100, -100, 11);
     expect(getTranslate(topLeft)).toEqual({ x: 0, y: 0 });
     pointerup(-100, -100, 11);
+    expect(getTranslate(topLeft)?.y).toBe(0);
     topLeftAction.destroy();
     topLeft.remove();
 
@@ -414,8 +415,115 @@ describe('draggable – titlebar clamp', () => {
       y: window.innerHeight - 55,
     });
     pointerup(5000, 5000, 12);
+    expect(getTranslate(bottomRight)?.y).toBe(window.innerHeight - 55);
     bottomRightAction.destroy();
     bottomRight.remove();
+  });
+
+  it('keeps a fist-grabbed element stable at the viewport edge when layout measurements lag', () => {
+    const el = document.createElement('div');
+    el.dataset.fistGrabbed = 'true';
+    el.style.transform = `translate3d(100px, ${window.innerHeight - 110}px, 0)`;
+    let rectReads = 0;
+    vi.spyOn(el, 'getBoundingClientRect').mockImplementation(() => {
+      const { x, y } = getTranslate(el)!;
+      const offsetY = rectReads === 0 ? 0 : rectReads % 2 === 1 ? 50 : -50;
+      rectReads += 1;
+      return new DOMRect(x, y + offsetY, 100, 100);
+    });
+    document.body.append(el);
+    const action = draggable(el, {});
+    const initialY = getTranslate(el)!.y;
+
+    pointerdown(el, 100, 100, 24, 'gesture-grab');
+    pointermove(110, 110, 24);
+    const positions = [getTranslate(el)!.y];
+    for (let frame = 0; frame < 10; frame += 1) {
+      pointermove(110, 110, 24);
+      positions.push(getTranslate(el)!.y);
+    }
+
+    expect(new Set(positions).size).toBe(1);
+    expect(positions[0]).toBeGreaterThan(initialY);
+    expect(positions[0] + 100).toBeLessThanOrEqual(window.innerHeight);
+
+    pointerup(110, 110, 24);
+    action.destroy();
+    el.remove();
+  });
+
+  it('keeps the rendered Y stable for ten seconds of identical pointer input', () => {
+    const el = document.createElement('div');
+    el.style.transform = 'translate3d(20px, 100px, 0)';
+    vi.spyOn(el, 'getBoundingClientRect').mockImplementation(() => {
+      const position = getTranslate(el)!;
+      return new DOMRect(position.x, position.y, 100, 100);
+    });
+    document.body.append(el);
+    const reportedPositions: number[] = [];
+    const action = draggable(el, {
+      bounds: { minX: 0, maxX: 500, minY: 32, maxY: 500 },
+      onMove: (_x, y) => reportedPositions.push(y),
+    });
+
+    pointerdown(el, 100, 100, 21, 'gesture');
+    pointermove(110, 110, 21);
+    for (let frame = 0; frame < 300; frame += 1) {
+      pointermove(110, 110, 21);
+    }
+
+    expect(reportedPositions).toHaveLength(301);
+    expect(new Set(reportedPositions)).toEqual(new Set([110]));
+    expect(el.getBoundingClientRect().top).toBe(110);
+
+    pointerup(110, 110, 21);
+    action.destroy();
+    el.remove();
+  });
+
+  it('limits rendered Y variation to landmark-sized pointer noise', () => {
+    const el = document.createElement('div');
+    el.style.transform = 'translate3d(20px, 100px, 0)';
+    vi.spyOn(el, 'getBoundingClientRect').mockImplementation(() => {
+      const position = getTranslate(el)!;
+      return new DOMRect(position.x, position.y, 100, 100);
+    });
+    document.body.append(el);
+    const reportedPositions: number[] = [];
+    const action = draggable(el, {
+      bounds: { minX: 0, maxX: 500, minY: 32, maxY: 500 },
+      onMove: (_x, y) => reportedPositions.push(y),
+    });
+
+    pointerdown(el, 100, 100, 22, 'gesture');
+    pointermove(110, 110, 22);
+    for (let frame = 0; frame < 300; frame += 1) {
+      pointermove(110, 109 + (frame % 3), 22);
+    }
+
+    expect(Math.max(...reportedPositions) - Math.min(...reportedPositions)).toBeLessThanOrEqual(2);
+    pointerup(110, 110, 22);
+    expect(el.getBoundingClientRect().top).toBe(reportedPositions[reportedPositions.length - 1]);
+    action.destroy();
+    el.remove();
+  });
+
+  it('reports the final clamped DOM position after drag end', () => {
+    const el = document.createElement('div');
+    el.style.transform = 'translate3d(20px, 100px, 0)';
+    const onEnd = vi.fn();
+    const action = draggable(el, { onEnd });
+    document.body.append(el);
+
+    pointerdown(el, 100, 100, 23, 'gesture');
+    pointermove(100, 5, 23);
+    pointerup(100, 5, 23);
+
+    expect(getTranslate(el)?.y).toBe(32);
+    expect(onEnd).toHaveBeenCalledWith(20, 32, expect.any(PointerEvent));
+
+    action.destroy();
+    el.remove();
   });
 
   // -------------------------------------------------------------------------
