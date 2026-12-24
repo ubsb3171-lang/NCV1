@@ -8,10 +8,10 @@ PENDING (needs owner recordings)
 
 | Model | Candidate | License/status |
 |---|---|---|
-| 3dspeaker CAM++ zh_en common advanced | 3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx | 3D-Speaker code Apache-2.0; weights unconfirmed until model card is fetched |
-| 3dspeaker CAM++ en voxceleb | 3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx | 3D-Speaker code Apache-2.0; weights unconfirmed until model card is fetched |
-| WeSpeaker en voxceleb CAM++ | wespeaker_en_voxceleb_CAM++.onnx | WeSpeaker weight license: unconfirmed; VoxCeleb training data CC BY 4.0 |
-| WeSpeaker en voxceleb ResNet34 | wespeaker_en_voxceleb_resnet34.onnx | Verify live listing; otherwise skipped and marked unconfirmed |
+| 3dspeaker CAM++ zh_en common advanced | 3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx | License unconfirmed; model card not read in this session |
+| 3dspeaker CAM++ en voxceleb | 3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx | License unconfirmed; model card not read in this session |
+| WeSpeaker en voxceleb CAM++ | wespeaker_en_voxceleb_CAM++.onnx | License unconfirmed; model card not read in this session |
+| WeSpeaker en voxceleb ResNet34 | wespeaker_en_voxceleb_resnet34.onnx | License unconfirmed; verified only against live listing during fetch |
 
 ## What was measured already
 
@@ -32,3 +32,14 @@ See [README](../scripts/spk-spike/README.md).
 ## Decision
 
 PENDING (needs owner recordings). No speaker-ID runtime code will be enabled until the protocol minimums are met.
+
+## License/model-card URLs to inspect
+
+- https://huggingface.co/csukuangfj/speaker-embedding-models
+- https://huggingface.co/csukuangfj/speaker-embedding-models/tree/main
+- https://huggingface.co/csukuangfj/speaker-embedding-models/resolve/main/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx
+- https://huggingface.co/csukuangfj/speaker-embedding-models/resolve/main/3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx
+- https://huggingface.co/csukuangfj/speaker-embedding-models/resolve/main/wespeaker_en_voxceleb_CAM++.onnx
+- sherpa-onnx release tag `speaker-recongition-models`: https://github.com/k2-fsa/sherpa-onnx/releases/tag/speaker-recongition-models
+
+The P2 licence decisions remain **unconfirmed** until the owner reads the candidate model cards.
