@@ -1,0 +1,11 @@
+{
+  "owner_frr_overall_max": 0.10,
+  "owner_frr_mixed_max": 0.15,
+  "owner_min_voiced_seconds": 1.5,
+  "far_speaker_far_max": 0.02,
+  "media_far_max": 0.05,
+  "p95_embedding_latency_ms_max": 150,
+  "rss_delta_mb_max": 120,
+  "uncertainty_delta": 0.05,
+  "bootstrap_resamples": 1000
+}
