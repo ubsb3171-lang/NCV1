@@ -58,6 +58,7 @@
   } from '../services/callFlow';
   import { EchoFloor, rmsDbFromAudioLevel } from '../services/echoFloor';
   import { CaptureFloor, rmsDbFromSamples } from '../services/captureFloor';
+  import { captureFloorLive, updateCaptureFloorLive } from '../stores/captureFloorLive.svelte';
   import {
     callSettings,
     type EarMode,
@@ -209,8 +210,17 @@
   $effect(() => {
     const autoMode = voiceSettings.captureFloorAuto;
     const thresholdDb = voiceSettings.captureFloorDb;
-    if (autoMode) captureFloor.setAutoMode(true);
-    else captureFloor.setManualThresholdDb(thresholdDb);
+    const calibratedDb = voiceSettings.calibratedCaptureFloorDb;
+    if (autoMode) {
+      captureFloor.setAutoMode(true);
+      captureFloor.setRangeFloorDb(null);
+    } else if (calibratedDb !== null) {
+      captureFloor.setAutoMode(false);
+      captureFloor.setRangeFloorDb(calibratedDb);
+    } else {
+      captureFloor.setManualThresholdDb(thresholdDb);
+      captureFloor.setRangeFloorDb(null);
+    }
   });
 
   $effect(() => {
@@ -243,6 +253,7 @@
   });
 
   async function startCall(resetConversation = true) {
+    captureFloorLive.inCall = true;
     const generation = ++callGeneration;
     resetCloudStt();
     resetDirectAudio();
@@ -540,18 +551,16 @@
     if (!voiceSettings.captureFloorEnabled || voiceSettings.captureFloorCalibrationInvalidated) {
       return null;
     }
-    return voiceSettings.captureFloorDb;
+    return captureFloor.getEffectiveThresholdDb();
   }
 
   function handleSamples(samples: Float32Array, sampleRate: number, generation: number) {
     const rmsDb = rmsDbFromSamples(samples);
-    captureFloor.step(rmsDb, performance.now(), 1);
-    const autoNoiseFloor = Math.min(-10, Math.max(-70, captureFloor.getThresholdDb()));
-    if (
-      voiceSettings.captureFloorAuto &&
-      Math.abs(autoNoiseFloor - voiceSettings.captureFloorDb) >= 1
-    ) {
-      voiceSettings.setAutoNoiseFloorDb(autoNoiseFloor);
+    const now = performance.now();
+    if (!silero) {
+      captureFloor.setFrozen(tts.isSpeaking || (lastTtsEndedAt > 0 && now - lastTtsEndedAt < 400));
+      captureFloor.step(rmsDb, now, null);
+      updateCaptureFloorLive(captureFloor.getEffectiveThresholdDb(), captureFloor.getNoiseDb(), now);
     }
     audioDb = rmsDb;
     audioLevel = Math.min(1, 10 ** (rmsDb / 20));
@@ -651,8 +660,11 @@
   }
 
   function handleVadFrame(info: VadFrameInfo, generation: number) {
-    lastQuietMs = info.quietMs;
     const now = performance.now();
+    captureFloor.setFrozen(tts.isSpeaking || (lastTtsEndedAt > 0 && now - lastTtsEndedAt < 400));
+    captureFloor.step(info.rmsDb, now, info.rawProb);
+    updateCaptureFloorLive(captureFloor.getEffectiveThresholdDb(), captureFloor.getNoiseDb(), now);
+    lastQuietMs = info.quietMs;
     if (
       callSettings.bargeInMode === 'smart' &&
       (phase === 'speaking' || smartBarge.isMerging(now))
@@ -1730,6 +1742,7 @@
   }
 
   function stopCall() {
+    captureFloorLive.inCall = false;
     callGeneration += 1;
     turns.cancel();
     cancelActiveLiveStream();

@@ -4,6 +4,7 @@
   import { onDestroy, onMount } from 'svelte';
   import { MicLevelMeter, type CalibrationProgress } from '$lib/features/voice/services/micLevelMeter';
   import type { CaptureCalibrationResult } from '$lib/features/voice/services/captureGate';
+  import { captureFloorLive } from '$lib/features/voice/stores/captureFloorLive.svelte';
 
   const DETECTORS: { mode: VadMode; label: string }[] = [
     { mode: 'auto', label: 'Smart (Silero)' },
@@ -266,7 +267,11 @@
   </label>
   <label class="floor-control" for="capture-floor">
     <span>Farther ← → Closer</span>
-    <strong>{voiceSettings.captureFloorDb.toFixed(0)} dBFS</strong>
+    <strong>
+      {captureFloorLive.inCall && (voiceSettings.captureFloorAuto || voiceSettings.calibratedCaptureFloorDb !== null)
+        ? captureFloorLive.effectiveDb.toFixed(0)
+        : voiceSettings.captureFloorDb.toFixed(0)} dBFS
+    </strong>
   </label>
   <input
     id="capture-floor"
@@ -276,7 +281,7 @@
     max="-10"
     step="1"
     value={voiceSettings.captureFloorDb}
-    disabled={voiceSettings.captureFloorAuto || calibrating}
+    disabled={voiceSettings.captureFloorAuto || voiceSettings.calibratedCaptureFloorDb !== null || calibrating}
     oninput={setCaptureFloor}
     aria-label="Farther to closer Capture Floor threshold"
   />
@@ -286,24 +291,42 @@
       class:active={voiceSettings.captureFloorAuto}
       type="button"
       aria-pressed={voiceSettings.captureFloorAuto}
+      aria-label="Adaptive"
       onclick={() => voiceSettings.setCaptureFloorAuto(true)}
     >
-      Auto (noise only)
+      Adaptive
     </button>
     <button
       class="toggle-btn gesture-hoverable"
-      class:active={!voiceSettings.captureFloorAuto}
+      class:active={!voiceSettings.captureFloorAuto && voiceSettings.calibratedCaptureFloorDb !== null}
       type="button"
-      aria-pressed={!voiceSettings.captureFloorAuto}
+      aria-pressed={!voiceSettings.captureFloorAuto && voiceSettings.calibratedCaptureFloorDb !== null}
+      disabled={voiceSettings.calibratedCaptureFloorDb === null}
+      onclick={() => voiceSettings.setCalibratedCaptureFloorDb(voiceSettings.calibratedCaptureFloorDb)}
+    >
+      Calibrated
+    </button>
+    <button
+      class="toggle-btn gesture-hoverable"
+      class:active={!voiceSettings.captureFloorAuto && voiceSettings.calibratedCaptureFloorDb === null}
+      type="button"
+      aria-pressed={!voiceSettings.captureFloorAuto && voiceSettings.calibratedCaptureFloorDb === null}
       onclick={() => voiceSettings.setCaptureFloorAuto(false)}
     >
       Manual
     </button>
   </div>
   <p class="mode-note">
-    Auto removes environmental noise only; it is not a distance setting. Manual or calibrated levels
-    require Capture Floor to be enabled.
+    Adaptive follows room noise and is not a distance setting. Calibrated keeps your far-position
+    distance floor and raises it automatically if the room gets noisier. Manual is a fixed level.
   </p>
+  {#if captureFloorLive.inCall}
+    <p class="live-floor-readout" role="status">
+      Now: floor {captureFloorLive.effectiveDb.toFixed(1)} dBFS · room {captureFloorLive.noiseDb.toFixed(1)} dBFS
+    </p>
+  {:else}
+    <p class="live-floor-readout" role="status">Not in a call</p>
+  {/if}
   {#if voiceSettings.captureFloorCalibrationInvalidated}
     <p class="calibration-warning" role="status">
       Microphone or AGC changed. Recalibrate before enabling the floor again.
@@ -469,6 +492,11 @@
     color: #7df9ff;
     font-size: 0.78rem;
     line-height: 1.5;
+  }
+  .live-floor-readout {
+    margin: 0;
+    color: #d7fbff;
+    font-size: 0.72rem;
   }
 
   .floor-control,

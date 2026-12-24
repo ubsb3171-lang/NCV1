@@ -1,3 +1,5 @@
+import { NoiseTracker } from './noiseTracker';
+
 export interface CaptureFloorOptions {
   thresholdDb?: number;
   autoMode?: boolean;
@@ -63,6 +65,12 @@ export class CaptureFloor {
   private voicedSamples: number[] = [];
   private agcEnabled: boolean;
   private microphoneDeviceId: string | null = null;
+  private readonly noiseTracker = new NoiseTracker();
+  private rangeFloorDb: number | null = null;
+  private frozen = false;
+  private effectiveThresholdDb = -50;
+  private effectiveThresholdAt = 0;
+  private effectiveFloorReady = false;
 
   constructor(options: CaptureFloorOptions = {}) {
     this.thresholdDb = options.thresholdDb ?? -50;
@@ -78,9 +86,13 @@ export class CaptureFloor {
     this.agcEnabled = options.agcEnabled ?? true;
   }
 
-  step(rmsDb: number, now = performance.now(), voicedProbability = 1): CaptureFloorSnapshot {
+  step(rmsDb: number, now = performance.now(), voicedProbability: number | null = 1): CaptureFloorSnapshot {
     const safeRms = Number.isFinite(rmsDb) ? rmsDb : -120;
+    const probability = voicedProbability ?? 0;
     this.rmsDb = safeRms;
+    this.noiseTracker.observe(safeRms, now, voicedProbability, this.frozen);
+    if (this.noiseTracker.hasUsableFrames(now)) this.effectiveFloorReady = true;
+    this.updateEffectiveThreshold(now);
 
     if (safeRms > this.peakDb) {
       this.peakDb = safeRms;
@@ -93,7 +105,7 @@ export class CaptureFloor {
     if (!this.calibrationStartedAt) this.calibrationStartedAt = now;
     const inCalibration = now - this.calibrationStartedAt < this.calibrationMs;
 
-    if (voicedProbability < 0.5 || !this.gateOpen) {
+    if (probability < 0.5 || !this.gateOpen) {
       this.noiseSamples.push(safeRms);
       if (this.noiseSamples.length > 300) this.noiseSamples.shift();
       if (this.noiseSamples.length >= 8) {
@@ -104,16 +116,13 @@ export class CaptureFloor {
       }
     }
 
-    if (!this.calibrated && !inCalibration) {
-      this.calibrated = true;
-      if (this.autoMode) this.updateAutoThreshold();
-    }
+    if (!this.calibrated && !inCalibration) this.calibrated = true;
 
-    if (voicedProbability >= 0.5) this.voicedSamples.push(safeRms);
+    if (probability >= 0.5) this.voicedSamples.push(safeRms);
     if (this.voicedSamples.length > 300) this.voicedSamples.shift();
 
-    const enterDb = this.thresholdDb;
-    const leaveDb = this.thresholdDb - this.hysteresisDb;
+    const enterDb = this.effectiveThresholdDb;
+    const leaveDb = this.effectiveThresholdDb - this.hysteresisDb;
     const snrDb = safeRms - this.noiseFloorDb;
     const above = safeRms >= enterDb && snrDb >= this.snrThresholdDb;
 
@@ -129,19 +138,19 @@ export class CaptureFloor {
     return this.getSnapshot(now);
   }
 
-  observe(rmsDb: number, now = performance.now(), voicedProbability = 1): CaptureFloorSnapshot {
+  observe(rmsDb: number, now = performance.now(), voicedProbability: number | null = 1): CaptureFloorSnapshot {
     return this.step(rmsDb, now, voicedProbability);
   }
 
-  observeFrame(samples: ArrayLike<number>, now = performance.now(), voicedProbability = 1): CaptureFloorSnapshot {
+  observeFrame(samples: ArrayLike<number>, now = performance.now(), voicedProbability: number | null = 1): CaptureFloorSnapshot {
     return this.step(rmsDbFromSamples(samples), now, voicedProbability);
   }
 
-  isAboveFloor(rmsDb: number, now = performance.now(), voicedProbability = 1): boolean {
+  isAboveFloor(rmsDb: number, now = performance.now(), voicedProbability: number | null = 1): boolean {
     return this.step(rmsDb, now, voicedProbability).eligible;
   }
 
-  processFrame(rmsDb: number, now = performance.now(), voicedProbability = 1): CaptureFloorSnapshot {
+  processFrame(rmsDb: number, now = performance.now(), voicedProbability: number | null = 1): CaptureFloorSnapshot {
     return this.step(rmsDb, now, voicedProbability);
   }
 
@@ -158,7 +167,25 @@ export class CaptureFloor {
   setAutoMode(enabled: boolean): void {
     if (this.autoMode === enabled) return;
     this.autoMode = enabled;
-    if (enabled) this.resetCalibration();
+    this.resetCalibration();
+  }
+
+  setRangeFloorDb(db: number | null): void {
+    this.rangeFloorDb = db === null
+      ? null
+      : Math.min(-10, Math.max(-70, db));
+  }
+
+  setFrozen(enabled: boolean): void {
+    this.frozen = enabled;
+  }
+
+  getEffectiveThresholdDb(): number {
+    return this.effectiveThresholdDb;
+  }
+
+  getNoiseDb(): number {
+    return this.noiseTracker.getNoiseDb();
   }
 
   setAgcEnabled(enabled: boolean): void {
@@ -182,6 +209,10 @@ export class CaptureFloor {
     this.noiseSamples = [];
     this.voicedSamples = [];
     this.noiseFloorDb = -120;
+    this.noiseTracker.reset();
+    this.effectiveThresholdDb = -50;
+    this.effectiveThresholdAt = 0;
+    this.effectiveFloorReady = false;
   }
 
   reset(): void {
@@ -194,7 +225,7 @@ export class CaptureFloor {
   }
 
   getThresholdDb(): number {
-    return this.thresholdDb;
+    return this.effectiveThresholdDb;
   }
 
   getVoicedMedianDb(): number {
@@ -207,9 +238,10 @@ export class CaptureFloor {
 
   getSnapshot(now = performance.now()): CaptureFloorSnapshot {
     const holdRemainingMs = this.gateOpen ? Math.max(0, this.holdUntil - now) : 0;
+    const noiseFloorDb = this.noiseTracker.getNoiseDb();
     return {
-      thresholdDb: this.thresholdDb,
-      noiseFloorDb: this.noiseFloorDb,
+      thresholdDb: this.effectiveThresholdDb,
+      noiseFloorDb,
       rmsDb: this.rmsDb,
       peakDb: this.peakDb,
       snrDb: this.rmsDb - this.noiseFloorDb,
@@ -224,10 +256,38 @@ export class CaptureFloor {
     return this.preRollMs;
   }
 
-  private updateAutoThreshold(): void {
-    if (this.noiseSamples.length < 8) return;
-    const medianNoiseDb = percentileDb(this.noiseSamples, 0.5);
-    this.noiseFloorDb = medianNoiseDb;
-    this.thresholdDb = Math.min(0, Math.max(-120, medianNoiseDb + this.noiseMarginDb));
+  private updateEffectiveThreshold(now: number): void {
+    if (!this.effectiveFloorReady) {
+      this.effectiveThresholdDb = -50;
+      this.effectiveThresholdAt = now;
+      return;
+    }
+
+    const noiseDb = this.noiseTracker.getNoiseDb();
+    let targetDb: number;
+    if (this.autoMode) {
+      targetDb = noiseDb + this.noiseMarginDb;
+    } else if (this.rangeFloorDb !== null) {
+      targetDb = Math.max(this.rangeFloorDb, noiseDb + this.noiseMarginDb);
+    } else {
+      targetDb = this.thresholdDb;
+    }
+    targetDb = Math.min(-10, Math.max(-70, targetDb));
+
+    if (Math.abs(targetDb - this.effectiveThresholdDb) < 1) return;
+
+    if (this.effectiveThresholdAt === 0) {
+      this.effectiveThresholdDb = targetDb;
+      this.effectiveThresholdAt = now;
+      return;
+    }
+
+    const elapsedSeconds = Math.max(0, (now - this.effectiveThresholdAt) / 1_000);
+    const limitDb = targetDb > this.effectiveThresholdDb ? 3 * elapsedSeconds : 6 * elapsedSeconds;
+    const nextDb = targetDb > this.effectiveThresholdDb
+      ? Math.min(targetDb, this.effectiveThresholdDb + limitDb)
+      : Math.max(targetDb, this.effectiveThresholdDb - limitDb);
+    this.effectiveThresholdDb = nextDb;
+    this.effectiveThresholdAt = now;
   }
 }
