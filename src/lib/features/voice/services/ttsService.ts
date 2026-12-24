@@ -17,6 +17,14 @@ export const TTS_BOOST_GAIN = 1.3;
 /** မြန်မာ syllable အစ။ syllable အလယ်မှာ ဖြတ်မိရင် အဲ့အပိုင်း အသံမထွက်ပါ */
 const SYLLABLE = /(?<!\u1039)[\u1000-\u102a\u103f](?![\u1037]?[\u103a\u1039])/g;
 
+/** Burmese model input မှာ အရံ spacing/combining mark များ ကွာနေလျှင် skipped ဖြစ်တတ်သဖြင့် normalize ပြင်တယ်။ */
+export function normalizeTtsText(text: string): string {
+  return text
+    .normalize('NFKC')
+    .replace(/[ \t]+(?=[\u102B-\u103F])/gu, '')
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '');
+}
+
 function cutPoint(text: string, limit = LONG): number {
   const head = text.slice(0, limit);
   const soft = Math.max(head.lastIndexOf('၊'), head.lastIndexOf(' ')) + 1;
@@ -119,13 +127,13 @@ class TtsService {
   /** ရှိသမျှ ရပ်ပြီး စာအသစ် ဖတ် */
   speak(text: string): void {
     this.stop();
-    this.push(text);
+    this.push(normalizeTtsText(text));
     this.flush();
   }
 
   /** streaming စာ အပိုင်းအစ ထည့်။ စာကြောင်း ပြည့်တာနဲ့ ဖတ်တယ်။ */
   push(delta: string): void {
-    this.pending += delta;
+    this.pending += normalizeTtsText(delta);
     for (;;) {
       const match = SENTENCE.exec(this.pending);
       let end = match?.[0].length ?? 0;

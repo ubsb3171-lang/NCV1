@@ -3,7 +3,7 @@ import {
   type SmartDecision,
 } from './smartClassification';
 
-export const EAR_DECISION_MS = 3_000;
+export const EAR_DECISION_MS = 6_000;
 
 export const EAR_CLASSIFIER_PROMPT =
   'You are an idle-listening classifier for a live voice call. Return exactly one JSON object with ' +

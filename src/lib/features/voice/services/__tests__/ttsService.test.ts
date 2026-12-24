@@ -83,6 +83,13 @@ async function loadTts() {
 const flushMicrotasks = () => new Promise((r) => setTimeout(r, 0));
 
 describe('ttsService', () => {
+  it('normalizes Burmese spacing and control characters before synthesis', async () => {
+    vi.resetModules();
+    const { normalizeTtsText } = await import('../ttsService');
+    expect(normalizeTtsText('စက်ရ \u103bပ်\u0000 သို့မဟုတ် AI')).toBe(
+      'စက်ရ\u103bပ် သို့မဟုတ် AI',
+    );
+  });
   beforeEach(() => {
     sources.length = 0;
     contextOptions.length = 0;

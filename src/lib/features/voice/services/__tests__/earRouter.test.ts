@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { buildEarMessage, EAR_CLASSIFIER_PROMPT, resolveEarVerdict } from '../earRouter';
+import { buildEarMessage, EAR_CLASSIFIER_PROMPT, EAR_DECISION_MS, resolveEarVerdict } from '../earRouter';
 
 describe('earRouter', () => {
+  it('allows a six-second classifier deadline', () => {
+    expect(EAR_DECISION_MS).toBe(6_000);
+  });
   it('builds a message with timing and explicitly untrusted overheard context', () => {
     const message = buildEarMessage('What time is it?', {
       secondsSinceNova: 2.5,

@@ -79,7 +79,7 @@
   /** Nova's volume while a possible interruption is being confirmed. */
   const DUCK_VOLUME = 0.85;
   const SMART_BASE_GAIN = 1.15;
-  const SMART_DECISION_MS = 4_000;
+  const SMART_DECISION_MS = 6_000;
   /** Classifiers only need the latest exchange; the full history made them slow enough to time out. */
   const CLASSIFIER_HISTORY_TURNS = 6;
   /** No answer token this long after the request: give up instead of hanging on "thinking". */

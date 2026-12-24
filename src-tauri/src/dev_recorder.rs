@@ -2,11 +2,14 @@ use std::fs;
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
-use std::sync::{atomic::{AtomicU64, Ordering}, Mutex, OnceLock};
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Mutex, OnceLock,
+};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use tauri::{AppHandle, Manager};
 use tauri::ipc::{InvokeBody, Request};
+use tauri::{AppHandle, Manager};
 
 const SIZE_CAP: u64 = 500 * 1024 * 1024;
 static NEXT_NAME: AtomicU64 = AtomicU64::new(0);
@@ -19,7 +22,9 @@ pub struct DevRecStats {
 }
 
 pub fn f32_to_i16(value: f32) -> i16 {
-    if value.is_nan() { return 0; }
+    if value.is_nan() {
+        return 0;
+    }
     (value.clamp(-1.0, 1.0) * 32767.0).round() as i16
 }
 
@@ -29,7 +34,10 @@ pub fn base_dir(app: &AppHandle) -> Result<PathBuf, String> {
 }
 
 fn utc_timestamp() -> (String, String) {
-    let secs = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
     let days = (secs / 86400) as i64;
     let sod = secs % 86400;
     let z = days + 719468;
@@ -41,14 +49,22 @@ fn utc_timestamp() -> (String, String) {
     let mp = (5 * doy + 2) / 153;
     let day = doy - (153 * mp + 2) / 5 + 1;
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    if month <= 2 { year += 1; }
-    let millis = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().subsec_millis();
+    if month <= 2 {
+        year += 1;
+    }
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .subsec_millis();
     let hour = sod / 3600;
     let minute = (sod % 3600) / 60;
     let second = sod % 60;
     (
         format!("{year:04}{month:02}{day:02}"),
-        format!("{year:04}{month:02}{day:02}-{hour:02}{minute:02}{second:02}-{:03}", millis),
+        format!(
+            "{year:04}{month:02}{day:02}-{hour:02}{minute:02}{second:02}-{:03}",
+            millis
+        ),
     )
 }
 
@@ -85,10 +101,18 @@ fn dir_size(root: &Path) -> u64 {
 }
 
 pub fn safe_child(base: &Path, name: &str) -> Option<PathBuf> {
-    if name.is_empty() || name.contains(['/', '\\']) { return None; }
-    if name.contains("..") { return None; }
+    if name.is_empty() || name.contains(['/', '\\']) {
+        return None;
+    }
+    if name.contains("..") {
+        return None;
+    }
     let path = base.join(name);
-    if path.components().any(|c| matches!(c, Component::ParentDir)) { None } else { Some(path) }
+    if path.components().any(|c| matches!(c, Component::ParentDir)) {
+        None
+    } else {
+        Some(path)
+    }
 }
 
 fn percent_decode(input: &str) -> Result<String, String> {
@@ -98,7 +122,8 @@ fn percent_decode(input: &str) -> Result<String, String> {
     while i < bytes.len() {
         if bytes[i] == b'%' && i + 2 < bytes.len() {
             let pair = &input[i + 1..i + 3];
-            let value = u8::from_str_radix(pair, 16).map_err(|_| "invalid percent-encoded metadata")?;
+            let value =
+                u8::from_str_radix(pair, 16).map_err(|_| "invalid percent-encoded metadata")?;
             out.push(value);
             i += 3;
         } else {
@@ -114,8 +139,7 @@ fn save_owned(base: &Path, pcm: &[u8], metadata: &str) -> Result<String, String>
         .get_or_init(|| Mutex::new(()))
         .lock()
         .map_err(|_| "recording lock unavailable")?;
-    serde_json::from_str::<serde_json::Value>(metadata)
-        .map_err(|_| "metadata must be JSON")?;
+    serde_json::from_str::<serde_json::Value>(metadata).map_err(|_| "metadata must be JSON")?;
     let (day, stamp) = utc_timestamp();
     let dir = base.join(day);
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -134,10 +158,15 @@ fn save_owned(base: &Path, pcm: &[u8], metadata: &str) -> Result<String, String>
         if dir_size(base) + wav_len + json_len > SIZE_CAP {
             return Err("500 MB recording size cap reached".into());
         }
-        let path = safe_child(&dir, &format!("call-{stem}.json"))
-            .ok_or("invalid recording path")?;
-        fs::write(path, metadata).map_err(|e| e.to_string())
-            .map(|_| dir.join(format!("call-{stem}.json")).to_string_lossy().to_string())
+        let path =
+            safe_child(&dir, &format!("call-{stem}.json")).ok_or("invalid recording path")?;
+        fs::write(path, metadata)
+            .map_err(|e| e.to_string())
+            .map(|_| {
+                dir.join(format!("call-{stem}.json"))
+                    .to_string_lossy()
+                    .to_string()
+            })
     } else {
         if !pcm.len().is_multiple_of(4) {
             return Err("PCM byte length must be multiple of 4".into());
@@ -154,10 +183,12 @@ fn save_owned(base: &Path, pcm: &[u8], metadata: &str) -> Result<String, String>
         let wav_name = format!("utt-{stamp}-{sequence:03}.wav");
         let wav_path = safe_child(&dir, &wav_name).ok_or("invalid recording path")?;
         let mut wav = fs::File::create(&wav_path).map_err(|e| e.to_string())?;
-        wav.write_all(&wav_header((samples * 2) as u32)).map_err(|e| e.to_string())?;
+        wav.write_all(&wav_header((samples * 2) as u32))
+            .map_err(|e| e.to_string())?;
         for chunk in pcm.chunks_exact(4) {
             let value = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-            wav.write_all(&f32_to_i16(value).to_le_bytes()).map_err(|e| e.to_string())?;
+            wav.write_all(&f32_to_i16(value).to_le_bytes())
+                .map_err(|e| e.to_string())?;
         }
         wav.flush().map_err(|e| e.to_string())?;
         fs::write(wav_path.with_extension("json"), metadata).map_err(|e| e.to_string())?;
@@ -166,24 +197,31 @@ fn save_owned(base: &Path, pcm: &[u8], metadata: &str) -> Result<String, String>
 }
 
 #[tauri::command]
-pub async fn dev_rec_save(
-    request: Request<'_>,
-    app: AppHandle,
-) -> Result<String, String> {
+pub async fn dev_rec_save(request: Request<'_>, app: AppHandle) -> Result<String, String> {
     let InvokeBody::Raw(bytes) = request.body() else {
         return Err("raw PCM bytes လိုပါတယ်".into());
     };
     let pcm = bytes.to_vec();
     let app_dir = base_dir(&app)?;
-    let rate: u32 = request.headers().get("x-sample-rate")
+    let rate: u32 = request
+        .headers()
+        .get("x-sample-rate")
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.parse().ok())
         .unwrap_or(0);
-    if rate != 16000 { return Err("sample rate must be 16000".into()); }
-    if bytes.len() % 4 != 0 { return Err("PCM byte length must be multiple of 4".into()); }
+    if rate != 16000 {
+        return Err("sample rate must be 16000".into());
+    }
+    if bytes.len() % 4 != 0 {
+        return Err("PCM byte length must be multiple of 4".into());
+    }
     let samples = bytes.len() / 4;
-    if samples > 16000 * 30 { return Err("recording exceeds 30 seconds".into()); }
-    let metadata_header = request.headers().get("x-dev-rec-metadata")
+    if samples > 16000 * 30 {
+        return Err("recording exceeds 30 seconds".into());
+    }
+    let metadata_header = request
+        .headers()
+        .get("x-dev-rec-metadata")
         .and_then(|v| v.to_str().ok())
         .unwrap_or("{}");
     if metadata_header.len() > 8 * 1024 {
@@ -191,9 +229,9 @@ pub async fn dev_rec_save(
     }
     let metadata_owned = percent_decode(metadata_header)?;
     let base = app_dir;
-    tauri::async_runtime::spawn_blocking(move || {
-        save_owned(&base, &pcm, &metadata_owned)
-    }).await.map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || save_owned(&base, &pcm, &metadata_owned))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -204,11 +242,19 @@ pub fn dev_rec_stats(app: AppHandle) -> Result<DevRecStats, String> {
     fn walk(path: &Path, bytes: &mut u64, files: &mut u64) {
         if let Ok(entries) = fs::read_dir(path) {
             for entry in entries.flatten() {
-                let Ok(file_type) = entry.file_type() else { continue };
-                if file_type.is_symlink() { continue; }
-                if file_type.is_dir() { walk(&entry.path(), bytes, files); }
-                else if file_type.is_file() {
-                    if let Ok(meta) = entry.metadata() { *bytes += meta.len(); *files += 1; }
+                let Ok(file_type) = entry.file_type() else {
+                    continue;
+                };
+                if file_type.is_symlink() {
+                    continue;
+                }
+                if file_type.is_dir() {
+                    walk(&entry.path(), bytes, files);
+                } else if file_type.is_file() {
+                    if let Ok(meta) = entry.metadata() {
+                        *bytes += meta.len();
+                        *files += 1;
+                    }
                 }
             }
         }
@@ -222,11 +268,23 @@ pub fn dev_rec_open_dir(app: AppHandle) -> Result<(), String> {
     let dir = base_dir(&app)?;
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     #[cfg(target_os = "windows")]
-    Command::new("explorer").arg(&dir).spawn().map(|_|()).map_err(|e| e.to_string())?;
+    Command::new("explorer")
+        .arg(&dir)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| e.to_string())?;
     #[cfg(target_os = "macos")]
-    Command::new("open").arg(&dir).spawn().map(|_|()).map_err(|e| e.to_string())?;
+    Command::new("open")
+        .arg(&dir)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| e.to_string())?;
     #[cfg(target_os = "linux")]
-    Command::new("xdg-open").arg(&dir).spawn().map(|_|()).map_err(|e| e.to_string())?;
+    Command::new("xdg-open")
+        .arg(&dir)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -234,7 +292,9 @@ pub fn dev_rec_open_dir(app: AppHandle) -> Result<(), String> {
 pub fn dev_rec_delete_all(app: AppHandle) -> Result<(), String> {
     let base = base_dir(&app)?;
     if base.ends_with("dev-recordings") {
-        if base.is_symlink() { return Err("refusing symlink recording base".into()); }
+        if base.is_symlink() {
+            return Err("refusing symlink recording base".into());
+        }
         match fs::remove_dir_all(&base) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -280,7 +340,10 @@ mod tests {
 
     #[test]
     fn owned_save_writes_and_re_reads_wav() {
-        let temp = std::env::temp_dir().join(format!("nova-dev-recorder-test-{}", NEXT_NAME.fetch_add(1, Ordering::Relaxed)));
+        let temp = std::env::temp_dir().join(format!(
+            "nova-dev-recorder-test-{}",
+            NEXT_NAME.fetch_add(1, Ordering::Relaxed)
+        ));
         let base = temp.join("dev-recordings");
         let mut pcm = Vec::new();
         for value in [f32::NAN, f32::INFINITY, -f32::INFINITY, 2.0, -2.0, 0.5] {
@@ -299,9 +362,13 @@ mod tests {
 
     #[test]
     fn hostile_metadata_rejected_or_kept_inside() {
-        let temp = std::env::temp_dir().join(format!("nova-hostile-{}", NEXT_NAME.fetch_add(1, Ordering::Relaxed)));
+        let temp = std::env::temp_dir().join(format!(
+            "nova-hostile-{}",
+            NEXT_NAME.fetch_add(1, Ordering::Relaxed)
+        ));
         let base = temp.join("dev-recordings");
-        let hostile = r#"{"kind":"utterance","file":"../evil.wav","mic":"C:\\evil","long":"xxxxxxxx"}"#;
+        let hostile =
+            r#"{"kind":"utterance","file":"../evil.wav","mic":"C:\\evil","long":"xxxxxxxx"}"#;
         assert!(save_owned(&base, &[0u8; 4], hostile).is_ok());
         assert!(base.ends_with("dev-recordings"));
         let _ = fs::remove_dir_all(&temp);
