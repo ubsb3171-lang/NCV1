@@ -150,7 +150,7 @@ export class DevRecorder {
           'x-dev-rec-metadata': encodeURIComponent(JSON.stringify(full)),
         },
       });
-    } catch {
+    } catch (error) {
       this.notice = 'Recording failed; recording stopped.';
       this.enabled = false;
       try { localStorage.setItem(DEV_RECORDER_STORAGE_KEY, 'false'); } catch {}
@@ -174,7 +174,7 @@ export class DevRecorder {
           })),
         },
       });
-    } catch (error) {
+    } catch {
       this.notice = 'Call recording failed; recording stopped.';
       this.enabled = false;
       return null;
