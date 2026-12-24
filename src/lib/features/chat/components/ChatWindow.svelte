@@ -518,6 +518,7 @@
     left: 32px;
     right: 32px;
     height: 10px;
+    cursor: ns-resize;
   }
 
   .resize-n {
@@ -533,6 +534,7 @@
     top: 32px;
     bottom: 32px;
     width: 10px;
+    cursor: ew-resize;
   }
 
   .resize-e {
@@ -547,8 +549,49 @@
   .resize-nw,
   .resize-se,
   .resize-sw {
-    width: 32px;
-    height: 32px;
+    width: 40px;
+    height: 40px;
+  }
+
+  .resize-ne,
+  .resize-sw {
+    cursor: nesw-resize;
+  }
+
+  .resize-nw,
+  .resize-se {
+    cursor: nwse-resize;
+  }
+
+  .resize-ne::after,
+  .resize-nw::after,
+  .resize-se::after,
+  .resize-sw::after {
+    content: '';
+    position: absolute;
+    width: 15px;
+    height: 15px;
+    opacity: 0.55;
+    background: repeating-linear-gradient(
+      135deg,
+      rgba(0, 243, 255, 0.9) 0 1px,
+      transparent 1px 4px
+    );
+    transition: opacity 0.15s ease;
+  }
+
+  .resize-ne:hover::after,
+  .resize-nw:hover::after,
+  .resize-se:hover::after,
+  .resize-sw:hover::after {
+    opacity: 1;
+  }
+
+  :global(.chat-window-wrapper .resize-ne[data-gesture-hover='true']::after),
+  :global(.chat-window-wrapper .resize-nw[data-gesture-hover='true']::after),
+  :global(.chat-window-wrapper .resize-se[data-gesture-hover='true']::after),
+  :global(.chat-window-wrapper .resize-sw[data-gesture-hover='true']::after) {
+    opacity: 1;
   }
 
   .resize-ne {
@@ -556,9 +599,21 @@
     right: 0;
   }
 
+  .resize-ne::after {
+    top: 5px;
+    right: 5px;
+    transform: rotate(90deg);
+  }
+
   .resize-nw {
     top: 0;
     left: 0;
+  }
+
+  .resize-nw::after {
+    top: 5px;
+    left: 5px;
+    transform: rotate(180deg);
   }
 
   .resize-se {
@@ -566,9 +621,20 @@
     bottom: 0;
   }
 
+  .resize-se::after {
+    right: 5px;
+    bottom: 5px;
+  }
+
   .resize-sw {
     bottom: 0;
     left: 0;
+  }
+
+  .resize-sw::after {
+    bottom: 5px;
+    left: 5px;
+    transform: rotate(270deg);
   }
 
   .chat-window-wrapper.docked .resize-handle {
