@@ -39,6 +39,7 @@
   import { parseHardStop, type HardStopMatch } from '../services/hardStop';
   import { OverheardBuffer, type OverheardItem } from '../services/overheardBuffer';
   import { createAnswerGuard } from '../services/answerGuard';
+  import { createFirstTokenGuard } from '../services/firstTokenGuard';
   import { DecisionDeadline } from '../services/decisionDeadline';
   import {
     actionOnSpeechStart,
@@ -79,6 +80,8 @@
   const SMART_DECISION_MS = 4_000;
   /** Classifiers only need the latest exchange; the full history made them slow enough to time out. */
   const CLASSIFIER_HISTORY_TURNS = 6;
+  /** No answer token this long after the request: give up instead of hanging on "thinking". */
+  const ANSWER_FIRST_TOKEN_MS = 15_000;
   /** Phone only: short spoken-style answers. Sent as the 3rd (systemPrompt) argument; Chat is unaffected. */
   const PHONE_SYSTEM_PROMPT =
     'You are in a live voice phone call. Reply in the same language the user speaks. ' +
@@ -303,7 +306,7 @@
         smartTurnStarted = true;
       }
       startedSentences.push(event.text);
-      spokenAnswers = [...spokenAnswers, { text: event.text, at: performance.now() }].slice(-2);
+      spokenAnswers = [...spokenAnswers, { text: event.text, at: performance.now() }].slice(-4);
       markOnce('first_audio');
       completeTurn();
     };
@@ -336,28 +339,7 @@
       }
       microphone = stream;
       await applyMicrophoneSettings();
-      trackEndedCleanups = [];
-      for (const track of stream.getAudioTracks?.() ?? []) {
-        if (typeof track.addEventListener !== 'function') continue;
-        const onTrackEnded = () => {
-          if (!isCurrentCall(generation)) return;
-          errorMessage = 'မိုက်ခရိုဖုန်း ချိတ်ဆက်မှု ပြတ်တောက်သွားပါသည်။';
-          smartDucker.restore((gain, rampMs) => tts.setGain(gain, rampMs));
-          if (smartDebug) {
-            smartDebug = {
-              ...smartDebug,
-              status: 'mic-disconnected',
-              tts: 'restored',
-              error: errorMessage,
-              isPending: false,
-            };
-          }
-          phase = 'error';
-          releaseAudio();
-        };
-        track.addEventListener('ended', onTrackEnded);
-        trackEndedCleanups.push(() => track.removeEventListener('ended', onTrackEnded));
-      }
+      attachTrackEndedHandlers(stream, generation);
       // Open the Live STT socket while the audio graph starts, so the first utterance does not pay for it.
       if (voiceSettings.sttMode === 'live') void warmupLiveStt();
 
@@ -567,7 +549,7 @@
     const autoNoiseFloor = Math.min(-10, Math.max(-70, captureFloor.getThresholdDb()));
     if (
       voiceSettings.captureFloorAuto &&
-      Math.abs(autoNoiseFloor - voiceSettings.captureFloorDb) >= 0.1
+      Math.abs(autoNoiseFloor - voiceSettings.captureFloorDb) >= 1
     ) {
       voiceSettings.setAutoNoiseFloorDb(autoNoiseFloor);
     }
@@ -1084,18 +1066,25 @@
       );
     };
 
+    const answerFirstToken = createFirstTokenGuard(answerController.signal, ANSWER_FIRST_TOKEN_MS);
     try {
       count('chat_request');
       await chatService.sendMessageStream(
         `Latest user utterance: ${transcript}\nPrevious user question: ${previousQuestion}\nPrevious Nova answer: ${previousAnswer}`,
-        showAnswerRaw,
+        (chunk: string) => {
+          answerFirstToken.touch();
+          showAnswerRaw(chunk);
+        },
         history,
         {
           systemPrompt: phoneSystemPrompt(),
-          signal: answerController.signal,
+          signal: answerFirstToken.signal,
           minimalThinking: true,
         },
       );
+      if (answerFirstToken.timedOut() && !shown.trim()) {
+        throw new Error('Gemini က အချိန်မီ အဖြေမပေးလို့ ရပ်လိုက်ပါတယ်။');
+      }
     } catch (error) {
       if (!live()) return;
       count('answer_failure');
@@ -1118,6 +1107,7 @@
         };
       }
     } finally {
+      answerFirstToken.dispose();
       if (classifierControllers.get(turnId) === answerController) {
         classifierControllers.delete(turnId);
       }
@@ -1498,11 +1488,31 @@
             if (!transformed) return { transcript: '', answer: '', note: liveFallbackNote };
             if (!isLive()) return { transcript: '', answer: '', note: liveFallbackNote };
             count('chat_request');
-            await chatService.sendMessageStream(transcript, callbacks.onAnswer, history, {
-              systemPrompt: phoneSystemPrompt(),
-              signal: turn.signal,
-              minimalThinking: true,
-            });
+            const guard = createFirstTokenGuard(turn.signal, ANSWER_FIRST_TOKEN_MS);
+            try {
+              await chatService.sendMessageStream(
+                transcript,
+                (chunk: string) => {
+                  guard.touch();
+                  callbacks.onAnswer(chunk);
+                },
+                history,
+                {
+                  systemPrompt: phoneSystemPrompt(),
+                  signal: guard.signal,
+                  minimalThinking: true,
+                },
+              );
+            } catch (error) {
+              if (guard.timedOut())
+                throw new Error('Gemini က အချိန်မီ အဖြေမပေးလို့ ရပ်လိုက်ပါတယ်။');
+              throw error;
+            } finally {
+              guard.dispose();
+            }
+            if (guard.timedOut() && !answer.trim()) {
+              throw new Error('Gemini က အချိန်မီ အဖြေမပေးလို့ ရပ်လိုက်ပါတယ်။');
+            }
             return { transcript, answer, note: liveFallbackNote };
           })()
         : await directAudio.answer(pcm, sampleRate, {
@@ -1552,6 +1562,14 @@
       tts.stop();
       resetDetectors();
       errorMessage = errorText(error);
+      const emptyIndex = turnAssistantIndex;
+      if (
+        emptyIndex >= 0 &&
+        messages[emptyIndex]?.role === 'assistant' &&
+        !messages[emptyIndex].text.trim()
+      ) {
+        messages = messages.filter((_, index) => index !== emptyIndex);
+      }
       phase = 'listening';
     }
   }
@@ -1601,6 +1619,77 @@
     }
   }
 
+  function attachTrackEndedHandlers(stream: MediaStream, generation: number) {
+    trackEndedCleanups.forEach((cleanup) => cleanup());
+    trackEndedCleanups = [];
+    for (const track of stream.getAudioTracks?.() ?? []) {
+      if (typeof track.addEventListener !== 'function') continue;
+      const onTrackEnded = () => {
+        if (!isCurrentCall(generation)) return;
+        // Stop everything in flight so a finishing turn cannot overwrite the error phase.
+        turns.cancel();
+        tts.stop();
+        cancelActiveLiveStream();
+        cancelShadowLiveStream();
+        smartDucker.cancel();
+        errorMessage = 'မိုက်ခရိုဖုန်း ချိတ်ဆက်မှု ပြတ်တောက်သွားပါသည်။';
+        smartDucker.restore((gain, rampMs) => tts.setGain(gain, rampMs));
+        if (smartDebug) {
+          smartDebug = {
+            ...smartDebug,
+            status: 'mic-disconnected',
+            tts: 'restored',
+            error: errorMessage,
+            isPending: false,
+          };
+        }
+        phase = 'error';
+        releaseAudio();
+      };
+      track.addEventListener('ended', onTrackEnded);
+      trackEndedCleanups.push(() => track.removeEventListener('ended', onTrackEnded));
+    }
+  }
+
+  /** Swap the capture device mid-call: new stream, same worklet/processor, old tracks stopped. */
+  async function restartMicrophone(deviceId: string, agcEnabled: boolean): Promise<boolean> {
+    const generation = callGeneration;
+    const context = audioContext;
+    if (!context || !source || !navigator.mediaDevices?.getUserMedia) return false;
+    let stream: MediaStream | null = null;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: agcEnabled,
+          sampleRate: SAMPLE_RATE,
+          deviceId: { exact: deviceId },
+        },
+      });
+      const target = workletNode ?? processor;
+      if (!isCurrentCall(generation) || context !== audioContext || !target || !source) {
+        stream.getTracks().forEach((track) => track.stop());
+        return false;
+      }
+      const previous = microphone;
+      source.disconnect();
+      const next = context.createMediaStreamSource(stream);
+      next.connect(target);
+      source = next;
+      microphone = stream;
+      attachTrackEndedHandlers(stream, generation);
+      previous?.getTracks().forEach((track) => track.stop());
+      count('mic_device_switched');
+      return true;
+    } catch (error) {
+      stream?.getTracks().forEach((track) => track.stop());
+      console.warn('Unable to switch microphone device', error);
+      errorMessage = 'မိုက်ခရိုဖုန်း အသစ်သို့ မပြောင်းနိုင်ပါ — အရင် device ကိုပဲ ဆက်သုံးနေပါသည်။';
+      return false;
+    }
+  }
+
   async function applyMicrophoneSettings(
     deviceId = voiceSettings.microphoneDeviceId,
     agcEnabled = voiceSettings.autoGainControl,
@@ -1610,6 +1699,12 @@
       typeof microphone.getAudioTracks === 'function'
         ? microphone.getAudioTracks()
         : microphone.getTracks();
+    // A running track cannot change its source with applyConstraints; open the new device instead.
+    const currentDeviceId =
+      typeof tracks[0]?.getSettings === 'function' ? tracks[0].getSettings().deviceId : undefined;
+    if (deviceId && currentDeviceId && currentDeviceId !== deviceId) {
+      if (await restartMicrophone(deviceId, agcEnabled)) return;
+    }
     for (const track of tracks) {
       try {
         if (typeof track.applyConstraints === 'function') {
@@ -1617,7 +1712,6 @@
             echoCancellation: true,
             noiseSuppression: true,
             autoGainControl: agcEnabled,
-            ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
           });
         }
         if (typeof track.getSettings === 'function') {

@@ -86,7 +86,16 @@ describe('callFlow', () => {
     const answers = [{ text: 'Please remember to call me tomorrow.', at: 100 }];
     expect(isTranscriptEcho('remember to call me tomorrow', answers, 200)).toBe(true);
     expect(isTranscriptEcho('What is for dinner?', answers, 200)).toBe(false);
-    expect(isTranscriptEcho('Please remember to call me tomorrow.', answers, 4_000)).toBe(false);
+    expect(isTranscriptEcho('Please remember to call me tomorrow.', answers, 12_000)).toBe(false);
+  });
+
+  it('keeps matching a long sentence for as long as it is still audible', () => {
+    const text =
+      'This is a rather long sentence that Nova is still speaking aloud to the user now.';
+    const answers = [{ text, at: 100 }];
+    // 5 s after it started: outside the base 3 s window, but the sentence is still playing.
+    expect(isTranscriptEcho(text, answers, 5_100)).toBe(true);
+    expect(isTranscriptEcho(text, answers, 30_000)).toBe(false);
   });
 
   it('compares smart transcripts with the whole current answer', () => {

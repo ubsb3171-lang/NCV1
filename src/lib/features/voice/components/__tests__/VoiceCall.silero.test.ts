@@ -411,6 +411,41 @@ describe('VoiceCall with Silero VAD', () => {
     expect(replyCall[0]).toBe('hello Nova');
   });
 
+  it('opens a new stream when the microphone device changes mid-call', async () => {
+    const makeStream = (deviceId: string) => {
+      const track = {
+        stop: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        applyConstraints: vi.fn().mockResolvedValue(undefined),
+        getSettings: () => ({ deviceId, autoGainControl: true }),
+      };
+      return { track, stream: { getTracks: () => [track], getAudioTracks: () => [track] } };
+    };
+    const first = makeStream('mic-old');
+    const second = makeStream('mic-new');
+    const getUserMedia = vi
+      .fn()
+      .mockResolvedValueOnce(first.stream)
+      .mockResolvedValueOnce(second.stream);
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: { getUserMedia },
+    });
+    voiceSettings.setMicrophoneDevice('mic-old');
+    await startCall();
+    expect(getUserMedia).toHaveBeenCalledTimes(1);
+
+    voiceSettings.setMicrophoneDevice('mic-new');
+    await settle();
+
+    expect(getUserMedia).toHaveBeenCalledTimes(2);
+    expect(getUserMedia.mock.calls[1][0].audio.deviceId).toEqual({ exact: 'mic-new' });
+    expect(first.track.stop).toHaveBeenCalled();
+    expect(second.track.stop).not.toHaveBeenCalled();
+    voiceSettings.setMicrophoneDevice('');
+  });
+
   it('drops non-speech STT markers such as <snort> instead of answering them', async () => {
     voiceSettings.setSttMode('live');
     h.liveBeginStream.mockReturnValue({

@@ -16,8 +16,7 @@ export type CallPhase =
 export type SpeechStartAction = 'ignore' | 'merge-audio' | 'merge-text';
 
 export function actionOnSpeechStart(phase: CallPhase): SpeechStartAction {
-  if (phase === 'transcribing' || phase === 'classifying')
-    return 'merge-audio'; // cancel STT/classification and send both utterances as one audio
+  if (phase === 'transcribing' || phase === 'classifying') return 'merge-audio'; // cancel STT/classification and send both utterances as one audio
   if (phase === 'thinking') return 'merge-text'; // cancel Gemini, send both transcripts as one message
   return 'ignore';
 }
@@ -37,14 +36,16 @@ export function shouldFinishShadowCapture(shadowOpen: boolean, smartCapturing = 
   return shadowOpen || smartCapturing;
 }
 
-const NON_SPEECH_MARKERS =
-  /^(?:\[[^\]]{1,24}\]|\([^)]{1,24}\)|<[^>]{1,24}>|\.{2,}|…+|,+|။+)$/u;
+const NON_SPEECH_MARKERS = /^(?:\[[^\]]{1,24}\]|\([^)]{1,24}\)|<[^>]{1,24}>|\.{2,}|…+|,+|။+)$/u;
 
 export function cleanSttTranscript(text: string): string {
   const normalized = text.normalize('NFC').replace(/\s+/g, ' ').trim();
   if (!normalized || NON_SPEECH_MARKERS.test(normalized)) return '';
   return normalized
-    .replace(/(?:^|\s)(?:\[(?:silence|noise|inaudible|music|blank_audio)\]|\((?:silence|noise|inaudible)\))(?=\s|$)/giu, ' ')
+    .replace(
+      /(?:^|\s)(?:\[(?:silence|noise|inaudible|music|blank_audio)\]|\((?:silence|noise|inaudible)\))(?=\s|$)/giu,
+      ' ',
+    )
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -138,7 +139,9 @@ export function isTranscriptEcho(
   const text = normalise(transcript);
   if (text.length < 8) return false;
   for (const answer of answers) {
-    if (now - answer.at > echoWindowMs) continue;
+    // `at` is when the sentence started playing; a long sentence is still audible well after that.
+    const audibleMs = Math.min(15_000, answer.text.length * 100);
+    if (now - answer.at > echoWindowMs + audibleMs) continue;
     const target = normalise(answer.text);
     if (target.length < 8) continue;
     const left = bigrams(text);
