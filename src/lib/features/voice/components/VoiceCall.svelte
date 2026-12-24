@@ -38,6 +38,7 @@
   import { TtsDuckingController } from '../services/ttsDucking';
   import { parseHardStop, type HardStopMatch } from '../services/hardStop';
   import { OverheardBuffer, type OverheardItem } from '../services/overheardBuffer';
+  import { createAnswerGuard } from '../services/answerGuard';
   import { DecisionDeadline } from '../services/decisionDeadline';
   import {
     actionOnSpeechStart,
@@ -73,9 +74,11 @@
   const LIVE_EMPTY_FALLBACK = false;
   const EARLY_ENDPOINT_PUNCTUATION = /[။!?.]$/;
   /** Nova's volume while a possible interruption is being confirmed. */
-  const DUCK_VOLUME = 0.65;
+  const DUCK_VOLUME = 0.85;
   const SMART_BASE_GAIN = 1.15;
   const SMART_DECISION_MS = 4_000;
+  /** Classifiers only need the latest exchange; the full history made them slow enough to time out. */
+  const CLASSIFIER_HISTORY_TURNS = 6;
   /** Phone only: short spoken-style answers. Sent as the 3rd (systemPrompt) argument; Chat is unaffected. */
   const PHONE_SYSTEM_PROMPT =
     'You are in a live voice phone call. Reply in the same language the user speaks. ' +
@@ -83,7 +86,7 @@
     'Keep answers short and conversational (one to three sentences) unless asked for detail. ' +
     'Write plain spoken text only: no Markdown, no bullet lists, no headings, no emoji, no code blocks. ' +
     'If the user continues or corrects an earlier message that was not answered yet, answer the combined request. ' +
-    'Lines beginning "[overheard, not addressed to you]" are session memory only; use them only if the user asks about them. ' +
+    'Background notes listed after these instructions are session memory only: never read them aloud or answer them, and use them only if the user asks about them. ' +
     'An assistant message ending with [interrupted by the user] was cut off while speaking; do not repeat what was already said unless asked, answer the newest message directly, and continue from where it stopped when asked.';
   const SMART_CLASSIFIER_PROMPT =
     'You are a smart barge-in classifier for a live phone call. ' +
@@ -259,7 +262,10 @@
         if (smartDebug) {
           smartDebug = { ...smartDebug, tts: 'error', error: message };
         }
-        smartDucker.restore((gain, rampMs) => tts.setGain(gain, rampMs), !smartV2.hasPendingTurns());
+        smartDucker.restore(
+          (gain, rampMs) => tts.setGain(gain, rampMs),
+          !smartV2.hasPendingTurns(),
+        );
       };
     }
     carryAudio = null;
@@ -549,10 +555,7 @@
   }
 
   function getCaptureFloorDb(): number | null {
-    if (
-      !voiceSettings.captureFloorEnabled ||
-      voiceSettings.captureFloorCalibrationInvalidated
-    ) {
+    if (!voiceSettings.captureFloorEnabled || voiceSettings.captureFloorCalibrationInvalidated) {
       return null;
     }
     return voiceSettings.captureFloorDb;
@@ -594,15 +597,17 @@
       carryAudio = null;
       void processUtterance(audio, SAMPLE_RATE, generation);
     } else if (carryText) {
-      // Text only: no audio to transcribe, processUtterance sends carryText as the message.
-      void processUtterance(new Float32Array(0), SAMPLE_RATE, generation);
+      // Text only: no audio to transcribe. Clear it first so an empty result cannot loop forever.
+      const text = carryText;
+      carryText = '';
+      void processUtterance(new Float32Array(0), SAMPLE_RATE, generation, null, text);
     }
   }
 
   /** The user started talking (Silero only). Merge with an utterance that is still being processed. */
   function handleSpeechStart() {
     const action = actionOnSpeechStart(phase);
-    if (action === 'merge-audio' && inflightPcm) {
+    if (action === 'merge-audio' && inflightPcm && inflightPcm.length > 0) {
       // Still turning speech into text: stop that request and send both utterances as one audio.
       carryAudio = inflightPcm;
       count('turn_merged_audio');
@@ -753,6 +758,8 @@
     if (!alreadyStopped && (phase === 'speaking' || tts.isSpeaking)) {
       interruptSpeaking(generation, targetSession);
     }
+    // "stop" / "wait": do not resurrect an unheard question that interruptSpeaking carried.
+    if (stop.matched) carryText = '';
     tts.setGain(SMART_BASE_GAIN);
     const rest = stop.matched ? stop.remainder.trim() : transcript;
     smartBarge.decide('interrupt');
@@ -772,11 +779,7 @@
     if (rest) await processUtterance(pcm, SAMPLE_RATE, generation, null, rest);
   }
 
-  async function finishShadowCapture(
-    pcm: Float32Array,
-    generation: number,
-    turnId: number,
-  ) {
+  async function finishShadowCapture(pcm: Float32Array, generation: number, turnId: number) {
     const stream = shadowLiveStream;
     shadowLiveStream = null;
     shadowStreamTurnId = 0;
@@ -874,11 +877,7 @@
     await decideSmartTranscript(transcript, generation, turnId);
   }
 
-  async function decideSmartTranscript(
-    transcript: string,
-    generation: number,
-    turnId: number,
-  ) {
+  async function decideSmartTranscript(transcript: string, generation: number, turnId: number) {
     smartV2.classifying(turnId);
     smartDebug = {
       turnId,
@@ -914,7 +913,7 @@
             deadline.resolve();
           }
         },
-        history,
+        history.slice(-CLASSIFIER_HISTORY_TURNS),
         {
           systemPrompt: SMART_CLASSIFIER_PROMPT,
           signal: controller.signal,
@@ -922,7 +921,11 @@
         },
       );
     } catch (error) {
-      if (stale()) return;
+      if (stale()) {
+        smartV2.releaseTurn(turnId);
+        restoreDuckingIfIdle(turnId);
+        return;
+      }
       count('classifier_failure');
       classificationError = controller.signal.aborted
         ? 'Classifier timed out; preserve transcript without interrupting.'
@@ -1019,11 +1022,7 @@
     await answerSmartTranscript(transcript, generation, turnId);
   }
 
-  async function answerSmartTranscript(
-    transcript: string,
-    generation: number,
-    turnId: number,
-  ) {
+  async function answerSmartTranscript(transcript: string, generation: number, turnId: number) {
     if (!smartV2.answering(turnId)) return;
     pendingAnswerUtterances.delete(turnId);
     for (const [otherTurnId, otherCtrl] of classifierControllers.entries()) {
@@ -1037,6 +1036,8 @@
     if (phase === 'speaking' || tts.isSpeaking) {
       interruptSpeaking(generation, targetTtsSession);
     }
+    // interruptSpeaking may carry an unheard question; this answer already includes it as context.
+    carryText = '';
     startedSentences = [];
     const answerTurn = turns.begin();
     const answerController = new AbortController();
@@ -1068,6 +1069,11 @@
     let shown = '';
     const live = () =>
       isCurrentCall(generation) && smartV2.isCurrent(turnId) && answerTurn.isCurrent();
+    const answerGuard = createAnswerGuard();
+    const showAnswerRaw = (chunk: string) => {
+      const text = answerGuard.push(chunk);
+      showAnswer(text);
+    };
     const showAnswer = (text: string) => {
       if (!text || !live()) return;
       shown += text;
@@ -1082,7 +1088,7 @@
       count('chat_request');
       await chatService.sendMessageStream(
         `Latest user utterance: ${transcript}\nPrevious user question: ${previousQuestion}\nPrevious Nova answer: ${previousAnswer}`,
-        showAnswer,
+        showAnswerRaw,
         history,
         {
           systemPrompt: phoneSystemPrompt(),
@@ -1117,6 +1123,7 @@
       }
     }
     if (!live()) return;
+    showAnswer(answerGuard.flush());
     await tts.flush();
     if (!live()) return;
     lastTtsEndedAt = performance.now();
@@ -1208,6 +1215,11 @@
     }
   }
 
+  /** Re-reads `phase` so TypeScript does not narrow it across awaits. */
+  function currentPhase(): typeof phase {
+    return phase;
+  }
+
   function isCurrentCall(generation: number): boolean {
     return generation === callGeneration && uiState.isVoiceCallOpen;
   }
@@ -1274,7 +1286,7 @@
               overheardLines: overheard.lines(),
             }),
             onChunk,
-            history,
+            history.slice(-CLASSIFIER_HISTORY_TURNS),
             {
               systemPrompt: EAR_CLASSIFIER_PROMPT,
               signal: controller.signal,
@@ -1282,7 +1294,10 @@
             },
           ),
         )
-        .then(() => finish(), (error) => finish(errorText(error)));
+        .then(
+          () => finish(),
+          (error) => finish(errorText(error)),
+        );
     });
   }
 
@@ -1373,9 +1388,17 @@
       let assistantIndex = -1;
       let answer = '';
       let transcript = '';
+      const answerGuard = createAnswerGuard();
       const callbacks = {
-        onTranscript: (text: string) => {
+        onTranscript: (rawText: string) => {
           if (!isLive()) return '';
+          // STT / direct audio can return markers such as "<snort>" or "[noise]": not speech.
+          const text = cleanSttTranscript(rawText);
+          if (!isMeaningfulTranscript(text)) {
+            count('nonspeech_dropped');
+            phase = 'listening';
+            return '';
+          }
           const now = performance.now();
           if (
             (phase === 'speaking' || now - lastTtsEndedAt <= 3_000) &&
@@ -1400,8 +1423,10 @@
           since('utterance_end', 'stt_done');
           return transcript;
         },
-        onAnswer: (chunk: string) => {
+        onAnswer: (rawChunk: string) => {
           if (!isLive() || assistantIndex < 0) return;
+          const chunk = answerGuard.push(rawChunk);
+          if (!chunk) return;
           answer += chunk;
           currentAnswerText = answer;
           messages = messages.map((message, index) =>
@@ -1421,14 +1446,14 @@
       let liveFallbackNote = '';
       let liveTranscript = '';
       let liveFailed = false;
-      if (voiceSettings.sttMode === 'live' && transcriptOverride) {
-        liveTranscript = transcriptOverride;
+      if (transcriptOverride) {
+        liveTranscript = cleanSttTranscript(transcriptOverride);
       } else if (voiceSettings.sttMode === 'live') {
         try {
           const live = liveStream
             ? await liveStream.finish(turn.signal)
             : await liveStt.transcribe(pcm, sampleRate, turn.signal);
-          liveTranscript = live.text;
+          liveTranscript = cleanSttTranscript(live.text);
           recordLiveTurn({
             model: live.model,
             connectMs: live.connectMs,
@@ -1461,7 +1486,10 @@
         phaseAtStart === 'listening'
       ) {
         const route = await routeIdleUtterance(liveTranscript, turn, generation);
-        if (route !== 'answer') return;
+        if (route !== 'answer') {
+          if (isCurrentCall(generation) && currentPhase() === 'classifying') phase = 'listening';
+          return;
+        }
       }
 
       const result = liveTranscript.trim()
@@ -1485,6 +1513,8 @@
             callbacks,
           });
       if (!isLive()) return;
+      const tail = answerGuard.flush();
+      if (tail) callbacks.onAnswer(tail);
       if (!transcript) transcript = result.transcript;
       errorMessage = [liveFallbackNote, result.note].filter(Boolean).join(' ');
       if (!transcript) {
@@ -1533,8 +1563,8 @@
   }
 
   function phoneSystemPrompt(): string {
-    const lines = overheard.lines();
-    return lines.length ? `${PHONE_SYSTEM_PROMPT}\n${lines.join('\n')}` : PHONE_SYSTEM_PROMPT;
+    const block = overheard.promptBlock();
+    return block ? `${PHONE_SYSTEM_PROMPT}\n${block}` : PHONE_SYSTEM_PROMPT;
   }
 
   function releaseAudio() {
@@ -1593,9 +1623,7 @@
         if (typeof track.getSettings === 'function') {
           const settings = track.getSettings();
           const actualAgc =
-            typeof settings.autoGainControl === 'boolean'
-              ? settings.autoGainControl
-              : agcEnabled;
+            typeof settings.autoGainControl === 'boolean' ? settings.autoGainControl : agcEnabled;
           if (actualAgc !== agcEnabled) {
             captureFloor.setAgcEnabled(actualAgc);
             voiceSettings.setAutoGainControl(actualAgc);
@@ -1719,15 +1747,18 @@
           {:else}
             (confidence unavailable)
           {/if}
-          {#if earDebug.verdict.failedOpen} · failed open{/if}
+          {#if earDebug.verdict.failedOpen}
+            · failed open{/if}
           · {earDebug.transcript} — {earDebug.verdict.reason}<br />
         {/if}
         {#each captureEvents as event}
-          {event.label} · {event.detail}{#if event.transcript} · {event.transcript}{/if}<br />
+          {event.label} · {event.detail}{#if event.transcript}
+            · {event.transcript}{/if}<br />
         {/each}
         {#if smartDebug}
           turn #{smartDebug.turnId} · {smartDebug.state} · {smartDebug.status} · TTS {smartDebug.tts}
-          {#if smartDebug.isPending} · pending{/if}<br />
+          {#if smartDebug.isPending}
+            · pending{/if}<br />
           {#if smartDebug.transcript}
             [{smartDebug.sourceKind}] {smartDebug.transcript}<br />
           {/if}
@@ -1736,7 +1767,8 @@
             {#if smartDebug.confidence !== undefined}
               ({Math.round(smartDebug.confidence * 100)}%)
             {/if}
-            {#if smartDebug.nextAction} → {smartDebug.nextAction}{/if}
+            {#if smartDebug.nextAction}
+              → {smartDebug.nextAction}{/if}
             <br />
           {/if}
           {#if smartDebug.reason}reason: {smartDebug.reason}<br />{/if}
@@ -1744,10 +1776,13 @@
           {#if smartDebug.memoryPreview}{smartDebug.memoryPreview}<br />{/if}
         {/if}
         {#if dryRunPreviews.length > 0}
-          dry-run preview ({dryRunPreviews.length}): {dryRunPreviews[dryRunPreviews.length - 1].text}<br />
+          dry-run preview ({dryRunPreviews.length}): {dryRunPreviews[dryRunPreviews.length - 1]
+            .text}<br />
         {/if}
         {#if overheardEntries.length > 0}
-          overheard memory ({overheardEntries.length}): {overheardEntries[overheardEntries.length - 1].text}
+          overheard memory ({overheardEntries.length}): {overheardEntries[
+            overheardEntries.length - 1
+          ].text}
         {/if}
       </div>
     {/if}

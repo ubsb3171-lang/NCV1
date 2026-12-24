@@ -63,6 +63,20 @@ export class OverheardBuffer {
     return this.items.map((item) => `[overheard, not addressed to you] ${item.text}`);
   }
 
+  /**
+   * Memory for the answering model. Deliberately NOT in the bracketed `lines()` format: the
+   * model tends to read a bracketed tag back aloud when the user repeats a stored sentence.
+   */
+  promptBlock(now = Date.now()): string {
+    this.prune(now);
+    if (!this.items.length) return '';
+    return (
+      'Background notes (things people said nearby that were not addressed to you). ' +
+      'Never read them aloud, quote them, or answer them; use them only if the user asks what was said:\n' +
+      this.items.map((item) => `- ${item.text}`).join('\n')
+    );
+  }
+
   clear(): void {
     this.items = [];
   }

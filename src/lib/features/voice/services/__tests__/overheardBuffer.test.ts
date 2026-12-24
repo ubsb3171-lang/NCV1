@@ -14,6 +14,15 @@ describe('OverheardBuffer', () => {
     expect(buffer.lines(1_300)).toEqual([]);
   });
 
+  it('builds an untagged prompt block so the model has no tag to read back', () => {
+    const buffer = new OverheardBuffer();
+    expect(buffer.promptBlock(0)).toBe('');
+    buffer.add('plan for friday', 'store', 0);
+    const block = buffer.promptBlock(1);
+    expect(block).toContain('- plan for friday');
+    expect(block).not.toContain('[overheard');
+  });
+
   it('clears all session memory', () => {
     const buffer = new OverheardBuffer();
     buffer.add('one', 'store', 0);
