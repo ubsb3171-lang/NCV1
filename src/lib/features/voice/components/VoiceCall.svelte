@@ -88,7 +88,7 @@
   const PHONE_SYSTEM_PROMPT =
     'You are in a live voice phone call. Reply in the same language the user speaks. ' +
     'When code-switching, keep English words, names, and technical terms in standard English spelling; do not transliterate them into Burmese script. ' +
-    'Keep answers short and conversational (one to three sentences) unless asked for detail. ' +
+    'Normally keep answers concise and conversational, but when the user asks for an explanation, detail, steps, comparison, or a long answer, give a complete answer without artificially shortening it. ' +
     'Write plain spoken text only: no Markdown, no bullet lists, no headings, no emoji, no code blocks. ' +
     'If the user continues or corrects an earlier message that was not answered yet, answer the combined request. ' +
     'Background notes listed after these instructions are session memory only: never read them aloud or answer them, and use them only if the user asks about them. ' +

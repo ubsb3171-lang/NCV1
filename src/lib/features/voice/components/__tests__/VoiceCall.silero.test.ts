@@ -256,6 +256,9 @@ describe('VoiceCall with Silero VAD', () => {
     expect(options.systemPrompt).toContain(
       'keep English words, names, and technical terms in standard English spelling',
     );
+    expect(options.systemPrompt).toContain(
+      'give a complete answer without artificially shortening it',
+    );
     expect(options.signal).toBeInstanceOf(AbortSignal);
     expect(h.ttsMock.push).toHaveBeenCalledWith('Hi there. ');
   });
