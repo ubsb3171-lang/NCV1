@@ -120,7 +120,8 @@ def load_embeddings(model_path: Path, wav_paths: list[Path], num_threads: int = 
     process = psutil.Process(os.getpid())
     rss_before = process.memory_info().rss / 1024 / 1024
     start = time.perf_counter()
-    extractor = sherpa_onnx.SpeakerEmbeddingExtractor(model=str(model_path), num_threads=num_threads)
+    config = sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=str(model_path), num_threads=num_threads)
+    extractor = sherpa_onnx.SpeakerEmbeddingExtractor(config)
     model_load_s = time.perf_counter() - start
     rss_after_load = process.memory_info().rss / 1024 / 1024
     embeddings = []
@@ -140,7 +141,7 @@ def load_embeddings(model_path: Path, wav_paths: list[Path], num_threads: int = 
         stream = extractor.create_stream()
         stream.accept_waveform(16000, audio)
         stream.input_finished()
-        embedding = np.asarray(extractor.compute_embedding(stream), dtype=np.float32)
+        embedding = np.asarray(extractor.compute(stream), dtype=np.float32)
         embedding /= np.linalg.norm(embedding) or 1.0
         embeddings.append(embedding)
         latencies.append((time.perf_counter() - start) * 1000)

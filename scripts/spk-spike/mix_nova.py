@@ -35,7 +35,8 @@ def main() -> int:
 
     all_results = {}
     for model_path in models:
-        extractor = sherpa_onnx.SpeakerEmbeddingExtractor(model=str(model_path), num_threads=1)
+        config = sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=str(model_path), num_threads=1)
+        extractor = sherpa_onnx.SpeakerEmbeddingExtractor(config)
         def embed(path):
             audio, sr = sf.read(path, dtype="float32")
             if audio.ndim > 1:
@@ -45,7 +46,7 @@ def main() -> int:
             stream = extractor.create_stream()
             stream.accept_waveform(16000, audio)
             stream.input_finished()
-            value = np.asarray(extractor.compute_embedding(stream), dtype=np.float32)
+            value = np.asarray(extractor.compute(stream), dtype=np.float32)
             return value / (np.linalg.norm(value) or 1)
 
         baseline_owner = [embed(path) for path in owner_wavs]
