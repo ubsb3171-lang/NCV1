@@ -165,15 +165,6 @@ export class VoiceSettingsStore {
     this.persistMicrophone();
   }
 
-  setAutoNoiseFloorDb(db: number) {
-    if (!Number.isFinite(db)) return;
-    this.microphone = {
-      ...this.microphone,
-      captureFloorDb: Math.min(-10, Math.max(-70, db)),
-    };
-    this.persistMicrophone();
-  }
-
   setCaptureFloorEnabled(enabled: boolean) {
     if (enabled && this.microphone.calibrationInvalidated) return;
     this.microphone = { ...this.microphone, captureFloorEnabled: enabled };

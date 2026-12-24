@@ -6,7 +6,7 @@ describe('TtsDuckingController', () => {
     const setVolume = vi.fn();
     const ducking = new TtsDuckingController();
     ducking.duck(1, setVolume);
-    expect(setVolume).toHaveBeenCalledWith(0.65, 120);
+    expect(setVolume).toHaveBeenCalledWith(0.85, 120);
   });
 
   it('ducks once and restores the previous gain', () => {

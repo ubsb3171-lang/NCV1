@@ -333,9 +333,16 @@ describe('VoiceCall with Silero VAD', () => {
     voiceSettings.setSttMode('live');
     callSettings.setEarMode('shadow');
     h.sendMessageStream.mockImplementation(
-      async (_text: string, onChunk: (chunk: string) => void, _history: unknown, options: { systemPrompt?: string }) => {
+      async (
+        _text: string,
+        onChunk: (chunk: string) => void,
+        _history: unknown,
+        options: { systemPrompt?: string },
+      ) => {
         if (options.systemPrompt?.includes('idle-listening classifier')) {
-          onChunk('{"decision":"STORE","confidence":0.95,"reason":"Useful context","transcript":"live transcript"}');
+          onChunk(
+            '{"decision":"STORE","confidence":0.95,"reason":"Useful context","transcript":"live transcript"}',
+          );
         } else {
           onChunk('Answer.');
         }
@@ -371,7 +378,12 @@ describe('VoiceCall with Silero VAD', () => {
     });
     let classifications = 0;
     h.sendMessageStream.mockImplementation(
-      async (_text: string, onChunk: (chunk: string) => void, _history: unknown, options: { systemPrompt?: string }) => {
+      async (
+        _text: string,
+        onChunk: (chunk: string) => void,
+        _history: unknown,
+        options: { systemPrompt?: string },
+      ) => {
         if (options.systemPrompt?.includes('idle-listening classifier')) {
           classifications += 1;
           onChunk(
@@ -395,10 +407,80 @@ describe('VoiceCall with Silero VAD', () => {
     await settle();
     expect(h.sendMessageStream).toHaveBeenCalledTimes(3);
     const replyCall = h.sendMessageStream.mock.calls[2];
-    expect(replyCall[3].systemPrompt).toContain(
-      '[overheard, not addressed to you] side conversation',
-    );
+    expect(replyCall[3].systemPrompt).toContain('- side conversation');
     expect(replyCall[0]).toBe('hello Nova');
+  });
+
+  it('opens a new stream when the microphone device changes mid-call', async () => {
+    const makeStream = (deviceId: string) => {
+      const track = {
+        stop: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        applyConstraints: vi.fn().mockResolvedValue(undefined),
+        getSettings: () => ({ deviceId, autoGainControl: true }),
+      };
+      return { track, stream: { getTracks: () => [track], getAudioTracks: () => [track] } };
+    };
+    const first = makeStream('mic-old');
+    const second = makeStream('mic-new');
+    const getUserMedia = vi
+      .fn()
+      .mockResolvedValueOnce(first.stream)
+      .mockResolvedValueOnce(second.stream);
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: { getUserMedia },
+    });
+    voiceSettings.setMicrophoneDevice('mic-old');
+    await startCall();
+    expect(getUserMedia).toHaveBeenCalledTimes(1);
+
+    voiceSettings.setMicrophoneDevice('mic-new');
+    await settle();
+
+    expect(getUserMedia).toHaveBeenCalledTimes(2);
+    expect(getUserMedia.mock.calls[1][0].audio.deviceId).toEqual({ exact: 'mic-new' });
+    expect(first.track.stop).toHaveBeenCalled();
+    expect(second.track.stop).not.toHaveBeenCalled();
+    voiceSettings.setMicrophoneDevice('');
+  });
+
+  it('drops non-speech STT markers such as <snort> instead of answering them', async () => {
+    voiceSettings.setSttMode('live');
+    h.liveBeginStream.mockReturnValue({
+      push: vi.fn(),
+      finish: vi.fn().mockResolvedValue({ text: '<snort>', connectMs: 20, finalMs: 15 }),
+      abort: vi.fn(),
+    });
+    await startCall();
+    await feed([...speech(12), ...quiet(30)]);
+    await settle();
+
+    expect(document.querySelector('.message.user')).toBeNull();
+    expect(h.ttsMock.push).not.toHaveBeenCalled();
+  });
+
+  it('never speaks or shows a read-back "[overheard…]" tag from the model', async () => {
+    voiceSettings.setSttMode('live');
+    h.liveBeginStream.mockReturnValue({
+      push: vi.fn(),
+      finish: vi.fn().mockResolvedValue({ text: 'hello Nova', connectMs: 20, finalMs: 15 }),
+      abort: vi.fn(),
+    });
+    h.sendMessageStream.mockImplementation(
+      async (_text: string, onChunk: (chunk: string) => void) => {
+        onChunk('[overheard, not ');
+        onChunk('addressed to you] Hello there.');
+      },
+    );
+    await startCall();
+    await feed([...speech(12), ...quiet(30)]);
+    await settle();
+
+    const spoken = h.ttsMock.push.mock.calls.map((call: unknown[]) => String(call[0])).join('');
+    expect(spoken).toBe('Hello there.');
+    expect(document.body.textContent).not.toContain('[overheard');
   });
 
   it('discards a confident idle IGNORE without answering or storing it', async () => {
@@ -433,8 +515,15 @@ describe('VoiceCall with Silero VAD', () => {
     voiceSettings.setSttMode('live');
     callSettings.setEarMode('on');
     h.sendMessageStream.mockImplementation(
-      async (_text: string, onChunk: (chunk: string) => void, _history: unknown, options: { systemPrompt?: string }) => {
-        onChunk(options.systemPrompt?.includes('idle-listening classifier') ? 'not json' : 'Answer.');
+      async (
+        _text: string,
+        onChunk: (chunk: string) => void,
+        _history: unknown,
+        options: { systemPrompt?: string },
+      ) => {
+        onChunk(
+          options.systemPrompt?.includes('idle-listening classifier') ? 'not json' : 'Answer.',
+        );
       },
     );
     await startCall();
@@ -450,7 +539,12 @@ describe('VoiceCall with Silero VAD', () => {
     voiceSettings.setSttMode('live');
     callSettings.setEarMode('on');
     h.sendMessageStream.mockImplementation(
-      async (_text: string, onChunk: (chunk: string) => void, _history: unknown, options: { systemPrompt?: string }) => {
+      async (
+        _text: string,
+        onChunk: (chunk: string) => void,
+        _history: unknown,
+        options: { systemPrompt?: string },
+      ) => {
         onChunk(
           options.systemPrompt?.includes('idle-listening classifier')
             ? '{"decision":"IGNORE","confidence":0.4,"reason":"Uncertain","transcript":"live transcript"}'
@@ -470,7 +564,12 @@ describe('VoiceCall with Silero VAD', () => {
     voiceSettings.setSttMode('live');
     callSettings.setEarMode('on');
     h.sendMessageStream.mockImplementation(
-      async (_text: string, onChunk: (chunk: string) => void, _history: unknown, options: { systemPrompt?: string }) => {
+      async (
+        _text: string,
+        onChunk: (chunk: string) => void,
+        _history: unknown,
+        options: { systemPrompt?: string },
+      ) => {
         onChunk(
           options.systemPrompt?.includes('idle-listening classifier')
             ? '{"decision":"STORE","confidence":0.4,"reason":"Uncertain","transcript":"live transcript"}'
@@ -491,7 +590,12 @@ describe('VoiceCall with Silero VAD', () => {
     voiceSettings.setSttMode('live');
     callSettings.setEarMode('on');
     h.sendMessageStream.mockImplementation(
-      async (_text: string, onChunk: (chunk: string) => void, _history: unknown, options: { systemPrompt?: string }) => {
+      async (
+        _text: string,
+        onChunk: (chunk: string) => void,
+        _history: unknown,
+        options: { systemPrompt?: string },
+      ) => {
         if (options.systemPrompt?.includes('idle-listening classifier')) {
           throw new Error('classifier unavailable');
         }
@@ -700,7 +804,7 @@ describe('VoiceCall with Silero VAD', () => {
 
     await feed(speech(4)); // ~128 ms of speech → duck
     await settle();
-    expect(h.ttsMock.setVolume).toHaveBeenCalledWith(0.65);
+    expect(h.ttsMock.setVolume).toHaveBeenCalledWith(0.85);
     expect(h.ttsMock.stop).not.toHaveBeenCalled();
 
     await feed(speech(12)); // sustained → confirmed
@@ -909,7 +1013,7 @@ describe('VoiceCall with Silero VAD', () => {
     h.ttsMock.stop.mockClear();
     await feed([...speech(4), ...quiet(30)]);
     await settle();
-    expect(h.ttsMock.setVolume).toHaveBeenCalledWith(0.65);
+    expect(h.ttsMock.setVolume).toHaveBeenCalledWith(0.85);
     expect(h.ttsMock.setVolume).toHaveBeenLastCalledWith(1, 120);
     expect(h.ttsMock.stop).not.toHaveBeenCalled();
   });
@@ -927,7 +1031,7 @@ describe('VoiceCall with Silero VAD', () => {
     h.vadReset.mockClear();
     await feed(speech(4));
     await settle();
-    expect(h.ttsMock.setVolume).toHaveBeenCalledWith(0.65);
+    expect(h.ttsMock.setVolume).toHaveBeenCalledWith(0.85);
 
     finishAnswer();
     await settle();
@@ -1128,7 +1232,7 @@ describe('VoiceCall with Silero VAD', () => {
       await settle();
       expect(shadows).toHaveLength(1);
       expect(h.ttsMock.stop).not.toHaveBeenCalled();
-      expect(h.ttsMock.setVolume).toHaveBeenCalledWith(0.65, 120);
+      expect(h.ttsMock.setVolume).toHaveBeenCalledWith(0.85, 120);
       finishTurn();
     });
 
@@ -1140,7 +1244,7 @@ describe('VoiceCall with Silero VAD', () => {
 
       await feedLoud(12);
       await settle();
-      expect(h.ttsMock.setVolume).toHaveBeenCalledWith(0.65, 120);
+      expect(h.ttsMock.setVolume).toHaveBeenCalledWith(0.85, 120);
       await feed(quiet(30));
       await settle();
 
@@ -1387,14 +1491,10 @@ describe('VoiceCall with Silero VAD', () => {
         await feed(quiet(30));
         await settle();
         shadows[1].resolve('အခန်းအပူချိန် ဘယ်လောက်လဲ');
-        await vi.waitFor(() =>
-          expect(h.ttsMock.push).toHaveBeenCalledWith('၂၅ ဒီဂရီ ရှိပါတယ်။'),
-        );
+        await vi.waitFor(() => expect(h.ttsMock.push).toHaveBeenCalledWith('၂၅ ဒီဂရီ ရှိပါတယ်။'));
 
         const answerCall = h.sendMessageStream.mock.calls.at(-1)!;
-        expect(answerCall[3].systemPrompt).toContain(
-          '[overheard, not addressed to you] အခန်းထဲမှာ ၂၅ ဒီဂရီ ရှိတယ်',
-        );
+        expect(answerCall[3].systemPrompt).toContain('- အခန်းထဲမှာ ၂၅ ဒီဂရီ ရှိတယ်');
         expect(h.ttsMock.push).toHaveBeenCalledWith('၂၅ ဒီဂရီ ရှိပါတယ်။');
         finishTurn();
       } finally {

@@ -4,6 +4,14 @@
   import { onDestroy, onMount } from 'svelte';
   import { MicLevelMeter, type CalibrationProgress } from '$lib/features/voice/services/micLevelMeter';
   import type { CaptureCalibrationResult } from '$lib/features/voice/services/captureGate';
+  import { captureFloorLive } from '$lib/features/voice/stores/captureFloorLive.svelte';
+  import {
+    devToolsAvailable,
+    readDevRecorderEnabled,
+    DEV_RECORDER_STORAGE_KEY,
+    type DevRecorderTag,
+    type DevRecorderLanguage,
+  } from '$lib/features/voice/services/devRecorder';
 
   const DETECTORS: { mode: VadMode; label: string }[] = [
     { mode: 'auto', label: 'Smart (Silero)' },
@@ -25,9 +33,15 @@
   let calibrationResult = $state<CaptureCalibrationResult | null>(null);
   let calibrationError = $state('');
   let meter: MicLevelMeter | null = null;
+  const devToolsEnabled = devToolsAvailable();
+  let devRecorderEnabled = $state(readDevRecorderEnabled());
+  let devRecorderTag = $state<DevRecorderTag>('Unknown');
+  let devRecorderLanguage = $state<DevRecorderLanguage>('n-a');
+  let devRecorderSize = $state(0);
 
   onMount(() => {
     void refreshDevices();
+    if (devToolsEnabled) void refreshDevRecorderStats();
     navigator.mediaDevices?.addEventListener?.('devicechange', refreshDevices);
   });
 
@@ -145,6 +159,53 @@
   async function changeAgc(event: Event) {
     await stopMeter();
     voiceSettings.setAutoGainControl((event.currentTarget as HTMLInputElement).checked);
+  }
+
+  function toggleDevRecorder(event: Event) {
+    const enabled = (event.currentTarget as HTMLInputElement).checked;
+    if (enabled) {
+      const confirmed = window.confirm(
+        'Records every voice the microphone picks up during calls, including other people, to a folder on this computer until you turn it off. Tell everyone in the room. Nothing is uploaded.',
+      );
+      if (!confirmed) {
+        devRecorderEnabled = false;
+        (event.currentTarget as HTMLInputElement).checked = false;
+        return;
+      }
+    }
+    devRecorderEnabled = enabled;
+    localStorage.setItem(DEV_RECORDER_STORAGE_KEY, enabled ? 'true' : 'false');
+  }
+
+  function setDevTag(event: Event) {
+    devRecorderTag = (event.currentTarget as HTMLSelectElement).value as DevRecorderTag;
+    localStorage.setItem('nova-dev-recorder-tag', devRecorderTag);
+  }
+
+  function setDevLanguage(event: Event) {
+    devRecorderLanguage = (event.currentTarget as HTMLSelectElement).value as DevRecorderLanguage;
+    localStorage.setItem('nova-dev-recorder-language', devRecorderLanguage);
+  }
+
+  async function openDevRecorderFolder() {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke('dev_rec_open_dir');
+  }
+
+  async function deleteDevRecorder() {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke('dev_rec_delete_all');
+    await refreshDevRecorderStats();
+  }
+
+  async function refreshDevRecorderStats() {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      const stats = await invoke<{ bytes: number }>('dev_rec_stats');
+      devRecorderSize = stats.bytes;
+    } catch {
+      devRecorderSize = 0;
+    }
   }
 </script>
 
@@ -266,7 +327,11 @@
   </label>
   <label class="floor-control" for="capture-floor">
     <span>Farther ← → Closer</span>
-    <strong>{voiceSettings.captureFloorDb.toFixed(0)} dBFS</strong>
+    <strong>
+      {captureFloorLive.inCall && (voiceSettings.captureFloorAuto || voiceSettings.calibratedCaptureFloorDb !== null)
+        ? captureFloorLive.effectiveDb.toFixed(0)
+        : voiceSettings.captureFloorDb.toFixed(0)} dBFS
+    </strong>
   </label>
   <input
     id="capture-floor"
@@ -276,7 +341,7 @@
     max="-10"
     step="1"
     value={voiceSettings.captureFloorDb}
-    disabled={voiceSettings.captureFloorAuto || calibrating}
+    disabled={voiceSettings.captureFloorAuto || voiceSettings.calibratedCaptureFloorDb !== null || calibrating}
     oninput={setCaptureFloor}
     aria-label="Farther to closer Capture Floor threshold"
   />
@@ -286,24 +351,42 @@
       class:active={voiceSettings.captureFloorAuto}
       type="button"
       aria-pressed={voiceSettings.captureFloorAuto}
+      aria-label="Adaptive"
       onclick={() => voiceSettings.setCaptureFloorAuto(true)}
     >
-      Auto (noise only)
+      Adaptive
     </button>
     <button
       class="toggle-btn gesture-hoverable"
-      class:active={!voiceSettings.captureFloorAuto}
+      class:active={!voiceSettings.captureFloorAuto && voiceSettings.calibratedCaptureFloorDb !== null}
       type="button"
-      aria-pressed={!voiceSettings.captureFloorAuto}
+      aria-pressed={!voiceSettings.captureFloorAuto && voiceSettings.calibratedCaptureFloorDb !== null}
+      disabled={voiceSettings.calibratedCaptureFloorDb === null}
+      onclick={() => voiceSettings.setCalibratedCaptureFloorDb(voiceSettings.calibratedCaptureFloorDb)}
+    >
+      Calibrated
+    </button>
+    <button
+      class="toggle-btn gesture-hoverable"
+      class:active={!voiceSettings.captureFloorAuto && voiceSettings.calibratedCaptureFloorDb === null}
+      type="button"
+      aria-pressed={!voiceSettings.captureFloorAuto && voiceSettings.calibratedCaptureFloorDb === null}
       onclick={() => voiceSettings.setCaptureFloorAuto(false)}
     >
       Manual
     </button>
   </div>
   <p class="mode-note">
-    Auto removes environmental noise only; it is not a distance setting. Manual or calibrated levels
-    require Capture Floor to be enabled.
+    Adaptive follows room noise and is not a distance setting. Calibrated keeps your far-position
+    distance floor and raises it automatically if the room gets noisier. Manual is a fixed level.
   </p>
+  {#if captureFloorLive.inCall}
+    <p class="live-floor-readout" role="status">
+      Now: floor {captureFloorLive.effectiveDb.toFixed(1)} dBFS · room {captureFloorLive.noiseDb.toFixed(1)} dBFS
+    </p>
+  {:else}
+    <p class="live-floor-readout" role="status">Not in a call</p>
+  {/if}
   {#if voiceSettings.captureFloorCalibrationInvalidated}
     <p class="calibration-warning" role="status">
       Microphone or AGC changed. Recalibrate before enabling the floor again.
@@ -402,6 +485,45 @@
       onchange={changeAgc}
     />
   </label>
+  {#if devToolsEnabled}
+    <div class="section-header">
+      <span class="section-title">Developer</span>
+      <p class="section-hint">Opt-in local-only microphone recordings for debugging and speaker-ID spikes.</p>
+    </div>
+    <label class="agc-control">
+      <span>Dev recorder</span>
+      <input type="checkbox" checked={devRecorderEnabled} onchange={toggleDevRecorder} />
+    </label>
+    {#if devRecorderEnabled}
+      <p class="calibration-warning">
+        REC is active. Every microphone utterance is recorded locally until you turn it off.
+      </p>
+      <label class="device-control">
+        <span>Tag</span>
+        <select value={devRecorderTag} onchange={setDevTag}>
+          <option>Owner</option>
+          <option>Other person</option>
+          <option>TV-media</option>
+          <option>Nova speaking</option>
+          <option>Unknown</option>
+        </select>
+      </label>
+      <label class="device-control">
+        <span>Language</span>
+        <select value={devRecorderLanguage} onchange={setDevLanguage}>
+          <option>Burmese</option>
+          <option>English</option>
+          <option>Mixed</option>
+          <option>n-a</option>
+        </select>
+      </label>
+      <div class="toggle-group">
+        <button class="toggle-btn gesture-hoverable" type="button" onclick={openDevRecorderFolder}>Open folder</button>
+        <button class="toggle-btn gesture-hoverable" type="button" onclick={deleteDevRecorder}>Delete all recordings</button>
+      </div>
+      <p class="meter-status">Size: {(devRecorderSize / 1024 / 1024).toFixed(1)} MB</p>
+    {/if}
+  {/if}
 </div>
 
 <style>
@@ -469,6 +591,11 @@
     color: #7df9ff;
     font-size: 0.78rem;
     line-height: 1.5;
+  }
+  .live-floor-readout {
+    margin: 0;
+    color: #d7fbff;
+    font-size: 0.72rem;
   }
 
   .floor-control,

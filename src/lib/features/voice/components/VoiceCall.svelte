@@ -38,6 +38,8 @@
   import { TtsDuckingController } from '../services/ttsDucking';
   import { parseHardStop, type HardStopMatch } from '../services/hardStop';
   import { OverheardBuffer, type OverheardItem } from '../services/overheardBuffer';
+  import { createAnswerGuard } from '../services/answerGuard';
+  import { createFirstTokenGuard } from '../services/firstTokenGuard';
   import { DecisionDeadline } from '../services/decisionDeadline';
   import {
     actionOnSpeechStart,
@@ -56,6 +58,8 @@
   } from '../services/callFlow';
   import { EchoFloor, rmsDbFromAudioLevel } from '../services/echoFloor';
   import { CaptureFloor, rmsDbFromSamples } from '../services/captureFloor';
+  import { captureFloorLive, updateCaptureFloorLive } from '../stores/captureFloorLive.svelte';
+  import { DevRecorder } from '../services/devRecorder';
   import {
     callSettings,
     type EarMode,
@@ -73,9 +77,13 @@
   const LIVE_EMPTY_FALLBACK = false;
   const EARLY_ENDPOINT_PUNCTUATION = /[။!?.]$/;
   /** Nova's volume while a possible interruption is being confirmed. */
-  const DUCK_VOLUME = 0.65;
+  const DUCK_VOLUME = 0.85;
   const SMART_BASE_GAIN = 1.15;
   const SMART_DECISION_MS = 4_000;
+  /** Classifiers only need the latest exchange; the full history made them slow enough to time out. */
+  const CLASSIFIER_HISTORY_TURNS = 6;
+  /** No answer token this long after the request: give up instead of hanging on "thinking". */
+  const ANSWER_FIRST_TOKEN_MS = 15_000;
   /** Phone only: short spoken-style answers. Sent as the 3rd (systemPrompt) argument; Chat is unaffected. */
   const PHONE_SYSTEM_PROMPT =
     'You are in a live voice phone call. Reply in the same language the user speaks. ' +
@@ -83,7 +91,7 @@
     'Keep answers short and conversational (one to three sentences) unless asked for detail. ' +
     'Write plain spoken text only: no Markdown, no bullet lists, no headings, no emoji, no code blocks. ' +
     'If the user continues or corrects an earlier message that was not answered yet, answer the combined request. ' +
-    'Lines beginning "[overheard, not addressed to you]" are session memory only; use them only if the user asks about them. ' +
+    'Background notes listed after these instructions are session memory only: never read them aloud or answer them, and use them only if the user asks about them. ' +
     'An assistant message ending with [interrupted by the user] was cut off while speaking; do not repeat what was already said unless asked, answer the newest message directly, and continue from where it stopped when asked.';
   const SMART_CLASSIFIER_PROMPT =
     'You are a smart barge-in classifier for a live phone call. ' +
@@ -162,6 +170,10 @@
     autoMode: voiceSettings.captureFloorAuto,
     agcEnabled: voiceSettings.autoGainControl,
   });
+  const devRecorder = new DevRecorder(async (command, bytes, options) => {
+    const { invoke } = await import('@tauri-apps/api/core');
+    return invoke(command, bytes as Uint8Array, options as { headers: HeadersInit });
+  });
   const smartBarge = new SmartBargeIn({ confirmMs: 280, maxStreams: 6 });
   const smartV2 = new SmartBargeV2();
   const smartDucker = new TtsDuckingController({ duckGain: DUCK_VOLUME, rampMs: 120 });
@@ -176,6 +188,9 @@
   let startedSentences: string[] = [];
   let spokenAnswers: SpokenAnswer[] = [];
   let lastTtsEndedAt = 0;
+  let lastUtteranceLevel: import('../services/sileroVad').UtteranceLevelInfo | null = null;
+  let utteranceTtsOverlap = false;
+  let callRecorderStarted = false;
   let previousOnSentence: typeof tts.onSentence = null;
   /** Quiet time the VAD waited before the last utterance ended (dev latency metrics only). */
   let lastQuietMs = 0;
@@ -203,8 +218,17 @@
   $effect(() => {
     const autoMode = voiceSettings.captureFloorAuto;
     const thresholdDb = voiceSettings.captureFloorDb;
-    if (autoMode) captureFloor.setAutoMode(true);
-    else captureFloor.setManualThresholdDb(thresholdDb);
+    const calibratedDb = voiceSettings.calibratedCaptureFloorDb;
+    if (autoMode) {
+      captureFloor.setAutoMode(true);
+      captureFloor.setRangeFloorDb(null);
+    } else if (calibratedDb !== null) {
+      captureFloor.setAutoMode(false);
+      captureFloor.setRangeFloorDb(calibratedDb);
+    } else {
+      captureFloor.setManualThresholdDb(thresholdDb);
+      captureFloor.setRangeFloorDb(null);
+    }
   });
 
   $effect(() => {
@@ -237,6 +261,8 @@
   });
 
   async function startCall(resetConversation = true) {
+    captureFloorLive.inCall = true;
+    callRecorderStarted = devRecorder.enabled;
     const generation = ++callGeneration;
     resetCloudStt();
     resetDirectAudio();
@@ -259,7 +285,10 @@
         if (smartDebug) {
           smartDebug = { ...smartDebug, tts: 'error', error: message };
         }
-        smartDucker.restore((gain, rampMs) => tts.setGain(gain, rampMs), !smartV2.hasPendingTurns());
+        smartDucker.restore(
+          (gain, rampMs) => tts.setGain(gain, rampMs),
+          !smartV2.hasPendingTurns(),
+        );
       };
     }
     carryAudio = null;
@@ -297,7 +326,7 @@
         smartTurnStarted = true;
       }
       startedSentences.push(event.text);
-      spokenAnswers = [...spokenAnswers, { text: event.text, at: performance.now() }].slice(-2);
+      spokenAnswers = [...spokenAnswers, { text: event.text, at: performance.now() }].slice(-4);
       markOnce('first_audio');
       completeTurn();
     };
@@ -330,28 +359,7 @@
       }
       microphone = stream;
       await applyMicrophoneSettings();
-      trackEndedCleanups = [];
-      for (const track of stream.getAudioTracks?.() ?? []) {
-        if (typeof track.addEventListener !== 'function') continue;
-        const onTrackEnded = () => {
-          if (!isCurrentCall(generation)) return;
-          errorMessage = 'မိုက်ခရိုဖုန်း ချိတ်ဆက်မှု ပြတ်တောက်သွားပါသည်။';
-          smartDucker.restore((gain, rampMs) => tts.setGain(gain, rampMs));
-          if (smartDebug) {
-            smartDebug = {
-              ...smartDebug,
-              status: 'mic-disconnected',
-              tts: 'restored',
-              error: errorMessage,
-              isPending: false,
-            };
-          }
-          phase = 'error';
-          releaseAudio();
-        };
-        track.addEventListener('ended', onTrackEnded);
-        trackEndedCleanups.push(() => track.removeEventListener('ended', onTrackEnded));
-      }
+      attachTrackEndedHandlers(stream, generation);
       // Open the Live STT socket while the audio graph starts, so the first utterance does not pay for it.
       if (voiceSettings.sttMode === 'live') void warmupLiveStt();
 
@@ -465,6 +473,29 @@
         }
       },
       onUtterance: (pcm) => {
+        const level = lastUtteranceLevel;
+        void devRecorder.saveUtterance(pcm, {
+          timestamp: new Date().toISOString(),
+          durationMs: pcm.length / SAMPLE_RATE * 1000,
+          levels: level ? {
+            voicedMs: level.voicedMs,
+            windowP10: level.windowP10Db,
+            windowMedian: level.windowMedianDb,
+            peak: level.peakDb,
+            noise: level.noiseDb,
+            snr: level.snrDb,
+            floor: level.floorDb,
+          } : {},
+          effectiveFloorDb: captureFloor.getEffectiveThresholdDb(),
+          noiseDb: captureFloor.getNoiseDb(),
+          ttsOverlap: utteranceTtsOverlap || tts.isSpeaking,
+          agcEnabled: voiceSettings.autoGainControl,
+          echoCancellation: true,
+          noiseSuppression: true,
+          micDeviceId: voiceSettings.microphoneDeviceId,
+        });
+        utteranceTtsOverlap = false;
+        lastUtteranceLevel = null;
         if (
           callSettings.bargeInMode === 'smart' &&
           shouldFinishShadowCapture(
@@ -489,6 +520,7 @@
         void processUtterance(pcm, SAMPLE_RATE, generation, stream);
       },
       onUtteranceLevel: (info) => {
+        lastUtteranceLevel = info;
         const label: CaptureEvent['label'] = info.voicedMs >= 240 ? '✓heard' : '✗ignored';
         const detail =
           `voice p10/median ${info.windowP10Db.toFixed(1)}/${info.windowMedianDb.toFixed(1)} dBFS · ` +
@@ -549,24 +581,25 @@
   }
 
   function getCaptureFloorDb(): number | null {
-    if (
-      !voiceSettings.captureFloorEnabled ||
-      voiceSettings.captureFloorCalibrationInvalidated
-    ) {
+    if (!voiceSettings.captureFloorEnabled || voiceSettings.captureFloorCalibrationInvalidated) {
       return null;
     }
-    return voiceSettings.captureFloorDb;
+    return captureFloor.getEffectiveThresholdDb();
   }
 
   function handleSamples(samples: Float32Array, sampleRate: number, generation: number) {
     const rmsDb = rmsDbFromSamples(samples);
-    captureFloor.step(rmsDb, performance.now(), 1);
-    const autoNoiseFloor = Math.min(-10, Math.max(-70, captureFloor.getThresholdDb()));
-    if (
-      voiceSettings.captureFloorAuto &&
-      Math.abs(autoNoiseFloor - voiceSettings.captureFloorDb) >= 0.1
-    ) {
-      voiceSettings.setAutoNoiseFloorDb(autoNoiseFloor);
+    const now = performance.now();
+    if (!silero) {
+      captureFloor.setFrozen(tts.isSpeaking || (lastTtsEndedAt > 0 && now - lastTtsEndedAt < 400));
+      captureFloor.step(rmsDb, now, null);
+      updateCaptureFloorLive(captureFloor.getEffectiveThresholdDb(), captureFloor.getNoiseDb(), now);
+      devRecorder.recordTimelineSample(
+        rmsDb,
+        captureFloor.getNoiseDb(),
+        captureFloor.getEffectiveThresholdDb(),
+        rmsDb >= captureFloor.getEffectiveThresholdDb(),
+      );
     }
     audioDb = rmsDb;
     audioLevel = Math.min(1, 10 ** (rmsDb / 20));
@@ -594,15 +627,17 @@
       carryAudio = null;
       void processUtterance(audio, SAMPLE_RATE, generation);
     } else if (carryText) {
-      // Text only: no audio to transcribe, processUtterance sends carryText as the message.
-      void processUtterance(new Float32Array(0), SAMPLE_RATE, generation);
+      // Text only: no audio to transcribe. Clear it first so an empty result cannot loop forever.
+      const text = carryText;
+      carryText = '';
+      void processUtterance(new Float32Array(0), SAMPLE_RATE, generation, null, text);
     }
   }
 
   /** The user started talking (Silero only). Merge with an utterance that is still being processed. */
   function handleSpeechStart() {
     const action = actionOnSpeechStart(phase);
-    if (action === 'merge-audio' && inflightPcm) {
+    if (action === 'merge-audio' && inflightPcm && inflightPcm.length > 0) {
       // Still turning speech into text: stop that request and send both utterances as one audio.
       carryAudio = inflightPcm;
       count('turn_merged_audio');
@@ -664,8 +699,18 @@
   }
 
   function handleVadFrame(info: VadFrameInfo, generation: number) {
-    lastQuietMs = info.quietMs;
     const now = performance.now();
+    if (tts.isSpeaking) utteranceTtsOverlap = true;
+    captureFloor.setFrozen(tts.isSpeaking || (lastTtsEndedAt > 0 && now - lastTtsEndedAt < 400));
+    captureFloor.step(info.rmsDb, now, info.rawProb);
+    updateCaptureFloorLive(captureFloor.getEffectiveThresholdDb(), captureFloor.getNoiseDb(), now);
+    devRecorder.recordTimelineSample(
+      info.rmsDb,
+      captureFloor.getNoiseDb(),
+      captureFloor.getEffectiveThresholdDb(),
+      info.gateOpen,
+    );
+    lastQuietMs = info.quietMs;
     if (
       callSettings.bargeInMode === 'smart' &&
       (phase === 'speaking' || smartBarge.isMerging(now))
@@ -753,6 +798,8 @@
     if (!alreadyStopped && (phase === 'speaking' || tts.isSpeaking)) {
       interruptSpeaking(generation, targetSession);
     }
+    // "stop" / "wait": do not resurrect an unheard question that interruptSpeaking carried.
+    if (stop.matched) carryText = '';
     tts.setGain(SMART_BASE_GAIN);
     const rest = stop.matched ? stop.remainder.trim() : transcript;
     smartBarge.decide('interrupt');
@@ -772,11 +819,7 @@
     if (rest) await processUtterance(pcm, SAMPLE_RATE, generation, null, rest);
   }
 
-  async function finishShadowCapture(
-    pcm: Float32Array,
-    generation: number,
-    turnId: number,
-  ) {
+  async function finishShadowCapture(pcm: Float32Array, generation: number, turnId: number) {
     const stream = shadowLiveStream;
     shadowLiveStream = null;
     shadowStreamTurnId = 0;
@@ -874,11 +917,7 @@
     await decideSmartTranscript(transcript, generation, turnId);
   }
 
-  async function decideSmartTranscript(
-    transcript: string,
-    generation: number,
-    turnId: number,
-  ) {
+  async function decideSmartTranscript(transcript: string, generation: number, turnId: number) {
     smartV2.classifying(turnId);
     smartDebug = {
       turnId,
@@ -914,7 +953,7 @@
             deadline.resolve();
           }
         },
-        history,
+        history.slice(-CLASSIFIER_HISTORY_TURNS),
         {
           systemPrompt: SMART_CLASSIFIER_PROMPT,
           signal: controller.signal,
@@ -922,7 +961,11 @@
         },
       );
     } catch (error) {
-      if (stale()) return;
+      if (stale()) {
+        smartV2.releaseTurn(turnId);
+        restoreDuckingIfIdle(turnId);
+        return;
+      }
       count('classifier_failure');
       classificationError = controller.signal.aborted
         ? 'Classifier timed out; preserve transcript without interrupting.'
@@ -1019,11 +1062,7 @@
     await answerSmartTranscript(transcript, generation, turnId);
   }
 
-  async function answerSmartTranscript(
-    transcript: string,
-    generation: number,
-    turnId: number,
-  ) {
+  async function answerSmartTranscript(transcript: string, generation: number, turnId: number) {
     if (!smartV2.answering(turnId)) return;
     pendingAnswerUtterances.delete(turnId);
     for (const [otherTurnId, otherCtrl] of classifierControllers.entries()) {
@@ -1037,6 +1076,8 @@
     if (phase === 'speaking' || tts.isSpeaking) {
       interruptSpeaking(generation, targetTtsSession);
     }
+    // interruptSpeaking may carry an unheard question; this answer already includes it as context.
+    carryText = '';
     startedSentences = [];
     const answerTurn = turns.begin();
     const answerController = new AbortController();
@@ -1068,6 +1109,11 @@
     let shown = '';
     const live = () =>
       isCurrentCall(generation) && smartV2.isCurrent(turnId) && answerTurn.isCurrent();
+    const answerGuard = createAnswerGuard();
+    const showAnswerRaw = (chunk: string) => {
+      const text = answerGuard.push(chunk);
+      showAnswer(text);
+    };
     const showAnswer = (text: string) => {
       if (!text || !live()) return;
       shown += text;
@@ -1078,18 +1124,25 @@
       );
     };
 
+    const answerFirstToken = createFirstTokenGuard(answerController.signal, ANSWER_FIRST_TOKEN_MS);
     try {
       count('chat_request');
       await chatService.sendMessageStream(
         `Latest user utterance: ${transcript}\nPrevious user question: ${previousQuestion}\nPrevious Nova answer: ${previousAnswer}`,
-        showAnswer,
+        (chunk: string) => {
+          answerFirstToken.touch();
+          showAnswerRaw(chunk);
+        },
         history,
         {
           systemPrompt: phoneSystemPrompt(),
-          signal: answerController.signal,
+          signal: answerFirstToken.signal,
           minimalThinking: true,
         },
       );
+      if (answerFirstToken.timedOut() && !shown.trim()) {
+        throw new Error('Gemini က အချိန်မီ အဖြေမပေးလို့ ရပ်လိုက်ပါတယ်။');
+      }
     } catch (error) {
       if (!live()) return;
       count('answer_failure');
@@ -1112,11 +1165,13 @@
         };
       }
     } finally {
+      answerFirstToken.dispose();
       if (classifierControllers.get(turnId) === answerController) {
         classifierControllers.delete(turnId);
       }
     }
     if (!live()) return;
+    showAnswer(answerGuard.flush());
     await tts.flush();
     if (!live()) return;
     lastTtsEndedAt = performance.now();
@@ -1208,6 +1263,11 @@
     }
   }
 
+  /** Re-reads `phase` so TypeScript does not narrow it across awaits. */
+  function currentPhase(): typeof phase {
+    return phase;
+  }
+
   function isCurrentCall(generation: number): boolean {
     return generation === callGeneration && uiState.isVoiceCallOpen;
   }
@@ -1274,7 +1334,7 @@
               overheardLines: overheard.lines(),
             }),
             onChunk,
-            history,
+            history.slice(-CLASSIFIER_HISTORY_TURNS),
             {
               systemPrompt: EAR_CLASSIFIER_PROMPT,
               signal: controller.signal,
@@ -1282,7 +1342,10 @@
             },
           ),
         )
-        .then(() => finish(), (error) => finish(errorText(error)));
+        .then(
+          () => finish(),
+          (error) => finish(errorText(error)),
+        );
     });
   }
 
@@ -1373,9 +1436,17 @@
       let assistantIndex = -1;
       let answer = '';
       let transcript = '';
+      const answerGuard = createAnswerGuard();
       const callbacks = {
-        onTranscript: (text: string) => {
+        onTranscript: (rawText: string) => {
           if (!isLive()) return '';
+          // STT / direct audio can return markers such as "<snort>" or "[noise]": not speech.
+          const text = cleanSttTranscript(rawText);
+          if (!isMeaningfulTranscript(text)) {
+            count('nonspeech_dropped');
+            phase = 'listening';
+            return '';
+          }
           const now = performance.now();
           if (
             (phase === 'speaking' || now - lastTtsEndedAt <= 3_000) &&
@@ -1400,8 +1471,10 @@
           since('utterance_end', 'stt_done');
           return transcript;
         },
-        onAnswer: (chunk: string) => {
+        onAnswer: (rawChunk: string) => {
           if (!isLive() || assistantIndex < 0) return;
+          const chunk = answerGuard.push(rawChunk);
+          if (!chunk) return;
           answer += chunk;
           currentAnswerText = answer;
           messages = messages.map((message, index) =>
@@ -1421,14 +1494,14 @@
       let liveFallbackNote = '';
       let liveTranscript = '';
       let liveFailed = false;
-      if (voiceSettings.sttMode === 'live' && transcriptOverride) {
-        liveTranscript = transcriptOverride;
+      if (transcriptOverride) {
+        liveTranscript = cleanSttTranscript(transcriptOverride);
       } else if (voiceSettings.sttMode === 'live') {
         try {
           const live = liveStream
             ? await liveStream.finish(turn.signal)
             : await liveStt.transcribe(pcm, sampleRate, turn.signal);
-          liveTranscript = live.text;
+          liveTranscript = cleanSttTranscript(live.text);
           recordLiveTurn({
             model: live.model,
             connectMs: live.connectMs,
@@ -1461,7 +1534,10 @@
         phaseAtStart === 'listening'
       ) {
         const route = await routeIdleUtterance(liveTranscript, turn, generation);
-        if (route !== 'answer') return;
+        if (route !== 'answer') {
+          if (isCurrentCall(generation) && currentPhase() === 'classifying') phase = 'listening';
+          return;
+        }
       }
 
       const result = liveTranscript.trim()
@@ -1470,11 +1546,31 @@
             if (!transformed) return { transcript: '', answer: '', note: liveFallbackNote };
             if (!isLive()) return { transcript: '', answer: '', note: liveFallbackNote };
             count('chat_request');
-            await chatService.sendMessageStream(transcript, callbacks.onAnswer, history, {
-              systemPrompt: phoneSystemPrompt(),
-              signal: turn.signal,
-              minimalThinking: true,
-            });
+            const guard = createFirstTokenGuard(turn.signal, ANSWER_FIRST_TOKEN_MS);
+            try {
+              await chatService.sendMessageStream(
+                transcript,
+                (chunk: string) => {
+                  guard.touch();
+                  callbacks.onAnswer(chunk);
+                },
+                history,
+                {
+                  systemPrompt: phoneSystemPrompt(),
+                  signal: guard.signal,
+                  minimalThinking: true,
+                },
+              );
+            } catch (error) {
+              if (guard.timedOut())
+                throw new Error('Gemini က အချိန်မီ အဖြေမပေးလို့ ရပ်လိုက်ပါတယ်။');
+              throw error;
+            } finally {
+              guard.dispose();
+            }
+            if (guard.timedOut() && !answer.trim()) {
+              throw new Error('Gemini က အချိန်မီ အဖြေမပေးလို့ ရပ်လိုက်ပါတယ်။');
+            }
             return { transcript, answer, note: liveFallbackNote };
           })()
         : await directAudio.answer(pcm, sampleRate, {
@@ -1485,6 +1581,8 @@
             callbacks,
           });
       if (!isLive()) return;
+      const tail = answerGuard.flush();
+      if (tail) callbacks.onAnswer(tail);
       if (!transcript) transcript = result.transcript;
       errorMessage = [liveFallbackNote, result.note].filter(Boolean).join(' ');
       if (!transcript) {
@@ -1522,6 +1620,14 @@
       tts.stop();
       resetDetectors();
       errorMessage = errorText(error);
+      const emptyIndex = turnAssistantIndex;
+      if (
+        emptyIndex >= 0 &&
+        messages[emptyIndex]?.role === 'assistant' &&
+        !messages[emptyIndex].text.trim()
+      ) {
+        messages = messages.filter((_, index) => index !== emptyIndex);
+      }
       phase = 'listening';
     }
   }
@@ -1533,8 +1639,8 @@
   }
 
   function phoneSystemPrompt(): string {
-    const lines = overheard.lines();
-    return lines.length ? `${PHONE_SYSTEM_PROMPT}\n${lines.join('\n')}` : PHONE_SYSTEM_PROMPT;
+    const block = overheard.promptBlock();
+    return block ? `${PHONE_SYSTEM_PROMPT}\n${block}` : PHONE_SYSTEM_PROMPT;
   }
 
   function releaseAudio() {
@@ -1571,6 +1677,77 @@
     }
   }
 
+  function attachTrackEndedHandlers(stream: MediaStream, generation: number) {
+    trackEndedCleanups.forEach((cleanup) => cleanup());
+    trackEndedCleanups = [];
+    for (const track of stream.getAudioTracks?.() ?? []) {
+      if (typeof track.addEventListener !== 'function') continue;
+      const onTrackEnded = () => {
+        if (!isCurrentCall(generation)) return;
+        // Stop everything in flight so a finishing turn cannot overwrite the error phase.
+        turns.cancel();
+        tts.stop();
+        cancelActiveLiveStream();
+        cancelShadowLiveStream();
+        smartDucker.cancel();
+        errorMessage = 'မိုက်ခရိုဖုန်း ချိတ်ဆက်မှု ပြတ်တောက်သွားပါသည်။';
+        smartDucker.restore((gain, rampMs) => tts.setGain(gain, rampMs));
+        if (smartDebug) {
+          smartDebug = {
+            ...smartDebug,
+            status: 'mic-disconnected',
+            tts: 'restored',
+            error: errorMessage,
+            isPending: false,
+          };
+        }
+        phase = 'error';
+        releaseAudio();
+      };
+      track.addEventListener('ended', onTrackEnded);
+      trackEndedCleanups.push(() => track.removeEventListener('ended', onTrackEnded));
+    }
+  }
+
+  /** Swap the capture device mid-call: new stream, same worklet/processor, old tracks stopped. */
+  async function restartMicrophone(deviceId: string, agcEnabled: boolean): Promise<boolean> {
+    const generation = callGeneration;
+    const context = audioContext;
+    if (!context || !source || !navigator.mediaDevices?.getUserMedia) return false;
+    let stream: MediaStream | null = null;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: agcEnabled,
+          sampleRate: SAMPLE_RATE,
+          deviceId: { exact: deviceId },
+        },
+      });
+      const target = workletNode ?? processor;
+      if (!isCurrentCall(generation) || context !== audioContext || !target || !source) {
+        stream.getTracks().forEach((track) => track.stop());
+        return false;
+      }
+      const previous = microphone;
+      source.disconnect();
+      const next = context.createMediaStreamSource(stream);
+      next.connect(target);
+      source = next;
+      microphone = stream;
+      attachTrackEndedHandlers(stream, generation);
+      previous?.getTracks().forEach((track) => track.stop());
+      count('mic_device_switched');
+      return true;
+    } catch (error) {
+      stream?.getTracks().forEach((track) => track.stop());
+      console.warn('Unable to switch microphone device', error);
+      errorMessage = 'မိုက်ခရိုဖုန်း အသစ်သို့ မပြောင်းနိုင်ပါ — အရင် device ကိုပဲ ဆက်သုံးနေပါသည်။';
+      return false;
+    }
+  }
+
   async function applyMicrophoneSettings(
     deviceId = voiceSettings.microphoneDeviceId,
     agcEnabled = voiceSettings.autoGainControl,
@@ -1580,6 +1757,12 @@
       typeof microphone.getAudioTracks === 'function'
         ? microphone.getAudioTracks()
         : microphone.getTracks();
+    // A running track cannot change its source with applyConstraints; open the new device instead.
+    const currentDeviceId =
+      typeof tracks[0]?.getSettings === 'function' ? tracks[0].getSettings().deviceId : undefined;
+    if (deviceId && currentDeviceId && currentDeviceId !== deviceId) {
+      if (await restartMicrophone(deviceId, agcEnabled)) return;
+    }
     for (const track of tracks) {
       try {
         if (typeof track.applyConstraints === 'function') {
@@ -1587,15 +1770,12 @@
             echoCancellation: true,
             noiseSuppression: true,
             autoGainControl: agcEnabled,
-            ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
           });
         }
         if (typeof track.getSettings === 'function') {
           const settings = track.getSettings();
           const actualAgc =
-            typeof settings.autoGainControl === 'boolean'
-              ? settings.autoGainControl
-              : agcEnabled;
+            typeof settings.autoGainControl === 'boolean' ? settings.autoGainControl : agcEnabled;
           if (actualAgc !== agcEnabled) {
             captureFloor.setAgcEnabled(actualAgc);
             voiceSettings.setAutoGainControl(actualAgc);
@@ -1608,6 +1788,11 @@
   }
 
   function stopCall() {
+    captureFloorLive.inCall = false;
+    if (callRecorderStarted) {
+      callRecorderStarted = false;
+      void devRecorder.endCall({});
+    }
     callGeneration += 1;
     turns.cancel();
     cancelActiveLiveStream();
@@ -1682,6 +1867,9 @@
 
 <ChatWindow title="PHONE" isVisible={uiState.isVoiceCallOpen} onClose={closeCall}>
   <section class="call-panel" aria-label="အသံဖြင့် စကားပြောမည်">
+    {#if devRecorder.enabled}
+      <span class="dev-rec-badge" role="status" aria-label="Recording every microphone utterance">REC</span>
+    {/if}
     <div
       class="waveform"
       class:listening={phase === 'listening'}
@@ -1719,15 +1907,18 @@
           {:else}
             (confidence unavailable)
           {/if}
-          {#if earDebug.verdict.failedOpen} · failed open{/if}
+          {#if earDebug.verdict.failedOpen}
+            · failed open{/if}
           · {earDebug.transcript} — {earDebug.verdict.reason}<br />
         {/if}
         {#each captureEvents as event}
-          {event.label} · {event.detail}{#if event.transcript} · {event.transcript}{/if}<br />
+          {event.label} · {event.detail}{#if event.transcript}
+            · {event.transcript}{/if}<br />
         {/each}
         {#if smartDebug}
           turn #{smartDebug.turnId} · {smartDebug.state} · {smartDebug.status} · TTS {smartDebug.tts}
-          {#if smartDebug.isPending} · pending{/if}<br />
+          {#if smartDebug.isPending}
+            · pending{/if}<br />
           {#if smartDebug.transcript}
             [{smartDebug.sourceKind}] {smartDebug.transcript}<br />
           {/if}
@@ -1736,7 +1927,8 @@
             {#if smartDebug.confidence !== undefined}
               ({Math.round(smartDebug.confidence * 100)}%)
             {/if}
-            {#if smartDebug.nextAction} → {smartDebug.nextAction}{/if}
+            {#if smartDebug.nextAction}
+              → {smartDebug.nextAction}{/if}
             <br />
           {/if}
           {#if smartDebug.reason}reason: {smartDebug.reason}<br />{/if}
@@ -1744,10 +1936,13 @@
           {#if smartDebug.memoryPreview}{smartDebug.memoryPreview}<br />{/if}
         {/if}
         {#if dryRunPreviews.length > 0}
-          dry-run preview ({dryRunPreviews.length}): {dryRunPreviews[dryRunPreviews.length - 1].text}<br />
+          dry-run preview ({dryRunPreviews.length}): {dryRunPreviews[dryRunPreviews.length - 1]
+            .text}<br />
         {/if}
         {#if overheardEntries.length > 0}
-          overheard memory ({overheardEntries.length}): {overheardEntries[overheardEntries.length - 1].text}
+          overheard memory ({overheardEntries.length}): {overheardEntries[
+            overheardEntries.length - 1
+          ].text}
         {/if}
       </div>
     {/if}
@@ -1791,6 +1986,20 @@
 </ChatWindow>
 
 <style>
+  .dev-rec-badge {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    z-index: 4;
+    border: 1px solid #ff6b6b;
+    border-radius: 4px;
+    background: #b31220;
+    color: white;
+    padding: 3px 6px;
+    font-size: 0.68rem;
+    font-weight: 800;
+    letter-spacing: 1px;
+  }
   .call-panel {
     flex: 1;
     min-height: 0;

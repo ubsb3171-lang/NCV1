@@ -10,7 +10,7 @@ export class TtsDuckingController {
   private readonly rampMs: number;
 
   constructor(options: TtsDuckingOptions = {}) {
-    this.duckGain = options.duckGain ?? 0.65;
+    this.duckGain = options.duckGain ?? 0.85;
     this.rampMs = options.rampMs ?? 120;
   }
 

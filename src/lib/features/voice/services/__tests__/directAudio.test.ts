@@ -80,6 +80,43 @@ describe('directAudio', () => {
   const localResult = { transcript: 'local', answer: 'fallback', source: 'local' as const };
   const quotaError = () => Object.assign(new Error('quota'), { status: 429 });
 
+  it('ignores an echoed copy of the format instructions and uses the real U:/A: lines', async () => {
+    const generate = vi
+      .fn<DirectGenerate>()
+      .mockResolvedValue(
+        streamOf(
+          'Return exactly two lines in this format:\nU: <transcript>\nA: <answer>\n',
+          'U: hello\nA: Hi there',
+        ),
+      );
+    const onAnswer = vi.fn();
+    const direct = createDirectAudio({ generate, local: vi.fn() });
+
+    await expect(
+      direct.answer(new Float32Array(16000).fill(0.2), 16000, { callbacks: { onAnswer } }),
+    ).resolves.toEqual({ transcript: 'hello', answer: 'Hi there', source: 'cloud' });
+    expect(onAnswer.mock.calls.map(([text]) => text).join('')).toBe('Hi there');
+  });
+
+  it('answers locally when the model only echoes the instructions as the "transcript"', async () => {
+    const generate = vi
+      .fn<DirectGenerate>()
+      .mockResolvedValue(
+        streamOf(
+          'U: Transcribe the speech in its original language. Return exactly two lines in this format:\n',
+          'U: <transcript>\n<answer>00:00:15\nA: junk',
+        ),
+      );
+    const local = vi.fn().mockResolvedValue({ transcript: 'local', answer: 'ok', source: 'local' });
+    const onAnswer = vi.fn();
+    const direct = createDirectAudio({ generate, local });
+
+    await expect(
+      direct.answer(new Float32Array(16000).fill(0.2), 16000, { callbacks: { onAnswer } }),
+    ).resolves.toMatchObject({ source: 'local' });
+    expect(onAnswer).not.toHaveBeenCalledWith(expect.stringContaining('junk'));
+  });
+
   it('answers the turn locally on the first cloud failure instead of losing it', async () => {
     const generate = vi.fn<DirectGenerate>().mockRejectedValue(new Error('cloud failed'));
     const local = vi.fn().mockResolvedValue(localResult);

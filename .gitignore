@@ -42,3 +42,8 @@ models/
 playwright-report/
 test-results/
 src-tauri/resources/models/
+scripts/spk-spike/data/
+scripts/spk-spike/models/
+scripts/spk-spike/results/
+scripts/spk-spike/__pycache__/
+*.pyc

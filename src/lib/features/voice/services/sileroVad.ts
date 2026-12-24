@@ -39,6 +39,8 @@ export interface VadFrameInfo {
   /** ms of consecutive non-voiced audio at the end (0 while talking) */
   quietMs: number;
   prob: number;
+  /** Ungated speech probability from Silero, even when the capture gate closes. */
+  rawProb: number;
   /** RMS level for this 32 ms frame, in dBFS. */
   rmsDb: number;
   windowDb: number;
@@ -306,9 +308,9 @@ export class SileroVad {
         this.voicedFrames = this.voicedRun;
         this.quietFrames = 0;
         this.o.onSpeechStart?.(this.joinFrames(this.buffer));
-        this.emitFrame(prob);
+        this.emitFrame(prob, rawProb);
       } else {
-        this.emitFrame(prob);
+        this.emitFrame(prob, rawProb);
       }
       return;
     }
@@ -324,7 +326,7 @@ export class SileroVad {
     } else {
       this.quietFrames++;
     }
-    this.emitFrame(prob);
+    this.emitFrame(prob, rawProb);
 
     const targetSilenceMs =
       this.voicedFrames * FRAME_MS <= shortUtteranceMs
@@ -338,7 +340,7 @@ export class SileroVad {
     }
   }
 
-  private emitFrame(prob: number): void {
+  private emitFrame(prob: number, rawProb: number): void {
     const frame = this.speaking ? this.buffer.at(-1) : this.ring.at(-1);
     let sum = 0;
     if (frame) {
@@ -351,6 +353,7 @@ export class SileroVad {
       voicedMs: this.speaking ? this.voicedFrames * FRAME_MS : 0,
       quietMs: this.speaking ? this.quietFrames * FRAME_MS : 0,
       prob,
+      rawProb,
       rmsDb,
       windowDb: this.lastWindowDb,
       gateOpen: this.lastGateOpen,
@@ -370,6 +373,7 @@ export class SileroVad {
         voicedMs: 0,
         quietMs: 0,
         prob: 0,
+        rawProb: 0,
         rmsDb: -120,
         windowDb: this.lastWindowDb,
         gateOpen: this.lastGateOpen,
@@ -383,6 +387,7 @@ export class SileroVad {
       voicedMs: 0,
       quietMs: 0,
       prob: 0,
+      rawProb: 0,
       rmsDb: -120,
       windowDb: this.lastWindowDb,
       gateOpen: this.lastGateOpen,

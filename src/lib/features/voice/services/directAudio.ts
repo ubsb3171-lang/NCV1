@@ -67,6 +67,13 @@ export type LocalDirectFallback = (
   options: DirectAudioOptions,
 ) => Promise<DirectAudioResult>;
 
+/** The model sometimes "transcribes" the instructions themselves or leaves format placeholders. */
+export function isPromptEcho(text: string): boolean {
+  return /<\s*(?:transcript|answer)\s*>|Return exactly two lines|Transcribe the speech in its original language/iu.test(
+    text,
+  );
+}
+
 export function createDirectAudio(deps: {
   generate: DirectGenerate;
   local: LocalDirectFallback;
@@ -97,13 +104,20 @@ export function createDirectAudio(deps: {
   }
 
   function parsePartial(text: string): { transcript: string; answer: string } {
-    const u = text.indexOf('U:');
-    const a = text.indexOf('A:', u + 2);
-    if (u < 0 || a < 0) return { transcript: '', answer: '' };
-    return {
-      transcript: text.slice(u + 2, a).trim(),
-      answer: text.slice(a + 2).trimStart(),
-    };
+    // Use the LAST "U:" line that has an "A:" after it, so an echoed copy of the format
+    // instructions ("U: <transcript> / A: <answer>") can never be taken for the real reply.
+    const uLines = [...text.matchAll(/(?:^|\n)[ \t]*U:[ \t]*/g)];
+    for (let i = uLines.length - 1; i >= 0; i--) {
+      const start = (uLines[i].index ?? 0) + uLines[i][0].length;
+      const rest = text.slice(start);
+      const a = /\n[ \t]*A:[ \t]*/.exec(rest) ?? /[ \t]A:[ \t]*/.exec(rest);
+      if (!a) continue;
+      const transcript = rest.slice(0, a.index).trim();
+      const answer = rest.slice(a.index + a[0].length).trimStart();
+      if (isPromptEcho(transcript) || !transcript) continue;
+      return { transcript, answer };
+    }
+    return { transcript: '', answer: '' };
   }
 
   function parseFinal(text: string): { transcript: string; answer: string } {
