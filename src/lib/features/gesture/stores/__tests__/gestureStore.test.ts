@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { draggable } from '$lib/actions/draggable';
+import { GESTURE_CONFIG } from '../../config/gestureConfig';
 import { gestureStore } from '../gestureStore.svelte';
 
 const originalElementFromPoint = document.elementFromPoint;
@@ -783,12 +784,27 @@ describe('gesture store mouse activity tracking', () => {
 
       now.mockReturnValue(1100);
       sendLandmarks(worker, [createOpenHandLandmarks(0.6)]);
+      expect(pointerUp).not.toHaveBeenCalled();
+      expect(card.style.width).toBe('110px');
+      expect(card.style.height).toBe('55px');
+
+      now.mockReturnValue(1150);
+      sendLandmarks(worker, [createFistLandmarks(0.6)]);
+      expect(card.style.width).toBe('110px');
+
+      now.mockReturnValue(1200);
+      sendLandmarks(worker, [createOpenHandLandmarks(0.6)]);
+      now.mockReturnValue(1200 + GESTURE_CONFIG.fist.releaseConfirmMs - 1);
+      sendLandmarks(worker, [createOpenHandLandmarks(0.6)]);
+      expect(pointerUp).not.toHaveBeenCalled();
+      now.mockReturnValue(1200 + GESTURE_CONFIG.fist.releaseConfirmMs);
+      sendLandmarks(worker, [createOpenHandLandmarks(0.6)]);
       expect(pointerUp).toHaveBeenCalledOnce();
       expect(card.style.width).toBe('200px');
       expect(card.style.height).toBe('100px');
       expect(card.style.transform).not.toBe('translate3d(0px, 100px, 0)');
 
-      now.mockReturnValue(1150);
+      now.mockReturnValue(1400);
       sendLandmarks(worker, [createFistLandmarks(0.6)]);
       expect(card.style.width).toBe('110px');
       gestureStore.stopGesture();
@@ -912,6 +928,37 @@ describe('gesture store mouse activity tracking', () => {
       expect(pointerUp).not.toHaveBeenCalled();
 
       now.mockReturnValue(1300);
+      sendHandedLandmarks(
+        worker,
+        [createFistLandmarks(0.6), createOpenHandLandmarks(edgePalmX)],
+        ['Left', 'Right'],
+      );
+      expect(pointerUp).not.toHaveBeenCalled();
+
+      now.mockReturnValue(1350);
+      sendHandedLandmarks(
+        worker,
+        [createFistLandmarks(0.6), createFistLandmarks(edgePalmX)],
+        ['Left', 'Right'],
+      );
+      expect(pointerUp).not.toHaveBeenCalled();
+      expect(card.style.width).toBe('110px');
+
+      now.mockReturnValue(1400);
+      sendHandedLandmarks(
+        worker,
+        [createFistLandmarks(0.6), createOpenHandLandmarks(edgePalmX)],
+        ['Left', 'Right'],
+      );
+      now.mockReturnValue(1400 + GESTURE_CONFIG.fist.releaseConfirmMs - 1);
+      sendHandedLandmarks(
+        worker,
+        [createFistLandmarks(0.6), createOpenHandLandmarks(edgePalmX)],
+        ['Left', 'Right'],
+      );
+      expect(pointerUp).not.toHaveBeenCalled();
+
+      now.mockReturnValue(1400 + GESTURE_CONFIG.fist.releaseConfirmMs);
       sendHandedLandmarks(
         worker,
         [createFistLandmarks(0.6), createOpenHandLandmarks(edgePalmX)],

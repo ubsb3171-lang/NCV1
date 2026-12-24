@@ -167,6 +167,7 @@ export const GESTURE_CONFIG = {
   fist: {
     maxExtendedFingers: 0,
     tolerance: 0.08,
+    releaseConfirmMs: 120,
   },
 } as const;
 

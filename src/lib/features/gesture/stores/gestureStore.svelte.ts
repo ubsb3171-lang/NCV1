@@ -279,6 +279,7 @@ const fistGrabTargets = new Map<
     handoffSide: HandSide | null;
     handoffNeedsClose: boolean;
     handoffMissingSince: number | null;
+    handoffOpenSince: number | null;
   }
 >();
 let pointerSide: HandSide | null = null;
@@ -537,11 +538,19 @@ function updateFistGrabHandoff(processedHands: ReadonlyMap<HandSide, ProcessedHa
     );
 
     if (grab.handoffNeedsClose) {
-      if (receivingHand.detection.isFist) grab.handoffNeedsClose = false;
+      if (receivingHand.detection.isFist) {
+        grab.handoffNeedsClose = false;
+        grab.handoffOpenSince = null;
+      }
     } else if (receivingHand.detection.isOpenHand && !receivingHand.detection.isPinching) {
-      const ownerMachine = stateMachines.get(grab.ownerSide);
-      endFistGrab(pointerId);
-      if (ownerMachine?.getState() === 'GRABBING') ownerMachine.reset();
+      grab.handoffOpenSince ??= now;
+      if (now - grab.handoffOpenSince >= GESTURE_CONFIG.fist.releaseConfirmMs) {
+        const ownerMachine = stateMachines.get(grab.ownerSide);
+        endFistGrab(pointerId);
+        if (ownerMachine?.getState() === 'GRABBING') ownerMachine.reset();
+      }
+    } else {
+      grab.handoffOpenSince = null;
     }
   }
 }
@@ -848,6 +857,7 @@ function beginFistGrab(side: HandSide) {
     handoffSide: null,
     handoffNeedsClose: false,
     handoffMissingSince: null,
+    handoffOpenSince: null,
   });
   cursorX = centerX;
   cursorY = centerY;

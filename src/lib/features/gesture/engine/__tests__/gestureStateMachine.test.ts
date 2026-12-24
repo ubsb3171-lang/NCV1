@@ -102,7 +102,7 @@ describe('GestureStateMachine', () => {
     expect(actions.some(({ type }) => type === 'DRAG_START')).toBe(false);
   });
 
-  it('grabs on a fist, follows it, and releases only when the hand opens', () => {
+  it('ignores brief open-hand flicker and releases after a stable open hand', () => {
     const actions: GestureActionEvent[] = [];
     const machine = new GestureStateMachine((action) => actions.push(action));
     const fist = (x: number) =>
@@ -122,6 +122,19 @@ describe('GestureStateMachine', () => {
     expect(actions.some(({ type }) => type === 'RESIZE_START')).toBe(false);
 
     machine.update(detection({ isOpenHand: true }), 1040);
+    expect(machine.getState()).toBe('GRABBING');
+    expect(actions.filter(({ type }) => type === 'GRAB_END')).toHaveLength(0);
+
+    machine.update(fist(0.6), 1100);
+    machine.update(detection({ isOpenHand: true }), 1120);
+    machine.update(
+      detection({ isOpenHand: true }),
+      1120 + GESTURE_CONFIG.fist.releaseConfirmMs - 1,
+    );
+    expect(machine.getState()).toBe('GRABBING');
+    expect(actions.filter(({ type }) => type === 'GRAB_END')).toHaveLength(0);
+
+    machine.update(detection({ isOpenHand: true }), 1120 + GESTURE_CONFIG.fist.releaseConfirmMs);
 
     expect(machine.getState()).toBe('DWELL_PENDING');
     expect(actions.filter(({ type }) => type === 'GRAB_END')).toHaveLength(1);

@@ -105,6 +105,8 @@ export class GestureStateMachine {
     y: 0,
   };
 
+  private grabReleaseStartTime: number | null = null;
+
   private lastClickTime: number | null = null;
 
   private clickCursorHistory: TimedPosition[] = [];
@@ -193,10 +195,16 @@ export class GestureStateMachine {
 
     if (this.state === 'GRABBING') {
       if (openHandRelease) {
-        this.onAction({ type: 'GRAB_END' });
-        this.transitionTo('HOVER');
-        this.startDwell(position, now);
-        return;
+        this.grabReleaseStartTime ??= now;
+        if (now - this.grabReleaseStartTime >= GESTURE_CONFIG.fist.releaseConfirmMs) {
+          this.grabReleaseStartTime = null;
+          this.onAction({ type: 'GRAB_END' });
+          this.transitionTo('HOVER');
+          this.startDwell(position, now);
+          return;
+        }
+      } else {
+        this.grabReleaseStartTime = null;
       }
 
       const dx = position.x - this.lastPosition.x;
@@ -292,6 +300,7 @@ export class GestureStateMachine {
     this.pinchStartTime = 0;
     this.middlePinchStartTime = null;
     this.middlePinchConsumed = false;
+    this.grabReleaseStartTime = null;
     this.clickCursorHistory = [];
 
     this.dwellPosition = {
