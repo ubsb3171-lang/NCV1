@@ -5,6 +5,7 @@ mod voice_audio;
 mod voice_stt;
 mod voice_tts;
 mod voice_vad;
+mod dev_recorder;
 
 #[cfg(all(
     feature = "gesture-web-tab-spike",
@@ -84,7 +85,11 @@ pub fn run() {
         voice_audio::audio_native_available,
         voice_audio::audio_native_start,
         voice_audio::audio_native_stop,
-        voice_audio::audio_native_push_render
+        voice_audio::audio_native_push_render,
+        dev_recorder::dev_rec_save,
+        dev_recorder::dev_rec_stats,
+        dev_recorder::dev_rec_open_dir,
+        dev_recorder::dev_rec_delete_all
     ]);
 
     #[cfg(not(all(
@@ -106,7 +111,11 @@ pub fn run() {
         voice_audio::audio_native_available,
         voice_audio::audio_native_start,
         voice_audio::audio_native_stop,
-        voice_audio::audio_native_push_render
+        voice_audio::audio_native_push_render,
+        dev_recorder::dev_rec_save,
+        dev_recorder::dev_rec_stats,
+        dev_recorder::dev_rec_open_dir,
+        dev_recorder::dev_rec_delete_all
     ]);
 
     builder
