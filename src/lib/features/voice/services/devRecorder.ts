@@ -31,6 +31,10 @@ export function devToolsAvailable(): boolean {
   return import.meta.env.DEV || import.meta.env.VITE_NOVA_DEV_TOOLS === '1';
 }
 
+export function isTauriContext(): boolean {
+  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+}
+
 export function readDevRecorderEnabled(): boolean {
   try {
     return localStorage.getItem(DEV_RECORDER_STORAGE_KEY) === 'true';
@@ -69,7 +73,10 @@ export class DevRecorder {
   }> = [];
   private timelineSecond = 0;
 
-  constructor(private readonly invoke: Invoke) {}
+  constructor(
+    private readonly invoke: Invoke,
+    private readonly available = devToolsAvailable() && isTauriContext(),
+  ) {}
 
   setEnabled(enabled: boolean): void {
     this.enabled = enabled;
@@ -135,7 +142,7 @@ export class DevRecorder {
     pcm: Float32Array,
     metadata: Omit<DevRecorderUtteranceMetadata, 'tag' | 'language' | 'kind'>,
   ): Promise<unknown | null> {
-    if (!this.enabled) return null;
+    if (!this.enabled || !this.available) return null;
     const full: DevRecorderUtteranceMetadata = {
       ...metadata,
       tag: this.tag,
@@ -160,7 +167,7 @@ export class DevRecorder {
   }
 
   async endCall(counters: Record<string, unknown>): Promise<unknown | null> {
-    if (!this.enabled) return null;
+    if (!this.enabled || !this.available) return null;
     this.flushTimelineSecond();
     try {
       return await this.invoke('dev_rec_save', new Uint8Array(0), {
