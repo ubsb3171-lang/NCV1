@@ -59,6 +59,7 @@
   import { EchoFloor, rmsDbFromAudioLevel } from '../services/echoFloor';
   import { CaptureFloor, rmsDbFromSamples } from '../services/captureFloor';
   import { captureFloorLive, updateCaptureFloorLive } from '../stores/captureFloorLive.svelte';
+  import { DevRecorder } from '../services/devRecorder';
   import {
     callSettings,
     type EarMode,
@@ -169,6 +170,10 @@
     autoMode: voiceSettings.captureFloorAuto,
     agcEnabled: voiceSettings.autoGainControl,
   });
+  const devRecorder = new DevRecorder(async (command, bytes, options) => {
+    const { invoke } = await import('@tauri-apps/api/core');
+    return invoke(command, bytes as Uint8Array, options as { headers: HeadersInit });
+  });
   const smartBarge = new SmartBargeIn({ confirmMs: 280, maxStreams: 6 });
   const smartV2 = new SmartBargeV2();
   const smartDucker = new TtsDuckingController({ duckGain: DUCK_VOLUME, rampMs: 120 });
@@ -183,6 +188,9 @@
   let startedSentences: string[] = [];
   let spokenAnswers: SpokenAnswer[] = [];
   let lastTtsEndedAt = 0;
+  let lastUtteranceLevel: import('../services/sileroVad').UtteranceLevelInfo | null = null;
+  let utteranceTtsOverlap = false;
+  let callRecorderStarted = false;
   let previousOnSentence: typeof tts.onSentence = null;
   /** Quiet time the VAD waited before the last utterance ended (dev latency metrics only). */
   let lastQuietMs = 0;
@@ -254,6 +262,7 @@
 
   async function startCall(resetConversation = true) {
     captureFloorLive.inCall = true;
+    callRecorderStarted = devRecorder.enabled;
     const generation = ++callGeneration;
     resetCloudStt();
     resetDirectAudio();
@@ -464,6 +473,29 @@
         }
       },
       onUtterance: (pcm) => {
+        const level = lastUtteranceLevel;
+        void devRecorder.saveUtterance(pcm, {
+          timestamp: new Date().toISOString(),
+          durationMs: pcm.length / SAMPLE_RATE * 1000,
+          levels: level ? {
+            voicedMs: level.voicedMs,
+            windowP10: level.windowP10Db,
+            windowMedian: level.windowMedianDb,
+            peak: level.peakDb,
+            noise: level.noiseDb,
+            snr: level.snrDb,
+            floor: level.floorDb,
+          } : {},
+          effectiveFloorDb: captureFloor.getEffectiveThresholdDb(),
+          noiseDb: captureFloor.getNoiseDb(),
+          ttsOverlap: utteranceTtsOverlap || tts.isSpeaking,
+          agcEnabled: voiceSettings.autoGainControl,
+          echoCancellation: true,
+          noiseSuppression: true,
+          micDeviceId: voiceSettings.microphoneDeviceId,
+        });
+        utteranceTtsOverlap = false;
+        lastUtteranceLevel = null;
         if (
           callSettings.bargeInMode === 'smart' &&
           shouldFinishShadowCapture(
@@ -488,6 +520,7 @@
         void processUtterance(pcm, SAMPLE_RATE, generation, stream);
       },
       onUtteranceLevel: (info) => {
+        lastUtteranceLevel = info;
         const label: CaptureEvent['label'] = info.voicedMs >= 240 ? '✓heard' : '✗ignored';
         const detail =
           `voice p10/median ${info.windowP10Db.toFixed(1)}/${info.windowMedianDb.toFixed(1)} dBFS · ` +
@@ -561,6 +594,12 @@
       captureFloor.setFrozen(tts.isSpeaking || (lastTtsEndedAt > 0 && now - lastTtsEndedAt < 400));
       captureFloor.step(rmsDb, now, null);
       updateCaptureFloorLive(captureFloor.getEffectiveThresholdDb(), captureFloor.getNoiseDb(), now);
+      devRecorder.recordTimelineSample(
+        rmsDb,
+        captureFloor.getNoiseDb(),
+        captureFloor.getEffectiveThresholdDb(),
+        rmsDb >= captureFloor.getEffectiveThresholdDb(),
+      );
     }
     audioDb = rmsDb;
     audioLevel = Math.min(1, 10 ** (rmsDb / 20));
@@ -661,9 +700,16 @@
 
   function handleVadFrame(info: VadFrameInfo, generation: number) {
     const now = performance.now();
+    if (tts.isSpeaking) utteranceTtsOverlap = true;
     captureFloor.setFrozen(tts.isSpeaking || (lastTtsEndedAt > 0 && now - lastTtsEndedAt < 400));
     captureFloor.step(info.rmsDb, now, info.rawProb);
     updateCaptureFloorLive(captureFloor.getEffectiveThresholdDb(), captureFloor.getNoiseDb(), now);
+    devRecorder.recordTimelineSample(
+      info.rmsDb,
+      captureFloor.getNoiseDb(),
+      captureFloor.getEffectiveThresholdDb(),
+      info.gateOpen,
+    );
     lastQuietMs = info.quietMs;
     if (
       callSettings.bargeInMode === 'smart' &&
@@ -1743,6 +1789,10 @@
 
   function stopCall() {
     captureFloorLive.inCall = false;
+    if (callRecorderStarted) {
+      callRecorderStarted = false;
+      void devRecorder.endCall({});
+    }
     callGeneration += 1;
     turns.cancel();
     cancelActiveLiveStream();
@@ -1817,6 +1867,9 @@
 
 <ChatWindow title="PHONE" isVisible={uiState.isVoiceCallOpen} onClose={closeCall}>
   <section class="call-panel" aria-label="အသံဖြင့် စကားပြောမည်">
+    {#if devRecorder.enabled}
+      <span class="dev-rec-badge" role="status" aria-label="Recording every microphone utterance">REC</span>
+    {/if}
     <div
       class="waveform"
       class:listening={phase === 'listening'}
@@ -1933,6 +1986,20 @@
 </ChatWindow>
 
 <style>
+  .dev-rec-badge {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    z-index: 4;
+    border: 1px solid #ff6b6b;
+    border-radius: 4px;
+    background: #b31220;
+    color: white;
+    padding: 3px 6px;
+    font-size: 0.68rem;
+    font-weight: 800;
+    letter-spacing: 1px;
+  }
   .call-panel {
     flex: 1;
     min-height: 0;
