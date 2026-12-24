@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { CaptureFloor, percentileDb, rmsDbFromSamples } from '../captureFloor';
 
+function jitter(seed: number, levelDb: number): number {
+  let x = seed >>> 0;
+  x ^= x << 13;
+  x ^= x >>> 17;
+  x ^= x << 5;
+  return levelDb + (((x >>> 0) / 0xffffffff) * 3 - 1.5);
+}
+
 describe('CaptureFloor', () => {
   it('measures RMS in dBFS and percentiles', () => {
     expect(rmsDbFromSamples([0, 0])).toBe(-120);
@@ -12,15 +20,18 @@ describe('CaptureFloor', () => {
   it('opens the gate above the threshold and holds it briefly below', () => {
     const floor = new CaptureFloor({
       thresholdDb: -40,
+      autoMode: false,
       hysteresisDb: 3,
       holdMs: 180,
       calibrationMs: 0,
       snrThresholdDb: 0,
     });
-    expect(floor.step(-50, 100).eligible).toBe(false);
-    expect(floor.step(-30, 132).eligible).toBe(true);
-    expect(floor.step(-50, 140).eligible).toBe(true);
-    expect(floor.step(-50, 321).eligible).toBe(false);
+    floor.setManualThresholdDb(-40);
+    for (let i = 0; i < 500; i += 1) floor.step(-60, 100 + i * 32, 0.1);
+    expect(floor.step(-50, 16_100).eligible).toBe(false);
+    expect(floor.step(-30, 16_132).eligible).toBe(true);
+    expect(floor.step(-50, 16_140).eligible).toBe(true);
+    expect(floor.step(-50, 16_321).eligible).toBe(false);
   });
 
   it('tracks voiced median and p10', () => {
@@ -36,5 +47,36 @@ describe('CaptureFloor', () => {
     floor.step(-50, 2_000);
     floor.setAgcEnabled(false);
     expect(floor.getSnapshot().calibrated).toBe(false);
+  });
+
+  it('supports adaptive, calibrated, and manual threshold modes', () => {
+    const adaptive = new CaptureFloor({ autoMode: true, noiseMarginDb: 8 });
+    expect(adaptive.getEffectiveThresholdDb()).toBe(-50);
+    adaptive.setRangeFloorDb(null);
+
+    const calibrated = new CaptureFloor({ autoMode: false, noiseMarginDb: 8 });
+    calibrated.setRangeFloorDb(-35);
+    calibrated.setManualThresholdDb(-45);
+    expect(calibrated.getEffectiveThresholdDb()).toBe(-50);
+
+    const manual = new CaptureFloor({ autoMode: false });
+    manual.setRangeFloorDb(null);
+    manual.setManualThresholdDb(-42);
+    expect(manual.getEffectiveThresholdDb()).toBe(-50);
+  });
+
+  it('keeps a smoothing dead band and applies slew limits', () => {
+    const floor = new CaptureFloor({ thresholdDb: -50, autoMode: true });
+    for (let i = 0; i < 500; i += 1) floor.step(jitter(i, -60), i * 32, 0.1);
+    const before = floor.getEffectiveThresholdDb();
+    floor.step(jitter(501, -60.25), 16_000, 0.1);
+    expect(Math.abs(floor.getEffectiveThresholdDb() - before)).toBeLessThanOrEqual(0.5);
+
+    const rising = new CaptureFloor({ thresholdDb: -50, autoMode: true });
+    rising.setRangeFloorDb(null);
+    for (let i = 0; i < 500; i += 1) rising.step(jitter(i, -50), i * 32, 0.1);
+    const riseStart = rising.getEffectiveThresholdDb();
+    rising.step(jitter(501, -30), 16_032, 0.1);
+    expect(rising.getEffectiveThresholdDb() - riseStart).toBeLessThanOrEqual(3.05);
   });
 });
