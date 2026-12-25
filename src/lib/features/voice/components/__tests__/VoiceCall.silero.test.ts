@@ -256,7 +256,17 @@ describe('VoiceCall with Silero VAD', () => {
     await waitFor(() => expect(document.querySelector('.dev-rec-badge')).toBeNull());
   });
 
+  it('shows a friendly TTS notice without exposing the raw error in the call UI', async () => {
+    await startCall();
+    h.ttsMock.onError(new Error('speaker backend detail'));
+    await settle();
+
+    expect(document.body.textContent).toContain('အသံပြန်ဖတ်ရာမှာ ပြဿနာဖြစ်နေပါတယ်။');
+    expect(document.body.textContent).not.toContain('speaker backend detail');
+  });
+
   it('ends a recorder enabled while the call is already running', async () => {
+    vi.spyOn(DevRecorder.prototype, 'beginCall').mockReturnValue(true);
     const endCall = vi.spyOn(DevRecorder.prototype, 'endCall').mockResolvedValue(null);
     setDevRecorderEnabled(false);
     await startCall();
@@ -285,6 +295,7 @@ describe('VoiceCall with Silero VAD', () => {
 
   it('closes recorder and call state when the microphone track ends', async () => {
     setDevRecorderEnabled(true);
+    vi.spyOn(DevRecorder.prototype, 'beginCall').mockReturnValue(true);
     const endCall = vi.spyOn(DevRecorder.prototype, 'endCall').mockResolvedValue(null);
     let onEnded: (() => void) | undefined;
     const track = {
@@ -431,7 +442,7 @@ describe('VoiceCall with Silero VAD', () => {
     expect(h.sendMessageStream).toHaveBeenCalledTimes(2);
     expect(h.sendMessageStream.mock.calls[1][3].systemPrompt).toMatch(/phone call/i);
     expect(h.sendMessageStream.mock.calls[1][3].systemPrompt).not.toContain(
-      '[overheard, not addressed to you] live transcript',
+      'Nearby speech (not addressed to Nova): live transcript',
     );
     expect(h.ttsMock.push).toHaveBeenCalledWith('Answer.');
   });
@@ -539,6 +550,7 @@ describe('VoiceCall with Silero VAD', () => {
 
   it('never speaks or shows a read-back "[overheard…]" tag from the model', async () => {
     voiceSettings.setSttMode('live');
+    let modelTurn = 0;
     h.liveBeginStream.mockReturnValue({
       push: vi.fn(),
       finish: vi.fn().mockResolvedValue({ text: 'hello Nova', connectMs: 20, finalMs: 15 }),
@@ -546,8 +558,13 @@ describe('VoiceCall with Silero VAD', () => {
     });
     h.sendMessageStream.mockImplementation(
       async (_text: string, onChunk: (chunk: string) => void) => {
-        onChunk('[overheard, not ');
-        onChunk('addressed to you] Hello there.');
+        modelTurn += 1;
+        if (modelTurn === 1) {
+          onChunk('[overheard, not ');
+          onChunk('addressed to you] Hello there.');
+        } else {
+          onChunk('Got it.');
+        }
       },
     );
     await startCall();
@@ -557,6 +574,18 @@ describe('VoiceCall with Silero VAD', () => {
     const spoken = h.ttsMock.push.mock.calls.map((call: unknown[]) => String(call[0])).join('');
     expect(spoken).toBe('Hello there.');
     expect(document.body.textContent).not.toContain('[overheard');
+
+    h.liveBeginStream.mockReturnValue({
+      push: vi.fn(),
+      finish: vi.fn().mockResolvedValue({ text: 'follow up', connectMs: 20, finalMs: 15 }),
+      abort: vi.fn(),
+    });
+    await feed([...speech(12), ...quiet(30)]);
+    await settle();
+    expect(h.sendMessageStream.mock.calls.at(-1)?.[2]).toEqual([
+      { role: 'user', text: 'hello Nova' },
+      { role: 'assistant', text: 'Hello there.' },
+    ]);
   });
 
   it('discards a confident idle IGNORE without answering or storing it', async () => {
@@ -854,6 +883,7 @@ describe('VoiceCall with Silero VAD', () => {
     await startCall();
     await feed([...speech(12), ...quiet(30)]);
     await settle();
+    h.ttsMock.onSentence?.({ type: 'start', index: 0, text: 'Long answer. ' });
     h.vadProcess.mockClear();
     h.ttsMock.stop.mockClear();
     await feed(speech(12)); // user (or echo) talking while Nova is speaking
@@ -896,8 +926,11 @@ describe('VoiceCall with Silero VAD', () => {
     expect(lastCall[0]).toBe('wait');
     expect(lastCall[2]).toEqual([
       { role: 'user', text: 'hello' },
-      { role: 'assistant', text: 'First sentence. [interrupted by the user]' },
+      { role: 'assistant', text: 'First sentence.' },
     ]);
+    expect(lastCall[3].systemPrompt).toContain(
+      'The previous Nova answer was interrupted after this spoken text: First sentence.',
+    );
     finishAnswer();
   });
 
@@ -1042,6 +1075,7 @@ describe('VoiceCall with Silero VAD', () => {
     await startCall();
     await feed([...speech(12), ...quiet(30)]);
     await settle();
+    h.ttsMock.onSentence?.({ type: 'start', index: 0, text: 'First sentence. ' });
     h.liveBeginStream.mockClear();
 
     await feed(speech(12)); // triggers duck -> interrupt (280 ms)
@@ -1086,6 +1120,7 @@ describe('VoiceCall with Silero VAD', () => {
     await startCall();
     await feed([...speech(12), ...quiet(30)]);
     await settle();
+    h.ttsMock.onSentence?.({ type: 'start', index: 0, text: 'Answer. ' });
     h.ttsMock.stop.mockClear();
     await feed([...speech(4), ...quiet(30)]);
     await settle();
@@ -1104,6 +1139,7 @@ describe('VoiceCall with Silero VAD', () => {
     await startCall();
     await feed([...speech(12), ...quiet(30)]);
     await settle();
+    h.ttsMock.onSentence?.({ type: 'start', index: 0, text: 'Answer. ' });
     h.vadReset.mockClear();
     await feed(speech(4));
     await settle();
@@ -1302,6 +1338,94 @@ describe('VoiceCall with Silero VAD', () => {
       await settle();
     }
 
+    it('aborts the classifier stream after a valid early verdict', async () => {
+      await startSmartCall();
+      let classifierSignal: AbortSignal | undefined;
+      h.sendMessageStream.mockImplementation(
+        async (
+          _text: string,
+          onChunk: (chunk: string) => void,
+          _history: unknown,
+          options?: { systemPrompt?: string; signal?: AbortSignal },
+        ) => {
+          if (options?.systemPrompt?.includes('smart barge-in classifier')) {
+            classifierSignal = options.signal;
+            onChunk(
+              JSON.stringify({
+                decision: 'ANSWER',
+                confidence: 0.99,
+                reason: 'Directly addressed to Nova.',
+                transcript: 'what time is it?',
+              }),
+            );
+            await new Promise<void>((resolve) => {
+              if (classifierSignal?.aborted) resolve();
+              else classifierSignal?.addEventListener('abort', () => resolve(), { once: true });
+            });
+          } else {
+            onChunk('Answer.');
+          }
+        },
+      );
+
+      await interruptWith('What time is it?');
+
+      expect(classifierSignal?.aborted).toBe(true);
+      expect(h.sendMessageStream).toHaveBeenCalledTimes(2);
+      finishTurn();
+    });
+
+    it('sanitizes streamed smart answers before TTS, UI, and history', async () => {
+      await startSmartCall();
+      h.ttsMock.push.mockClear();
+      classify = async (onChunk) =>
+        onChunk(
+          JSON.stringify({
+            decision: 'ANSWER',
+            confidence: 0.99,
+            reason: 'Directly addressed to Nova.',
+            transcript: 'what time is it?',
+          }),
+        );
+      h.sendMessageStream.mockImplementation(
+        async (
+          _text: string,
+          onChunk: (chunk: string) => void,
+          _history: unknown,
+          options?: { systemPrompt?: string },
+        ) => {
+          if (options?.systemPrompt?.includes('smart barge-in classifier')) {
+            await classify(onChunk);
+          } else {
+            onChunk('[overheard, not ');
+            onChunk('addressed to you] Smart reply.');
+          }
+        },
+      );
+
+      await interruptWith('What time is it?');
+
+      const answerCall = h.sendMessageStream.mock.calls.find(
+        (call: unknown[]) =>
+          !(call[3] as { systemPrompt?: string } | undefined)?.systemPrompt?.includes(
+            'smart barge-in classifier',
+          ),
+      );
+      expect(answerCall?.[2]).toEqual([
+        { role: 'user', text: 'hello' },
+        { role: 'assistant', text: 'First sentence.' },
+      ]);
+      expect(answerCall?.[3].systemPrompt).toContain(
+        'The previous Nova answer was interrupted after this spoken text: First sentence.',
+      );
+      expect(h.ttsMock.push.mock.calls.map((call: unknown[]) => String(call[0])).join('')).toBe(
+        'Smart reply.',
+      );
+      expect(document.body.textContent).toContain('Smart reply.');
+      expect(document.body.textContent).not.toContain('[overheard');
+      finishTurn();
+    });
+
     it('opens a shadow capture without stopping Nova and ducks her volume', async () => {
       await startSmartCall();
       await feedLoud(12);
@@ -1363,8 +1487,11 @@ describe('VoiceCall with Silero VAD', () => {
       expect(h.sendMessageStream.mock.calls[0][0]).toBe('what time is it?');
       expect(h.sendMessageStream.mock.calls[0][2]).toEqual([
         { role: 'user', text: 'hello' },
-        { role: 'assistant', text: 'First sentence. [interrupted by the user]' },
+        { role: 'assistant', text: 'First sentence.' },
       ]);
+      expect(h.sendMessageStream.mock.calls[0][3].systemPrompt).toContain(
+        'The previous Nova answer was interrupted after this spoken text: First sentence.',
+      );
       finishTurn();
     });
 

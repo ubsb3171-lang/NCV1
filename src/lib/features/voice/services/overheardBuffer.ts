@@ -60,13 +60,10 @@ export class OverheardBuffer {
 
   lines(now = Date.now()): string[] {
     this.prune(now);
-    return this.items.map((item) => `[overheard, not addressed to you] ${item.text}`);
+    return this.items.map((item) => `Nearby speech (not addressed to Nova): ${item.text}`);
   }
 
-  /**
-   * Memory for the answering model. Deliberately NOT in the bracketed `lines()` format: the
-   * model tends to read a bracketed tag back aloud when the user repeats a stored sentence.
-   */
+  /** Memory for the answering model, formatted as a context note rather than a pseudo-tag. */
   promptBlock(now = Date.now()): string {
     this.prune(now);
     if (!this.items.length) return '';

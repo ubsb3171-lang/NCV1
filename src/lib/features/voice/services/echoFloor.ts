@@ -38,7 +38,8 @@ export class EchoFloor {
 
   observe(rmsDb: number, now: number, userCandidate: boolean, ttsOutputDb = -120): void {
     if (userCandidate) return;
-    const referenceDb = ttsOutputDb > -60 ? Math.max(rmsDb, ttsOutputDb - this.ttsCouplingDb) : rmsDb;
+    const referenceDb =
+      ttsOutputDb > -60 ? Math.max(rmsDb, ttsOutputDb - this.ttsCouplingDb) : rmsDb;
     this.samples.push({ rmsDb: referenceDb, at: now });
     this.updateFloor(now);
   }
@@ -51,6 +52,10 @@ export class EchoFloor {
       return aboveMinimum && rmsDb >= Math.max(this.absoluteMinDb + 18, refGate);
     }
     return aboveMinimum && rmsDb >= Math.max(this.floor + this.marginDb, refGate);
+  }
+
+  getFloorDb(): number {
+    return this.floor;
   }
 
   reset(): void {

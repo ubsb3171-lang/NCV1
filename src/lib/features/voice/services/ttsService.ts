@@ -14,6 +14,7 @@ const CLAUSE_BREAK = /[၊,;:\u2014]/;
 const LONG = 600;
 export const TTS_BASE_GAIN = 1.15;
 export const TTS_BOOST_GAIN = 1.3;
+export const TTS_SYNTHESIS_TIMEOUT_MS = 20_000;
 /** မြန်မာ syllable အစ။ syllable အလယ်မှာ ဖြတ်မိရင် အဲ့အပိုင်း အသံမထွက်ပါ */
 const SYLLABLE = /(?<!\u1039)[\u1000-\u102a\u103f](?![\u1037]?[\u103a\u1039])/g;
 
@@ -55,11 +56,26 @@ export interface TtsSentenceEvent {
   text: string;
 }
 
+export interface TtsLifecycleEvent {
+  type:
+    | 'synth_start'
+    | 'synth_done'
+    | 'synth_error'
+    | 'synth_timeout'
+    | 'flush_start'
+    | 'flush_end'
+    | 'flush_timeout';
+  index?: number;
+  chars?: number;
+  durationMs?: number;
+}
+
 class TtsService {
   /** error ကို UI မှာ ပြချင်ရင် အစားထိုးပါ */
   onError: (error: unknown) => void = (error) => console.error('TTS:', error);
   /** ဝါကျတစ်ခု စဖတ်/ဖတ်ပြီး event (barge-in မှာ "ကြားလိုက်ရတဲ့ အပိုင်း" သိရန်) */
   onSentence: ((event: TtsSentenceEvent) => void) | null = null;
+  onLifecycle: ((event: TtsLifecycleEvent) => void) | null = null;
 
   private context: AudioContext | null = null;
   private master: GainNode | null = null;
@@ -67,13 +83,17 @@ class TtsService {
   private limiterConnected = false;
   private workletNode: AudioWorkletNode | null = null;
   private workletSetup: Promise<AudioWorkletNode | null> | null = null;
-  private workletSegments = new Map<number, { turn: number; index: number; text: string }>();
+  private workletSegments = new Map<
+    number,
+    { turn: number; index: number; text: string; durationMs: number }
+  >();
   private nextSegmentId = 1;
   private tauriInvoke: (<T>(cmd: string, args?: Record<string, unknown>) => Promise<T>) | null =
     null;
   private sources = new Set<AudioBufferSourceNode>();
   private timers = new Set<ReturnType<typeof setTimeout>>();
   private idleWaiters: Array<() => void> = [];
+  private synthesisByTurn = new Map<number, number>();
   private queue: Promise<void> = Promise.resolve();
   private readonly sessionPrefix = Math.random().toString(36).slice(2, 8);
   private turn = 0;
@@ -86,6 +106,14 @@ class TtsService {
 
   get isSpeaking(): boolean {
     return this.sources.size > 0 || this.workletSegments.size > 0;
+  }
+
+  get isSynthesizing(): boolean {
+    return (this.synthesisByTurn.get(this.turn) ?? 0) > 0;
+  }
+
+  get isQueueIdle(): boolean {
+    return !this.isSynthesizing && !this.pending.trim() && !this.isSpeaking;
   }
 
   get currentGain(): number {
@@ -152,11 +180,13 @@ class TtsService {
   /** stream ပြီးရင် ခေါ် (ကျန်စာ ဖတ်) */
   async flush(): Promise<void> {
     const turn = this.turn;
+    this.onLifecycle?.({ type: 'flush_start' });
     this.enqueue(this.pending);
     this.pending = '';
     this.firstClausePending = true;
     await this.queue; // synthesize အားလုံး ပြီး (ဝါကျတိုင်းကို အစီအစဉ်ချပြီးသား)
     await this.whenIdle(turn); // ဖွင့်လက်စ အသံ ဆုံးတဲ့အထိ စောင့်
+    if (turn === this.turn) this.onLifecycle?.({ type: 'flush_end' });
   }
 
   private turnKeyFor(turn: number): string {
@@ -180,6 +210,7 @@ class TtsService {
     this.timers.forEach((timer) => clearTimeout(timer));
     this.timers.clear();
     this.workletSegments.clear();
+    this.synthesisByTurn.clear();
     this.workletNode?.port.postMessage({ type: 'clear' });
     if (isTauri) {
       if (this.tauriInvoke) {
@@ -214,7 +245,54 @@ class TtsService {
     if (turn !== this.turn || (this.sources.size === 0 && this.workletSegments.size === 0)) {
       return Promise.resolve();
     }
-    return new Promise<void>((resolve) => this.idleWaiters.push(resolve));
+    const queuedWorkletMs = [...this.workletSegments.values()]
+      .filter((segment) => segment.turn === turn)
+      .reduce((duration, segment) => duration + segment.durationMs, 0);
+    const queuedSourceMs = this.context
+      ? Math.max(0, (this.nextStart - this.context.currentTime) * 1000)
+      : 0;
+    const timeoutMs = Math.max(1_000, queuedWorkletMs, queuedSourceMs) + 2_000;
+    return new Promise<void>((resolve) => {
+      let timer: ReturnType<typeof setTimeout>;
+      const finish = () => {
+        clearTimeout(timer);
+        this.timers.delete(timer);
+        this.idleWaiters = this.idleWaiters.filter((waiter) => waiter !== finish);
+        resolve();
+      };
+      timer = setTimeout(() => {
+        this.timers.delete(timer);
+        this.idleWaiters = this.idleWaiters.filter((waiter) => waiter !== finish);
+        if (turn === this.turn) {
+          console.warn('TTS playback idle timeout; clearing queued audio state');
+          this.clearTurnPlayback(turn);
+          this.onLifecycle?.({ type: 'flush_timeout', durationMs: timeoutMs });
+        }
+        resolve();
+      }, timeoutMs);
+      this.timers.add(timer);
+      this.idleWaiters.push(finish);
+    });
+  }
+
+  private clearTurnPlayback(turn: number): void {
+    if (turn !== this.turn) return;
+    for (const [id, segment] of this.workletSegments) {
+      if (segment.turn === turn) this.workletSegments.delete(id);
+    }
+    this.workletNode?.port.postMessage({ type: 'clear' });
+    const stopped = [...this.sources];
+    this.sources.clear();
+    stopped.forEach((source) => {
+      source.onended = null;
+      try {
+        source.stop();
+      } catch {
+        // A source can finish between the timeout and stop call.
+      }
+    });
+    this.nextStart = this.context?.currentTime ?? 0;
+    this.releaseIdleWaiters();
   }
 
   private releaseIdleWaiters(): void {
@@ -234,15 +312,50 @@ class TtsService {
     const turnKey = this.turnKeyFor(turn);
     this.queue = this.queue.then(async () => {
       if (turn !== this.turn) return;
+      const startedAt = performance.now();
+      const index = this.sentenceIndex;
+      this.synthesisByTurn.set(turn, (this.synthesisByTurn.get(turn) ?? 0) + 1);
+      this.onLifecycle?.({ type: 'synth_start', index, chars: sentence.length });
+      let timeout: ReturnType<typeof setTimeout> | undefined;
       try {
         const invoke =
           this.tauriInvoke ?? (this.tauriInvoke = (await import('@tauri-apps/api/core')).invoke);
         markOnce('tts_synth_start');
-        const data = await invoke<ArrayBuffer>('tts_synthesize', { text: sentence, turnKey });
+        const data = await Promise.race([
+          invoke<ArrayBuffer>('tts_synthesize', { text: sentence, turnKey }),
+          new Promise<never>((_, reject) => {
+            timeout = setTimeout(
+              () => reject(new Error('TTS synthesis timed out')),
+              TTS_SYNTHESIS_TIMEOUT_MS,
+            );
+          }),
+        ]);
+        if (timeout !== undefined) clearTimeout(timeout);
         markOnce('tts_synth_done');
+        this.onLifecycle?.({
+          type: 'synth_done',
+          index,
+          chars: sentence.length,
+          durationMs: Math.round(performance.now() - startedAt),
+        });
         if (turn === this.turn) await this.play(data, turn, sentence);
       } catch (error) {
-        if (turn === this.turn) this.onError(error);
+        if (timeout !== undefined) clearTimeout(timeout);
+        if (turn === this.turn) {
+          const timedOut = error instanceof Error && error.message === 'TTS synthesis timed out';
+          this.onLifecycle?.({
+            type: timedOut ? 'synth_timeout' : 'synth_error',
+            index,
+            chars: sentence.length,
+            durationMs: Math.round(performance.now() - startedAt),
+          });
+          this.onError(error);
+        }
+      } finally {
+        if (timeout !== undefined) clearTimeout(timeout);
+        const remaining = (this.synthesisByTurn.get(turn) ?? 1) - 1;
+        if (remaining > 0) this.synthesisByTurn.set(turn, remaining);
+        else this.synthesisByTurn.delete(turn);
       }
     });
   }
@@ -344,7 +457,12 @@ class TtsService {
     const index = this.sentenceIndex++;
     if (worklet) {
       const id = this.nextSegmentId++;
-      this.workletSegments.set(id, { turn, index, text });
+      this.workletSegments.set(id, {
+        turn,
+        index,
+        text,
+        durationMs: (samples.length / sampleRate) * 1000,
+      });
       const copy = new Float32Array(samples);
       worklet.port.postMessage({ type: 'enqueue', id, buffer: copy.buffer }, [copy.buffer]);
       return;

@@ -8,8 +8,8 @@ describe('OverheardBuffer', () => {
     buffer.add('two', 'store', 100);
     buffer.add('three', 'store', 200);
     expect(buffer.lines(300)).toEqual([
-      '[overheard, not addressed to you] two',
-      '[overheard, not addressed to you] three',
+      'Nearby speech (not addressed to Nova): two',
+      'Nearby speech (not addressed to Nova): three',
     ]);
     expect(buffer.lines(1_300)).toEqual([]);
   });

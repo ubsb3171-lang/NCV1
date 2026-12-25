@@ -1,69 +1,108 @@
-/**
- * Streaming guard for Nova's spoken answers. The model sometimes reads back the
- * "[overheard, not addressed to you]" tag from session memory; that must never reach
- * the transcript or TTS. Only a leading tag is handled, and nothing is held back unless the
- * answer starts with "[" (so normal answers add no latency).
- */
-const TAG = '[overheard';
 const MAX_TAG_LENGTH = 80;
+const CLOSERS: Record<string, string> = { '[': ']', '(': ')', '<': '>' };
+const DENIED_META =
+  /\b(?:interrupted|cut[\s_-]*off|overheard|noise|music|silence|inaudible|laughs?|system|user|assistant|nova)\b/i;
+const LEADING_ARTIFACTS = /^[\s,.;:!?၊။၊!?…]+/u;
 
 export interface AnswerGuard {
   push(chunk: string): string;
-  /** Call once the stream ends: releases anything still held back. */
   flush(): string;
 }
 
 export function createAnswerGuard(): AnswerGuard {
   let pending = '';
-  let decided = false;
+  let pendingClose = '';
+  let discardClose = '';
+  let removedSegment = false;
+  let lastOutputChar = '';
+  let finished = false;
 
-  function resolve(final: boolean): string {
-    const lead = pending.trimStart();
-    if (!lead) return final ? ((decided = true), '') : '';
-    if (lead[0] !== '[') {
-      decided = true;
-      const out = pending;
-      pending = '';
-      return out;
+  function isDenied(segment: string): boolean {
+    return DENIED_META.test(segment);
+  }
+
+  function emit(text: string, output: string[]): void {
+    if (!text) return;
+    if (removedSegment) {
+      text = text.replace(LEADING_ARTIFACTS, '');
+      if (!text) return;
+      if (/[\p{L}\p{N}]$/u.test(lastOutputChar) && /^[\p{L}\p{N}]/u.test(text)) {
+        text = ` ${text}`;
+      }
+      removedSegment = false;
     }
-    const lower = lead.toLowerCase();
-    if (lower.length < TAG.length && TAG.startsWith(lower)) {
-      if (!final) return '';
-      decided = true;
-      const out = pending;
-      pending = '';
-      return out;
+    output.push(text);
+    lastOutputChar = text.at(-1) ?? lastOutputChar;
+  }
+
+  function process(chunk: string): string {
+    const output: string[] = [];
+    let index = 0;
+    while (index < chunk.length) {
+      const character = chunk[index];
+      if (discardClose) {
+        if (character === discardClose) discardClose = '';
+        index += 1;
+        continue;
+      }
+      if (pending) {
+        pending += character;
+        index += 1;
+        if (character === pendingClose) {
+          if (isDenied(pending.slice(1, -1))) {
+            removedSegment = true;
+          } else {
+            emit(pending, output);
+          }
+          pending = '';
+          pendingClose = '';
+        } else if (pending.length > MAX_TAG_LENGTH) {
+          if (isDenied(pending.slice(1))) {
+            removedSegment = true;
+            discardClose = pendingClose;
+          } else {
+            emit(pending, output);
+          }
+          pending = '';
+          pendingClose = '';
+        }
+        continue;
+      }
+
+      const openingIndex = chunk.slice(index).search(/[\[(<]/u);
+      if (openingIndex < 0) {
+        emit(chunk.slice(index), output);
+        break;
+      }
+      const start = index + openingIndex;
+      emit(chunk.slice(index, start), output);
+      pending = chunk[start];
+      pendingClose = CLOSERS[pending];
+      index = start + 1;
     }
-    if (!lower.startsWith(TAG)) {
-      decided = true;
-      const out = pending;
-      pending = '';
-      return out;
-    }
-    const close = lead.indexOf(']');
-    if (close >= 0) {
-      decided = true;
-      const out = lead.slice(close + 1).trimStart();
-      pending = '';
-      return out;
-    }
-    if (final || lead.length > MAX_TAG_LENGTH) {
-      decided = true;
-      pending = '';
-      return '';
-    }
-    return '';
+    return output.join('');
   }
 
   return {
     push(chunk: string): string {
-      if (decided) return chunk;
-      pending += chunk;
-      return resolve(false);
+      if (finished) return chunk;
+      return process(chunk);
     },
     flush(): string {
-      if (decided) return '';
-      return resolve(true);
+      if (finished) return '';
+      finished = true;
+      if (pending) {
+        if (isDenied(pending.slice(1))) {
+          removedSegment = true;
+        } else {
+          const output: string[] = [];
+          emit(pending, output);
+          pending = '';
+          return output.join('');
+        }
+        pending = '';
+      }
+      return '';
     },
   };
 }

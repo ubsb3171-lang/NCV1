@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { invokeMock } = vi.hoisted(() => ({ invokeMock: vi.fn() }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke: invokeMock }));
@@ -83,12 +83,14 @@ async function loadTts() {
 const flushMicrotasks = () => new Promise((r) => setTimeout(r, 0));
 
 describe('ttsService', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it('normalizes Burmese spacing and control characters before synthesis', async () => {
     vi.resetModules();
     const { normalizeTtsText } = await import('../ttsService');
-    expect(normalizeTtsText('စက်ရ \u103bပ်\u0000 သို့မဟုတ် AI')).toBe(
-      'စက်ရ\u103bပ် သို့မဟုတ် AI',
-    );
+    expect(normalizeTtsText('စက်ရ \u103bပ်\u0000 သို့မဟုတ် AI')).toBe('စက်ရ\u103bပ် သို့မဟုတ် AI');
   });
   beforeEach(() => {
     sources.length = 0;
@@ -127,6 +129,60 @@ describe('ttsService', () => {
     sources[1].onended?.();
     await p;
     expect(done).toBe(true);
+  });
+
+  it('times out a hung synthesis, discards its late result, and continues the queue', async () => {
+    vi.useFakeTimers();
+    let resolveLate: ((value: ArrayBuffer) => void) | undefined;
+    invokeMock
+      .mockImplementationOnce(
+        () =>
+          new Promise<ArrayBuffer>((resolve) => {
+            resolveLate = resolve;
+          }),
+      )
+      .mockResolvedValueOnce(wav());
+    const tts = await loadTts();
+    const onError = vi.fn();
+    const lifecycle: string[] = [];
+    tts.onError = onError;
+    tts.onLifecycle = (event) => lifecycle.push(event.type);
+    tts.push('One. Two.');
+    const flush = tts.flush();
+
+    await vi.advanceTimersByTimeAsync(20_000);
+    await Promise.resolve();
+    await Promise.resolve();
+    resolveLate?.(wav());
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(invokeMock).toHaveBeenCalledTimes(2);
+    expect(sources).toHaveLength(1);
+    expect(onError).toHaveBeenCalledOnce();
+    expect(lifecycle).toContain('synth_timeout');
+    expect(lifecycle).toContain('flush_start');
+    sources[0].onended?.();
+    await flush;
+    expect(lifecycle).toContain('flush_end');
+    tts.stop();
+  });
+
+  it('continues to synthesize later sentences after one sentence errors', async () => {
+    invokeMock.mockRejectedValueOnce(new Error('one sentence failed')).mockResolvedValueOnce(wav());
+    const tts = await loadTts();
+    const onError = vi.fn();
+    tts.onError = onError;
+    tts.push('One. Two.');
+    const flush = tts.flush();
+    await flushMicrotasks();
+
+    expect(invokeMock).toHaveBeenCalledTimes(2);
+    expect(onError).toHaveBeenCalledOnce();
+    expect(sources).toHaveLength(1);
+    sources[0].onended?.();
+    await flush;
+    tts.stop();
   });
 
   it('emits start/end events per sentence with the sentence text', async () => {
@@ -318,6 +374,42 @@ describe('ttsService', () => {
     await flushMicrotasks();
     expect(posted.some((m) => m.type === 'clear')).toBe(true);
     expect(invokeMock).toHaveBeenCalledWith('tts_cancel', { turnKey: expect.any(String) });
+    delete (globalThis as unknown as Record<string, unknown>).AudioWorkletNode;
+  });
+
+  it('resolves flush and clears worklet state when the final end message is lost', async () => {
+    vi.useFakeTimers();
+    vi.resetModules();
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+    const addModule = vi.fn().mockResolvedValue(undefined);
+    const ports: Array<{
+      onmessage: ((e: { data: { type: 'start' | 'end'; id: number } }) => void) | null;
+      postMessage: ReturnType<typeof vi.fn>;
+    }> = [];
+    class WorkletAudioContext extends FakeAudioContext {
+      audioWorklet = { addModule };
+    }
+    class FakeWorkletNode {
+      port = {
+        onmessage: null as ((e: { data: { type: 'start' | 'end'; id: number } }) => void) | null,
+        postMessage: vi.fn(),
+      };
+      connect = vi.fn();
+      constructor() {
+        ports.push(this.port);
+      }
+    }
+    (globalThis as unknown as Record<string, unknown>).AudioContext = WorkletAudioContext;
+    (globalThis as unknown as Record<string, unknown>).AudioWorkletNode = FakeWorkletNode;
+    const { tts } = await import('../ttsService');
+    tts.push('One.');
+    const flush = tts.flush();
+    await vi.advanceTimersByTimeAsync(3_000);
+    await flush;
+
+    expect(tts.isSpeaking).toBe(false);
+    expect(ports[0]?.postMessage).toHaveBeenCalledWith({ type: 'clear' });
+    tts.stop();
     delete (globalThis as unknown as Record<string, unknown>).AudioWorkletNode;
   });
 });
