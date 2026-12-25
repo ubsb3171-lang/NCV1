@@ -4,7 +4,7 @@ export interface NoiseTrackerSnapshot {
 }
 
 export class NoiseTracker {
-  private static readonly SPEECH_HANGOVER_MS = 1_000;
+  private static readonly SPEECH_HANGOVER_MS = 1_500;
   private noiseDb = -50;
   private usableStartedAt: number | null = null;
   private subWindowStartedAt: number | null = null;

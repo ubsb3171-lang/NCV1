@@ -232,6 +232,7 @@ export class CaptureFloor {
     this.effectiveThresholdDb = -50;
     this.effectiveThresholdAt = 0;
     this.effectiveFloorReady = false;
+    if (!this.autoMode) this.applyConfiguredThreshold();
   }
 
   reset(): void {
@@ -280,7 +281,9 @@ export class CaptureFloor {
       const targetDb =
         this.rangeFloorDb === null
           ? this.thresholdDb
-          : Math.max(this.rangeFloorDb, this.noiseTracker.getNoiseDb() + this.noiseMarginDb);
+          : this.effectiveFloorReady
+            ? Math.max(this.rangeFloorDb, this.noiseTracker.getNoiseDb() + this.noiseMarginDb)
+            : this.rangeFloorDb;
       this.effectiveThresholdDb = Math.min(-10, Math.max(-70, targetDb));
       this.effectiveThresholdAt = now;
       return;
@@ -328,7 +331,9 @@ export class CaptureFloor {
     const targetDb =
       this.rangeFloorDb === null
         ? this.thresholdDb
-        : Math.max(this.rangeFloorDb, this.noiseTracker.getNoiseDb() + this.noiseMarginDb);
+        : this.effectiveFloorReady
+          ? Math.max(this.rangeFloorDb, this.noiseTracker.getNoiseDb() + this.noiseMarginDb)
+          : this.rangeFloorDb;
     this.effectiveThresholdDb = Math.min(-10, Math.max(-70, targetDb));
     this.effectiveThresholdAt = performance.now();
   }

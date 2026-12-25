@@ -75,6 +75,15 @@ describe('CaptureFloor', () => {
     expect(calibrated.getEffectiveThresholdDb()).toBe(-38);
   });
 
+  it('holds a calibrated floor through the noise warm-up period', () => {
+    const floor = new CaptureFloor({ autoMode: false });
+    floor.setRangeFloorDb(-55);
+    floor.setAgcEnabled(false);
+    expect(floor.getEffectiveThresholdDb()).toBe(-55);
+    for (let i = 0; i < 44; i += 1) floor.step(-40, i * 32, 0.1);
+    expect(floor.getEffectiveThresholdDb()).toBe(-55);
+  });
+
   it('does not accumulate slew time while the automatic floor stays in its dead band', () => {
     const floor = new CaptureFloor({ autoMode: true, noiseMarginDb: 8 });
     let now = 0;

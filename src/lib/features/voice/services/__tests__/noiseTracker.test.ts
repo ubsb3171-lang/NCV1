@@ -69,6 +69,15 @@ describe('NoiseTracker', () => {
     expect(tracker.getNoiseDb() - baseline).toBeLessThan(2);
   });
 
+  it('keeps the speech hangover active for 1.5 seconds after the last voiced frame', () => {
+    const tracker = new NoiseTracker();
+    let now = 0;
+    for (let i = 0; i < 200; i += 1, now += 32) tracker.observe(-30, now, 0.95, false);
+    const baseline = tracker.getNoiseDb();
+    for (let i = 0; i < 40; i += 1, now += 32) tracker.observe(-38, now, 0.3, false);
+    expect(tracker.getNoiseDb()).toBe(baseline);
+  });
+
   it('ignores digital silence and NaN without dropping below -90 dB', () => {
     const tracker = new NoiseTracker();
     for (let i = 0; i < 200; i += 1)
