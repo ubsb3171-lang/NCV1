@@ -63,6 +63,14 @@ body {
   -webkit-user-select: none;
 }
 
+button,
+button *,
+[role='button'],
+[role='button'] * {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
 ::selection {
   color: #ffffff;
   background: rgba(0, 243, 255, 0.4);

@@ -1,10 +1,6 @@
 // src/lib/components/dock/hooks/useDockDrag.svelte.ts
 import { untrack } from 'svelte';
-import {
-  clampDockPositionToViewport,
-  getValidDockDragBounds,
-  type DockDragMargins,
-} from '$lib/utils/dockDragBounds';
+import { getValidDockDragBounds, type DockDragMargins } from '$lib/utils/dockDragBounds';
 import { uiState } from '$lib/stores/uiStore.svelte';
 import { createDockDragEvents } from '../utils/dockDragEvents';
 
@@ -235,18 +231,7 @@ export function useDockDrag(
   $effect(() => {
     const boundsElement = getBoundsElement();
     if (!boundsElement) return;
-    untrack(() => {
-      const position = { x: currentX, y: currentY };
-      const clamped = clampDockPositionToViewport(
-        boundsElement,
-        position.x,
-        position.y,
-        getBoundsMargins(),
-      );
-      if (clamped && (clamped.x !== position.x || clamped.y !== position.y)) {
-        uiState.setDockPosition(clamped.x, clamped.y);
-      }
-    });
+    const margins = getBoundsMargins();
     const handleResize = () => {
       const storedPosition = untrack(() => ({ ...uiState.dockPosition }));
       const positionX = isDragging ? startX + lastPointerX - startPointerX : storedPosition.x;
@@ -257,12 +242,7 @@ export function useDockDrag(
         rafId = null;
         if (dock) dock.style.transform = `translate(${positionX}px, ${positionY}px)`;
       }
-      const bounds = getValidDockDragBounds(
-        boundsElement,
-        positionX,
-        positionY,
-        getBoundsMargins(),
-      );
+      const bounds = getValidDockDragBounds(boundsElement, positionX, positionY, margins);
       if (!bounds) return;
       minX = bounds.minX;
       maxX = bounds.maxX;

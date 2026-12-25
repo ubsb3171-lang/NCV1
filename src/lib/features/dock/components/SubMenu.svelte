@@ -1,12 +1,13 @@
 <!-- src/lib/components/dock/SubMenu.svelte -->
 <script lang="ts">
   import type { MenuItem } from '$lib/types';
-  import { getRadialTransforms } from '$lib/utils/radialMenu';
+  import { getRadialTransforms, type RadialMenuPlacement } from '$lib/utils/radialMenu';
   import { SUBMENU_DEFAULT_RADIUS } from '$lib/config/constants';
 
-  let { menuItems, isVisible, onItemActivate } = $props<{
+  let { menuItems, isVisible, placement, onItemActivate } = $props<{
     menuItems: MenuItem[];
     isVisible: boolean;
+    placement: RadialMenuPlacement;
     onItemActivate: (item: MenuItem) => void;
   }>();
 
@@ -39,7 +40,7 @@
 
   let transforms: string[] = $state([]);
   $effect(() => {
-    transforms = getRadialTransforms(menuItems, radius, -120, 120);
+    transforms = getRadialTransforms(menuItems, radius, -120, 120, placement);
   });
 
   function onCircleKeydown(e: KeyboardEvent, item: MenuItem) {
@@ -50,7 +51,14 @@
   }
 </script>
 
-<div class="sub-menu {isVisible ? 'visible' : ''}" role="menu" tabindex="-1" aria-label="Sub Menu">
+<div
+  class="sub-menu {isVisible ? 'visible' : ''}"
+  data-opens-below={['down', 'top', 'top-left', 'top-right'].includes(placement) ? 'true' : 'false'}
+  data-placement={placement}
+  role="menu"
+  tabindex="-1"
+  aria-label="Sub Menu"
+>
   {#each menuItems as item, i (item.id)}
     <button
       type="button"

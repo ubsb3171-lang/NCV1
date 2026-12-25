@@ -6,9 +6,13 @@
 
   let inputValue = $state('');
 
-  function sendMessage() {
-    if (!inputValue.trim() || chatState.isLoading) return;
-    chatState.sendMessage(inputValue);
+  function sendMessage(pastedText: string | null) {
+    if (chatState.isLoading) return;
+    const message = [inputValue.trim(), pastedText?.trim() ? pastedText : '']
+      .filter(Boolean)
+      .join('\n\n');
+    if (!message) return;
+    chatState.sendMessage(message);
     inputValue = '';
   }
 

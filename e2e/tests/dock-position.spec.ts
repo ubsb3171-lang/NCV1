@@ -67,3 +67,276 @@ test('dock uses the maximized startup layout and hub hide/show preserves its pos
     );
   }
 });
+
+test('hidden hub can reach the top and the submenu opens below with upright labels', async ({
+  page,
+}) => {
+  await mockTauriBridge(page);
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.goto('/');
+
+  const dockBand = page.locator('.dock-band');
+  const bandBox = await dockBand.boundingBox();
+  expect(bandBox).not.toBeNull();
+  const startX = bandBox!.x + 100;
+  const startY = bandBox!.y + bandBox!.height / 2;
+  await page.mouse.move(startX, startY);
+  await page.mouse.down();
+  await page.mouse.move(startX, 0, { steps: 12 });
+  await page.mouse.up();
+
+  const hub = page.locator('.outer-ring');
+  await expect
+    .poll(async () => (await hub.boundingBox())?.y ?? Number.POSITIVE_INFINITY)
+    .toBeLessThanOrEqual(1);
+
+  const hubBox = await hub.boundingBox();
+  expect(hubBox).not.toBeNull();
+  await page.mouse.move(hubBox!.x + hubBox!.width / 2, hubBox!.y + hubBox!.height / 2);
+
+  const submenu = page.locator('.sub-menu');
+  await expect(submenu).toHaveClass(/visible/);
+  await expect(submenu).toHaveAttribute('data-opens-below', 'true');
+  await expect(submenu).toHaveAttribute('data-placement', 'top');
+  await page.waitForTimeout(550);
+
+  const hubCenterY = hubBox!.y + hubBox!.height / 2;
+  const itemMetrics = await page.locator('.circle-btn').evaluateAll((buttons) =>
+    buttons.map((button) => {
+      const rect = button.getBoundingClientRect();
+      const transform = new DOMMatrixReadOnly(getComputedStyle(button).transform);
+      return {
+        centerX: rect.left + rect.width / 2,
+        centerY: rect.top + rect.height / 2,
+        upright: Math.abs(transform.b) < 0.001 && Math.abs(transform.c) < 0.001,
+      };
+    }),
+  );
+  expect(itemMetrics).toHaveLength(4);
+  expect(itemMetrics.every((item) => item.centerY > hubCenterY)).toBe(true);
+  expect(itemMetrics.every((item) => item.upright)).toBe(true);
+  const topEdgeCentersX = itemMetrics.map((item) => item.centerX).sort((a, b) => a - b);
+  expect(topEdgeCentersX[3] - topEdgeCentersX[0]).toBeGreaterThanOrEqual(125);
+  expect(topEdgeCentersX[3] - topEdgeCentersX[0]).toBeLessThan(140);
+
+  const viewport = page.viewportSize();
+  expect(viewport).not.toBeNull();
+  const bandBoxAtTop = await dockBand.boundingBox();
+  expect(bandBoxAtTop).not.toBeNull();
+  const dragStartX = bandBoxAtTop!.x + 100;
+  const dragStartY = bandBoxAtTop!.y + bandBoxAtTop!.height / 2;
+  await page.mouse.move(dragStartX, dragStartY);
+  await page.mouse.down();
+  await page.mouse.move(dragStartX, viewport!.height - 1, { steps: 12 });
+  await page.mouse.up();
+
+  await expect(submenu).toHaveAttribute('data-placement', 'bottom');
+  const bottomHubBox = await hub.boundingBox();
+  expect(bottomHubBox).not.toBeNull();
+  await page.mouse.move(
+    bottomHubBox!.x + bottomHubBox!.width / 2,
+    bottomHubBox!.y + bottomHubBox!.height / 2,
+  );
+  await expect(submenu).toHaveClass(/visible/);
+  await page.waitForTimeout(550);
+  const bottomHubCenterY = bottomHubBox!.y + bottomHubBox!.height / 2;
+  const bottomActions = await page.locator('.circle-btn').evaluateAll((buttons) =>
+    buttons.map((button) => {
+      const rect = button.getBoundingClientRect();
+      const transform = new DOMMatrixReadOnly(getComputedStyle(button).transform);
+      return {
+        centerX: rect.left + rect.width / 2,
+        centerY: rect.top + rect.height / 2,
+        upright: Math.abs(transform.b) < 0.001 && Math.abs(transform.c) < 0.001,
+      };
+    }),
+  );
+  expect(bottomActions).toHaveLength(4);
+  expect(bottomActions.every((item) => item.centerY < bottomHubCenterY)).toBe(true);
+  expect(bottomActions.every((item) => item.upright)).toBe(true);
+  const bottomEdgeCentersX = bottomActions.map((item) => item.centerX).sort((a, b) => a - b);
+  expect(bottomEdgeCentersX[3] - bottomEdgeCentersX[0]).toBeGreaterThanOrEqual(125);
+  expect(bottomEdgeCentersX[3] - bottomEdgeCentersX[0]).toBeLessThan(140);
+});
+
+test('hidden hub can reach both side edges and recenters when the dock is shown', async ({
+  page,
+}) => {
+  await mockTauriBridge(page);
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.goto('/');
+
+  const hubButton = page.getByRole('button', { name: 'AETHER Control Hub' });
+  const dockBand = page.locator('.dock-band');
+  const submenu = page.locator('.sub-menu');
+  await hubButton.click();
+  await expect(dockBand).toHaveClass(/bar-hidden/);
+
+  const hub = page.locator('.outer-ring');
+  const viewport = page.viewportSize();
+  expect(viewport).not.toBeNull();
+  const moveToHubCenter = async () => {
+    const box = await hub.boundingBox();
+    expect(box).not.toBeNull();
+    await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
+  };
+  const actionCentersX = async () => {
+    const buttons = await page.locator('.circle-btn').evaluateAll((items) =>
+      items.map((item) => {
+        const rect = item.getBoundingClientRect();
+        return rect.left + rect.width / 2;
+      }),
+    );
+    const box = await hub.boundingBox();
+    expect(box).not.toBeNull();
+    return { buttons, hubCenterX: box!.x + box!.width / 2 };
+  };
+
+  const dragHubToX = async (targetX: number) => {
+    const box = await hub.boundingBox();
+    expect(box).not.toBeNull();
+    const startX = box!.x + box!.width / 2;
+    const startY = box!.y + box!.height / 2;
+    await page.mouse.move(startX, startY);
+    await page.mouse.down();
+    await page.mouse.move(targetX, viewport!.height / 2, { steps: 12 });
+    await page.mouse.up();
+  };
+
+  await moveToHubCenter();
+  await expect(submenu).toHaveClass(/visible/);
+
+  await dragHubToX(viewport!.width - 1);
+  await expect
+    .poll(async () => {
+      const box = await hub.boundingBox();
+      return box ? box.x + box.width : 0;
+    })
+    .toBeGreaterThanOrEqual(viewport!.width - 1);
+  await moveToHubCenter();
+  await expect(submenu).toHaveAttribute('data-placement', 'left');
+  await page.waitForTimeout(550);
+  const rightEdgeActions = await actionCentersX();
+  expect(rightEdgeActions.buttons).toHaveLength(4);
+  expect(
+    rightEdgeActions.buttons.every((x) => x < rightEdgeActions.hubCenterX),
+    JSON.stringify(rightEdgeActions),
+  ).toBe(true);
+  expect(
+    Math.max(...rightEdgeActions.buttons) - Math.min(...rightEdgeActions.buttons),
+  ).toBeGreaterThan(35);
+
+  await dragHubToX(0);
+  await expect.poll(async () => (await hub.boundingBox())?.x ?? 1).toBeLessThanOrEqual(1);
+  await moveToHubCenter();
+  await expect(submenu).toHaveAttribute('data-placement', 'right');
+  await page.waitForTimeout(550);
+  const leftEdgeActions = await actionCentersX();
+  expect(leftEdgeActions.buttons).toHaveLength(4);
+  expect(leftEdgeActions.buttons.every((x) => x > leftEdgeActions.hubCenterX)).toBe(true);
+  expect(
+    Math.max(...leftEdgeActions.buttons) - Math.min(...leftEdgeActions.buttons),
+  ).toBeGreaterThan(35);
+
+  await hubButton.click();
+  await expect(dockBand).not.toHaveClass(/bar-hidden/);
+  await page.waitForTimeout(650);
+  const centeredHub = await hub.boundingBox();
+  expect(centeredHub).not.toBeNull();
+  expect(
+    Math.abs(centeredHub!.x + centeredHub!.width / 2 - viewport!.width / 2),
+  ).toBeLessThanOrEqual(1);
+});
+
+test('submenu opens into the viewport in all four corners', async ({ page }) => {
+  await mockTauriBridge(page);
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.goto('/');
+
+  const hubButton = page.getByRole('button', { name: 'AETHER Control Hub' });
+  const hub = page.locator('.outer-ring');
+  const submenu = page.locator('.sub-menu');
+  await hubButton.click();
+  await expect(page.locator('.dock-band')).toHaveClass(/bar-hidden/);
+
+  const viewport = page.viewportSize();
+  expect(viewport).not.toBeNull();
+  const initialHub = await hub.boundingBox();
+  expect(initialHub).not.toBeNull();
+  const insetX = initialHub!.width / 2;
+  const insetY = initialHub!.height / 2;
+  const corners = [
+    { placement: 'top-left', x: insetX, y: insetY, xSign: 1, ySign: 1 },
+    {
+      placement: 'top-right',
+      x: viewport!.width - insetX,
+      y: insetY,
+      xSign: -1,
+      ySign: 1,
+    },
+    {
+      placement: 'bottom-right',
+      x: viewport!.width - insetX,
+      y: viewport!.height - insetY,
+      xSign: -1,
+      ySign: -1,
+    },
+    {
+      placement: 'bottom-left',
+      x: insetX,
+      y: viewport!.height - insetY,
+      xSign: 1,
+      ySign: -1,
+    },
+  ] as const;
+
+  for (const corner of corners) {
+    const box = await hub.boundingBox();
+    expect(box).not.toBeNull();
+    const startX = box!.x + box!.width / 2;
+    const startY = box!.y + box!.height / 2;
+    await page.mouse.move(startX, startY);
+    await page.mouse.down();
+    await page.mouse.move(corner.x, corner.y, { steps: 16 });
+    await page.mouse.up();
+
+    await expect(submenu).toHaveAttribute('data-placement', corner.placement);
+    const hubBox = await hub.boundingBox();
+    expect(hubBox).not.toBeNull();
+    const hubCenterX = hubBox!.x + hubBox!.width / 2;
+    const hubCenterY = hubBox!.y + hubBox!.height / 2;
+    await page.mouse.move(hubCenterX, hubCenterY);
+    await expect(submenu).toHaveClass(/visible/);
+    await page.waitForTimeout(550);
+
+    const items = await page.locator('.circle-btn').evaluateAll((buttons) =>
+      buttons.map((button) => {
+        const rect = button.getBoundingClientRect();
+        const transform = new DOMMatrixReadOnly(getComputedStyle(button).transform);
+        return {
+          centerX: rect.left + rect.width / 2,
+          centerY: rect.top + rect.height / 2,
+          left: rect.left,
+          right: rect.right,
+          top: rect.top,
+          bottom: rect.bottom,
+          upright: Math.abs(transform.b) < 0.001 && Math.abs(transform.c) < 0.001,
+        };
+      }),
+    );
+    expect(items).toHaveLength(4);
+    expect(
+      items.every(
+        (item) =>
+          item.left >= 0 &&
+          item.right <= viewport!.width &&
+          item.top >= 0 &&
+          item.bottom <= viewport!.height &&
+          Math.hypot(item.centerX - hubCenterX, item.centerY - hubCenterY) > 85 &&
+          (item.centerX - hubCenterX) * corner.xSign >= -5 &&
+          (item.centerY - hubCenterY) * corner.ySign >= -5 &&
+          item.upright,
+      ),
+    ).toBe(true);
+  }
+});

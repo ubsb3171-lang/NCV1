@@ -53,4 +53,14 @@ test.describe('Smoke Tests', () => {
     // The page should have the sveltekit-preload-data attribute
     await expect(body).toHaveAttribute('data-sveltekit-preload-data', 'hover');
   });
+
+  test('button labels are not selectable while chat text remains selectable', async ({ page }) => {
+    await page.goto('/');
+
+    const settingsButton = page.getByRole('button', { name: 'Settings' });
+    await expect(settingsButton).toHaveCSS('user-select', 'none');
+
+    await page.getByRole('button', { name: 'Chat' }).click();
+    await expect(page.locator('textarea')).toHaveCSS('user-select', 'text');
+  });
 });

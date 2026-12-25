@@ -3,125 +3,238 @@
   let { inputValue, isLoading, onSend, onInputChange } = $props<{
     inputValue: string;
     isLoading: boolean;
-    onSend: () => void;
+    onSend: (pastedText: string | null) => void;
     onInputChange: (value: string) => void;
   }>();
 
   let textarea = $state<HTMLTextAreaElement | null>(null);
+  let pastedText = $state('');
+  let isEditingPaste = $state(false);
 
-  // 3 visible lines: (font-size 0.82rem ≈ 13.1px) × line-height 1.55 × 3 + top/bottom padding 17px ≈ 78px
   const MAX_H = 78;
+  const SINGLE_LINE_H = 24;
+  const LARGE_PASTE_MIN_LINES = 5;
+  const LARGE_PASTE_MIN_CHARS = 1000;
 
-  function resize() {
+  let isMultiline = $derived(inputValue.includes('\n'));
+  let hasText = $derived(Boolean(inputValue.trim() || pastedText.trim()));
+  function getLineCount(value: string) {
+    return value.replace(/\r\n?/g, '\n').replace(/\n+$/, '').split('\n').length;
+  }
+
+  let pastedLineCount = $derived(getLineCount(pastedText));
+  let pastedPreview = $derived(
+    (pastedText.split(/\r\n?|\n/).find((line) => line.trim()) ?? '').slice(0, 60),
+  );
+
+  function resize(value: string) {
     if (!textarea) return;
     textarea.style.height = 'auto';
-    textarea.style.height = Math.min(textarea.scrollHeight, MAX_H) + 'px';
+    const height = value.includes('\n') ? MAX_H : Math.max(textarea.scrollHeight, SINGLE_LINE_H);
+    textarea.style.height = Math.min(height, MAX_H) + 'px';
   }
 
   $effect(() => {
     if (inputValue === '' && textarea) {
-      textarea.style.height = 'auto';
+      textarea.style.height = `${SINGLE_LINE_H}px`;
     }
   });
 
   function handleKeydown(e: KeyboardEvent) {
-    if (e.key === 'Enter' && !e.shiftKey) {
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
       e.preventDefault();
-      onSend();
+      handleSend();
     }
-    // Shift+Enter → native textarea newline (no intercept needed)
+  }
+
+  function handlePaste(event: ClipboardEvent) {
+    const text = event.clipboardData?.getData('text/plain') ?? '';
+    const lineCount = getLineCount(text);
+    if (
+      !text.trim() ||
+      (lineCount < LARGE_PASTE_MIN_LINES && text.length < LARGE_PASTE_MIN_CHARS)
+    ) {
+      return;
+    }
+
+    event.preventDefault();
+    pastedText = pastedText ? `${pastedText}\n${text}` : text;
+    isEditingPaste = false;
+  }
+
+  function handleSend() {
+    if (!inputValue.trim() && !pastedText.trim()) return;
+    onSend(pastedText || null);
+    pastedText = '';
+    isEditingPaste = false;
   }
 
   // Rough character count for the counter badge
   let charCount = $derived(inputValue.length);
 </script>
 
-<div class="composer" class:active={!isLoading}>
-  <div class="corner-tl" aria-hidden="true"></div>
-  <div class="corner-br" aria-hidden="true"></div>
-
-  <textarea
-    bind:this={textarea}
-    rows="1"
-    placeholder={isLoading ? 'Processing…' : 'Message NOVA…'}
-    value={inputValue}
-    oninput={(e) => {
-      onInputChange(e.currentTarget.value);
-      resize();
-    }}
-    onkeydown={handleKeydown}
-    disabled={isLoading}
-    spellcheck="false"
-    autocomplete="off"></textarea>
-
-  <div class="composer-footer">
-    <!-- Left: attach button (future) -->
-    <div class="footer-left">
-      <button
-        class="icon-btn gesture-hoverable"
-        title="Attach file (coming soon)"
-        aria-label="Attach file"
-        disabled
-        type="button"
-      >
-        <svg
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.8"
-          aria-hidden="true"
-        >
-          <line x1="12" y1="5" x2="12" y2="19" />
-          <line x1="5" y1="12" x2="19" y2="12" />
-        </svg>
-      </button>
-    </div>
-
-    <!-- Right: char counter + send -->
-    <div class="footer-right">
-      {#if charCount > 80}
-        <span class="char-count" class:warn={charCount > 900} aria-live="polite">
-          {charCount}
-        </span>
+<div class="composer" class:active={!isLoading} class:multiline={isMultiline}>
+  {#if pastedText}
+    <div class="pasted-attachment">
+      {#if isEditingPaste}
+        <textarea
+          class="pasted-editor"
+          aria-label="Edit pasted text"
+          bind:value={pastedText}
+          rows="4"
+          spellcheck="false"></textarea>
+      {:else}
+        <div class="pasted-preview" title={pastedText}>{pastedPreview}</div>
+        <div class="pasted-meta">
+          Pasted · {pastedLineCount}
+          {pastedLineCount === 1 ? 'line' : 'lines'}
+        </div>
       {/if}
 
-      {#if isLoading}
+      <div class="paste-actions">
+        {#if isEditingPaste}
+          <button
+            class="paste-action done-editing"
+            type="button"
+            aria-label="Done editing pasted text"
+            onclick={() => (isEditingPaste = false)}>Done</button
+          >
+        {:else}
+          <button
+            class="paste-action gesture-hoverable"
+            type="button"
+            title="Edit pasted text"
+            aria-label="Edit pasted text"
+            onclick={() => (isEditingPaste = true)}
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="m16 5 3 3M4 20l4-.8L19 8a2.1 2.1 0 0 0-3-3L5 16z" />
+            </svg>
+          </button>
+        {/if}
         <button
-          class="stop-btn gesture-hoverable"
-          title="Stop generation"
-          aria-label="Stop generation"
+          class="paste-action gesture-hoverable"
           type="button"
+          title="Remove pasted text"
+          aria-label="Remove pasted text"
           onclick={() => {
-            /* future: stop stream */
+            pastedText = '';
+            isEditingPaste = false;
           }}
         >
-          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-            <rect x="6" y="6" width="12" height="12" rx="1" />
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="m6 6 12 12M18 6 6 18" />
           </svg>
-          Stop
         </button>
-      {:else}
+      </div>
+    </div>
+  {/if}
+
+  <div class="composer-controls">
+    <textarea
+      bind:this={textarea}
+      rows="1"
+      wrap={isMultiline ? 'soft' : 'off'}
+      placeholder={isLoading ? 'Processing…' : 'Write a message...'}
+      value={inputValue}
+      oninput={(e) => {
+        const value = e.currentTarget.value;
+        onInputChange(value);
+        resize(value);
+      }}
+      onpaste={handlePaste}
+      onkeydown={handleKeydown}
+      disabled={isLoading}
+      spellcheck="false"
+      autocomplete="off"></textarea>
+
+    <div class="composer-footer">
+      <div class="footer-left">
         <button
-          class="send-btn gesture-hoverable"
-          onclick={onSend}
-          disabled={!inputValue.trim()}
-          aria-label="Send message (Enter)"
-          title="Send  Enter"
+          class="icon-btn gesture-hoverable"
+          title="Attach file (coming soon)"
+          aria-label="Attach file"
+          disabled
           type="button"
         >
           <svg
             viewBox="0 0 24 24"
             fill="none"
             stroke="currentColor"
-            stroke-width="2"
+            stroke-width="1.8"
             aria-hidden="true"
           >
-            <line x1="22" y1="2" x2="11" y2="13" />
-            <polygon points="22 2 15 22 11 13 2 9 22 2" />
+            <line x1="12" y1="5" x2="12" y2="19" />
+            <line x1="5" y1="12" x2="19" y2="12" />
           </svg>
-          Send
         </button>
-      {/if}
+      </div>
+
+      <div class="footer-right">
+        {#if charCount > 80}
+          <span class="char-count" class:warn={charCount > 900} aria-live="polite">
+            {charCount}
+          </span>
+        {/if}
+
+        <button
+          class="mic-btn gesture-hoverable"
+          title="Voice input (coming soon)"
+          aria-label="Voice input (coming soon)"
+          disabled
+          type="button"
+        >
+          <svg
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <rect x="9" y="2" width="6" height="12" rx="3" />
+            <path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3m-4 0h8" />
+          </svg>
+        </button>
+
+        {#if isLoading}
+          <button
+            class="stop-btn gesture-hoverable"
+            title="Stop generation"
+            aria-label="Stop generation"
+            type="button"
+            onclick={() => {
+              /* future: stop stream */
+            }}
+          >
+            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <rect x="6" y="6" width="12" height="12" rx="1" />
+            </svg>
+            Stop
+          </button>
+        {:else if hasText}
+          <button
+            class="send-btn gesture-hoverable"
+            onclick={handleSend}
+            aria-label="Send message"
+            title="Send message"
+            type="button"
+          >
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.8"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M12 19V5m-7 7 7-7 7 7" />
+            </svg>
+          </button>
+        {/if}
+      </div>
     </div>
   </div>
 </div>
@@ -132,13 +245,11 @@
     position: relative;
     display: flex;
     flex-direction: column;
+    min-width: 0;
     background: rgba(1, 8, 16, 0.75);
     border: 1px solid rgba(0, 243, 255, 0.2);
-    border-radius: 6px;
-    transition:
-      border-color 0.2s,
-      box-shadow 0.2s;
-    /* allow inner scroll, but don't clip textarea */
+    border-radius: 18px;
+    transition: border-color 0.2s;
     overflow: visible;
   }
   .composer:focus-within {
@@ -147,111 +258,104 @@
       0 0 0 1px rgba(0, 243, 255, 0.08),
       0 0 20px rgba(0, 243, 255, 0.1) inset;
   }
-  /* scan-line gradient overlay */
-  .composer::before {
-    content: '';
-    position: absolute;
-    inset: 0;
-    border-radius: inherit;
-    background: linear-gradient(180deg, rgba(0, 243, 255, 0.025) 0%, transparent 55%);
-    pointer-events: none;
-    z-index: 0;
+
+  .composer-controls {
+    display: grid;
+    box-sizing: border-box;
+    grid-template-columns: 30px minmax(0, 1fr) auto;
+    grid-template-rows: 52px;
+    align-items: center;
+    gap: 0 8px;
+    min-width: 0;
+    padding: 0 8px;
+  }
+  .composer.multiline .composer-controls {
+    grid-template-rows: minmax(78px, 1fr) 30px;
+    min-height: 124px;
+    gap: 0 8px;
+    padding: 8px 10px 6px;
   }
 
-  /* corner notch accents */
-  .corner-tl,
-  .corner-br {
-    position: absolute;
-    width: 14px;
-    height: 14px;
-    pointer-events: none;
-    z-index: 1;
-  }
-  .corner-tl {
-    top: -1px;
-    left: -1px;
-    border-top: 1.5px solid rgba(0, 243, 255, 0.55);
-    border-left: 1.5px solid rgba(0, 243, 255, 0.55);
-    border-radius: 4px 0 0 0;
-  }
-  .corner-br {
-    bottom: -1px;
-    right: -1px;
-    border-bottom: 1.5px solid rgba(0, 243, 255, 0.55);
-    border-right: 1.5px solid rgba(0, 243, 255, 0.55);
-    border-radius: 0 0 4px 0;
-  }
-
-  /* ── Textarea ─────────────────────────────────────────────── */
-  textarea {
-    position: relative;
-    z-index: 1;
+  .composer-controls > textarea {
+    grid-column: 2;
+    grid-row: 1;
+    box-sizing: border-box;
+    width: 100%;
+    height: 24px;
+    min-height: 24px;
+    max-height: 78px;
+    padding: 0 6px;
     background: transparent;
-    border: none;
+    border: 0;
     outline: none;
     resize: none;
     color: #c8eeff;
     caret-color: #00f3ff;
     font-family: inherit;
-    font-size: 0.82rem;
-    line-height: 1.55;
-    letter-spacing: 0.4px;
-    padding: 11px 14px 6px 14px;
-    min-height: 40px;
-    max-height: 78px; /* ≈ 3 lines */
-    overflow-y: auto;
-    /* allow OS scroll & text selection */
+    font-size: 0.9rem;
+    line-height: 1.45;
+    letter-spacing: 0;
+    overflow-x: auto;
+    overflow-y: hidden;
+    white-space: pre;
     user-select: text;
     -webkit-user-select: text;
     touch-action: pan-y;
-    scrollbar-width: thin;
-    scrollbar-color: rgba(0, 243, 255, 0.2) transparent;
   }
-  textarea::placeholder {
+  .composer.multiline .composer-controls > textarea {
+    grid-column: 1 / -1;
+    align-self: stretch;
+    height: 78px;
+    min-height: 78px;
+    padding: 4px;
+    overflow-y: auto;
+    white-space: pre-wrap;
+  }
+  .composer-controls > textarea::placeholder {
     color: rgba(0, 243, 255, 0.28);
-    letter-spacing: 0.5px;
   }
-  textarea:disabled {
-    color: rgba(0, 243, 255, 0.3);
+  .composer-controls > textarea:disabled {
+    color: #888888;
     cursor: default;
   }
-  textarea::-webkit-scrollbar {
+  .composer-controls > textarea::-webkit-scrollbar {
     width: 3px;
   }
-  textarea::-webkit-scrollbar-thumb {
+  .composer-controls > textarea::-webkit-scrollbar-thumb {
     background: rgba(0, 243, 255, 0.2);
     border-radius: 2px;
   }
 
-  /* ── Footer ───────────────────────────────────────────────── */
   .composer-footer {
-    position: relative;
-    z-index: 1;
+    display: contents;
+  }
+  .footer-left {
+    grid-column: 1;
+    grid-row: 1;
+  }
+  .footer-right {
+    grid-column: 3;
+    grid-row: 1;
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    padding: 3px 6px 5px 8px;
     gap: 6px;
   }
-
-  .footer-left,
-  .footer-right {
-    display: flex;
-    align-items: center;
-    gap: 5px;
+  .composer.multiline .footer-left,
+  .composer.multiline .footer-right {
+    grid-row: 2;
   }
 
-  /* ── Attach / icon button ─────────────────────────────────── */
   .icon-btn {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 26px;
-    height: 26px;
+    width: 30px;
+    height: 30px;
+    padding: 0;
     background: transparent;
-    border: 1px solid rgba(0, 243, 255, 0.15);
-    border-radius: 4px;
-    color: rgba(0, 243, 255, 0.35);
+    border: 0;
+    border-radius: 50%;
+    color: rgba(0, 243, 255, 0.75);
     cursor: pointer;
     transition:
       color 0.15s,
@@ -261,17 +365,15 @@
     -webkit-user-select: none;
   }
   .icon-btn svg {
-    width: 14px;
-    height: 14px;
+    width: 20px;
+    height: 20px;
   }
   :global(html:not([data-pointer-source='gesture'])) .icon-btn:hover:not(:disabled),
   .icon-btn:global([data-gesture-hover]):not(:disabled) {
-    color: #00f3ff;
-    border-color: rgba(0, 243, 255, 0.4);
+    color: rgba(0, 243, 255, 0.75);
     background: rgba(0, 243, 255, 0.07);
   }
   .icon-btn:disabled {
-    opacity: 0.4;
     cursor: default;
   }
 
@@ -289,48 +391,69 @@
     color: rgba(255, 170, 0, 0.7);
   }
 
-  /* ── Send button ──────────────────────────────────────────── */
   .send-btn {
     display: inline-flex;
     align-items: center;
-    gap: 5px;
-    background: rgba(0, 243, 255, 0.07);
-    border: 1px solid rgba(0, 243, 255, 0.28);
+    justify-content: center;
+    width: 32px;
+    height: 32px;
+    background: transparent;
+    border: 1px solid #00f3ff;
     border-radius: 4px;
-    color: #00f3ff;
+    color: rgba(0, 243, 255, 0.75);
     font-family: inherit;
-    font-size: 0.68rem;
-    font-weight: 600;
-    letter-spacing: 1.4px;
-    text-transform: uppercase;
-    padding: 4px 12px 4px 9px;
+    padding: 0;
     cursor: pointer;
     transition:
-      background 0.15s,
+      border-color 0.15s,
       box-shadow 0.15s,
-      border-color 0.15s;
-    white-space: nowrap;
+      background 0.15s;
     user-select: none;
     -webkit-user-select: none;
   }
   .send-btn svg {
-    width: 12px;
-    height: 12px;
+    width: 20px;
+    height: 20px;
     flex-shrink: 0;
-    transform: translateX(1px);
   }
   :global(html:not([data-pointer-source='gesture'])) .send-btn:hover:not(:disabled),
   .send-btn:global([data-gesture-hover]):not(:disabled) {
-    background: rgba(0, 243, 255, 0.14);
-    border-color: #00f3ff;
-    box-shadow: 0 0 10px rgba(0, 243, 255, 0.3);
+    border-color: #00ffff;
+    background: rgba(0, 243, 255, 0.08);
+    box-shadow:
+      0 0 10px rgba(0, 243, 255, 0.4),
+      inset 0 0 10px rgba(0, 243, 255, 0.1);
   }
   .send-btn:disabled {
-    opacity: 0.3;
     cursor: default;
   }
 
-  /* ── Stop button (while streaming) ───────────────────────── */
+  .mic-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 30px;
+    height: 30px;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    color: rgba(0, 243, 255, 0.75);
+    cursor: pointer;
+    transition:
+      background 0.15s,
+      color 0.15s;
+  }
+  .mic-btn svg {
+    width: 20px;
+    height: 20px;
+  }
+  :global(html:not([data-pointer-source='gesture'])) .mic-btn:hover,
+  .mic-btn:global([data-gesture-hover]) {
+    color: #00f3ff;
+    background: rgba(0, 243, 255, 0.07);
+  }
+
   .stop-btn {
     display: inline-flex;
     align-items: center;
@@ -361,5 +484,83 @@
   .stop-btn:global([data-gesture-hover]) {
     background: rgba(255, 60, 60, 0.18);
     box-shadow: 0 0 8px rgba(255, 60, 60, 0.25);
+  }
+
+  .pasted-attachment {
+    position: relative;
+    align-self: flex-start;
+    box-sizing: border-box;
+    width: min(320px, calc(100% - 20px));
+    margin: 8px 10px 0;
+    padding: 10px 42px 10px 12px;
+    overflow: visible;
+    border-radius: 14px;
+    background: rgba(255, 255, 255, 0.1);
+    color: #e8e8e8;
+  }
+  .pasted-preview {
+    overflow: hidden;
+    color: rgba(255, 255, 255, 0.9);
+    font-size: 0.78rem;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .pasted-meta {
+    margin-top: 3px;
+    color: rgba(255, 255, 255, 0.55);
+    font-size: 0.7rem;
+  }
+  .paste-actions {
+    position: absolute;
+    top: -9px;
+    right: -7px;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .paste-action {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: #14191f;
+    color: #d7e3ed;
+    cursor: pointer;
+  }
+  .paste-action svg {
+    width: 13px;
+    height: 13px;
+  }
+  .paste-action:hover {
+    color: #ffffff;
+    background: #25313b;
+  }
+  .done-editing {
+    width: auto;
+    padding: 0 7px;
+    border-radius: 11px;
+    font: inherit;
+    font-size: 0.65rem;
+  }
+  .pasted-editor {
+    box-sizing: border-box;
+    width: 100%;
+    min-height: 72px;
+    max-height: 180px;
+    padding: 0;
+    border: 0;
+    outline: none;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    font-size: 0.75rem;
+    line-height: 1.45;
+    resize: vertical;
+    user-select: text;
+    -webkit-user-select: text;
   }
 </style>

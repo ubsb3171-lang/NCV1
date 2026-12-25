@@ -80,7 +80,7 @@ describe('DockBand drag surface', () => {
     expect(uiState.dockPosition.y).toBe(window.innerHeight - 560);
   });
 
-  it('keeps all four radial actions below the titlebar when the dock reaches the top', () => {
+  it('lets the hidden dock hub reach the titlebar edge', () => {
     const { band, container } = renderDockBand();
     expect(container.querySelectorAll('.circle-btn')).toHaveLength(4);
 
@@ -88,7 +88,7 @@ describe('DockBand drag surface', () => {
     window.dispatchEvent(pointerEvent('pointermove', 120, -5000, 44));
     window.dispatchEvent(pointerEvent('pointerup', 120, -5000, 44));
 
-    expect(uiState.dockPosition.y).toBe(getTopBoundary() + 90 - 500);
+    expect(uiState.dockPosition.y).toBe(getTopBoundary() + 30 - 500);
   });
 
   it('keeps a normal dock-button click when the pointer does not drag', () => {

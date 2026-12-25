@@ -7,7 +7,13 @@
   import StarDragHandle from './StarDragHandle.svelte';
   import { uiState } from '$lib/stores/uiStore.svelte';
   import { gestureStore } from '$lib/features/gesture/stores/gestureStore.svelte';
-  import { DOCK_BAND_HEIGHT } from '$lib/config/constants';
+  import {
+    DOCK_BAND_HEIGHT,
+    STAR_OUTER_RING_SIZE,
+    SUBMENU_DEFAULT_RADIUS,
+  } from '$lib/config/constants';
+  import type { RadialMenuPlacement } from '$lib/utils/radialMenu';
+  import { getTopBoundary } from '$lib/utils/clampToWorkArea';
 
   let dockBandEl = $state<HTMLDivElement | null>(null);
   let { menuItems, onSubMenuItemActivate, submenuDelay, dockElement } = $props<{
@@ -19,6 +25,77 @@
     };
     dockElement: HTMLElement | null;
   }>();
+  let submenuPlacement = $state<RadialMenuPlacement>('up');
+  let placementFrameId: number | null = null;
+
+  function updateSubmenuPlacement() {
+    const band = dockBandEl;
+    const hub = band?.querySelector<HTMLElement>('.outer-ring');
+    if (!hub) return;
+
+    const rect = hub.getBoundingClientRect();
+    const leftSpace = rect.left;
+    const rightSpace = window.innerWidth - rect.right;
+    const edgeClearance = SUBMENU_DEFAULT_RADIUS + 22.5;
+    const centerY = rect.top + rect.height / 2;
+    const topSpace = centerY - getTopBoundary();
+    const bottomSpace = window.innerHeight - centerY;
+    const nearLeft = leftSpace < edgeClearance;
+    const nearRight = rightSpace < edgeClearance;
+    const nearTop = topSpace < edgeClearance;
+    const nearBottom = bottomSpace < edgeClearance;
+    let nextPlacement: RadialMenuPlacement;
+
+    if (nearTop && nearLeft) {
+      nextPlacement = 'top-left';
+    } else if (nearTop && nearRight) {
+      nextPlacement = 'top-right';
+    } else if (nearBottom && nearLeft) {
+      nextPlacement = 'bottom-left';
+    } else if (nearBottom && nearRight) {
+      nextPlacement = 'bottom-right';
+    } else if (nearLeft) {
+      nextPlacement = 'right';
+    } else if (nearRight) {
+      nextPlacement = 'left';
+    } else if (nearTop) {
+      nextPlacement = 'top';
+    } else if (nearBottom) {
+      nextPlacement = 'bottom';
+    } else {
+      nextPlacement =
+        rect.top - getTopBoundary() < SUBMENU_DEFAULT_RADIUS - STAR_OUTER_RING_SIZE / 2
+          ? 'down'
+          : 'up';
+    }
+
+    if (submenuPlacement !== nextPlacement) submenuPlacement = nextPlacement;
+  }
+
+  function scheduleSubmenuPlacement() {
+    if (placementFrameId !== null) return;
+    placementFrameId = requestAnimationFrame(() => {
+      placementFrameId = null;
+      updateSubmenuPlacement();
+    });
+  }
+
+  $effect(() => {
+    const dockPosition = uiState.dockPosition;
+    const isSubMenuVisible = uiState.isSubMenuVisible;
+    if (!dockBandEl) return;
+    void dockPosition.x;
+    void dockPosition.y;
+    void isSubMenuVisible;
+
+    updateSubmenuPlacement();
+    window.addEventListener('resize', updateSubmenuPlacement);
+    return () => window.removeEventListener('resize', updateSubmenuPlacement);
+  });
+
+  $effect(() => () => {
+    if (placementFrameId !== null) cancelAnimationFrame(placementFrameId);
+  });
 
   // Helper to toggle gesture on/off
   function toggleGesture() {
@@ -84,6 +161,7 @@
     class="submenu-hover-region"
     class:visible={uiState.isSubMenuVisible}
     role="presentation"
+    onpointermove={scheduleSubmenuPlacement}
     onmouseover={handleSubmenuMouseOver}
     onmouseout={handleSubmenuMouseOut}
     onfocus={handleSubmenuFocusIn}
@@ -94,6 +172,7 @@
     <SubMenu
       {menuItems}
       isVisible={uiState.isSubMenuVisible}
+      placement={submenuPlacement}
       onItemActivate={onSubMenuItemActivate}
     />
 
@@ -206,7 +285,7 @@
     left: 50%;
     transform: translateX(-50%);
     top: -50px;
-    z-index: 10;
+    z-index: 110;
   }
   @media (max-width: 500px) {
     .dock-band {
