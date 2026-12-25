@@ -62,6 +62,7 @@ import { callSettings } from '$lib/features/settings/stores/callSettingsStore.sv
 import { voiceSettings } from '$lib/features/settings/stores/voiceSettingsStore.svelte';
 import { setDevRecorderEnabled } from '../../stores/devRecorderSettings.svelte';
 import { DevRecorder } from '../../services/devRecorder';
+import { captureFloorLive } from '../../stores/captureFloorLive.svelte';
 
 const FRAME = 512;
 let workletPort: { onmessage: ((e: { data: Float32Array }) => void) | null };
@@ -266,6 +267,50 @@ describe('VoiceCall with Silero VAD', () => {
     await settle();
 
     expect(endCall).toHaveBeenCalledOnce();
+  });
+
+  it('does not carry TTS overlap from idle frames into the next utterance', async () => {
+    setDevRecorderEnabled(true);
+    const saveUtterance = vi.spyOn(DevRecorder.prototype, 'saveUtterance').mockResolvedValue(null);
+    await startCall();
+
+    h.ttsMock.isSpeaking = true;
+    await feed(quiet(4));
+    h.ttsMock.isSpeaking = false;
+    await feed([...speech(12), ...quiet(30)]);
+
+    expect(saveUtterance).toHaveBeenCalled();
+    expect(saveUtterance.mock.calls.at(-1)?.[1].ttsOverlap).toBe(false);
+  });
+
+  it('closes recorder and call state when the microphone track ends', async () => {
+    setDevRecorderEnabled(true);
+    const endCall = vi.spyOn(DevRecorder.prototype, 'endCall').mockResolvedValue(null);
+    let onEnded: (() => void) | undefined;
+    const track = {
+      stop: vi.fn(),
+      addEventListener: vi.fn((_event: string, handler: () => void) => {
+        onEnded = handler;
+      }),
+      removeEventListener: vi.fn(),
+    };
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: {
+        getUserMedia: vi.fn().mockResolvedValue({
+          getTracks: () => [track],
+          getAudioTracks: () => [track],
+        }),
+      },
+    });
+
+    await startCall();
+    expect(captureFloorLive.inCall).toBe(true);
+    onEnded?.();
+    await settle();
+
+    expect(endCall).toHaveBeenCalledOnce();
+    expect(captureFloorLive.inCall).toBe(false);
   });
 
   it('loads the worklet and turns detected speech into a Gemini request with the phone prompt', async () => {

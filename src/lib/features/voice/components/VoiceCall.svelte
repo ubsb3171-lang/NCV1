@@ -333,8 +333,8 @@
     tts.stop();
 
     if (!navigator.mediaDevices?.getUserMedia) {
-      phase = 'error';
       errorMessage = 'ဒီစက်မှာ microphone access မရနိုင်ပါ။';
+      teardownCall('error');
       return;
     }
 
@@ -414,9 +414,8 @@
       phase = 'listening';
     } catch (error) {
       if (!isCurrentCall(generation)) return;
-      phase = 'error';
       errorMessage = errorText(error);
-      releaseAudio();
+      teardownCall('error');
     }
   }
 
@@ -456,6 +455,7 @@
       captureFloorDb: getCaptureFloorDb,
       onSpeechStart: (initialPcm) => {
         if (!isCurrentCall(generation)) return;
+        utteranceTtsOverlap = false;
         const wasListening = phase === 'listening';
         handleSpeechStart();
         if (wasListening) startLiveSpeechStream(initialPcm, generation);
@@ -1708,8 +1708,7 @@
             isPending: false,
           };
         }
-        phase = 'error';
-        releaseAudio();
+        teardownCall('error');
       };
       track.addEventListener('ended', onTrackEnded);
       trackEndedCleanups.push(() => track.removeEventListener('ended', onTrackEnded));
@@ -1795,6 +1794,10 @@
   }
 
   function stopCall() {
+    teardownCall('idle');
+  }
+
+  function teardownCall(finalPhase: 'idle' | 'error') {
     captureFloorLive.inCall = false;
     if (callRecorderStarted) {
       callRecorderStarted = false;
@@ -1821,7 +1824,7 @@
     overheardEntries = [];
     audioLevel = 0;
     audioDb = -120;
-    phase = 'idle';
+    phase = finalPhase;
   }
 
   function closeCall() {
