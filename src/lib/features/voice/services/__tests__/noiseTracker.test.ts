@@ -55,9 +55,24 @@ describe('NoiseTracker', () => {
     expect(tracker.getNoiseDb() - before).toBeLessThanOrEqual(10.5);
   });
 
+  it('does not learn speech energy during word gaps', () => {
+    const tracker = new NoiseTracker();
+    let now = 0;
+    for (let i = 0; i < 100; i += 1, now += 32) {
+      tracker.observe(-62, now, 0.1, false);
+    }
+    const baseline = tracker.getNoiseDb();
+    for (let i = 0; i < 800; i += 1, now += 32) {
+      const inWord = i % 10 < 7;
+      tracker.observe(inWord ? -30 : -38, now, inWord ? 0.95 : 0.3, false);
+    }
+    expect(tracker.getNoiseDb() - baseline).toBeLessThan(2);
+  });
+
   it('ignores digital silence and NaN without dropping below -90 dB', () => {
     const tracker = new NoiseTracker();
-    for (let i = 0; i < 200; i += 1) tracker.observe(i % 2 ? -120 : Number.NaN, i * 32, null, false);
+    for (let i = 0; i < 200; i += 1)
+      tracker.observe(i % 2 ? -120 : Number.NaN, i * 32, null, false);
     expect(tracker.getNoiseDb()).toBeGreaterThanOrEqual(-90);
     expect(Number.isFinite(tracker.getNoiseDb())).toBe(true);
   });

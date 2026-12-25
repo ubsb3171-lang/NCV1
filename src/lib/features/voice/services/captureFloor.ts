@@ -86,7 +86,11 @@ export class CaptureFloor {
     this.agcEnabled = options.agcEnabled ?? true;
   }
 
-  step(rmsDb: number, now = performance.now(), voicedProbability: number | null = 1): CaptureFloorSnapshot {
+  step(
+    rmsDb: number,
+    now = performance.now(),
+    voicedProbability: number | null = 1,
+  ): CaptureFloorSnapshot {
     const safeRms = Number.isFinite(rmsDb) ? rmsDb : -120;
     const probability = voicedProbability ?? 0;
     this.rmsDb = safeRms;
@@ -110,9 +114,8 @@ export class CaptureFloor {
       if (this.noiseSamples.length > 300) this.noiseSamples.shift();
       if (this.noiseSamples.length >= 8) {
         const percentile = percentileDb(this.noiseSamples, 0.1);
-        this.noiseFloorDb = this.noiseFloorDb === -120
-          ? percentile
-          : this.noiseFloorDb * 0.9 + percentile * 0.1;
+        this.noiseFloorDb =
+          this.noiseFloorDb === -120 ? percentile : this.noiseFloorDb * 0.9 + percentile * 0.1;
       }
     }
 
@@ -138,25 +141,42 @@ export class CaptureFloor {
     return this.getSnapshot(now);
   }
 
-  observe(rmsDb: number, now = performance.now(), voicedProbability: number | null = 1): CaptureFloorSnapshot {
+  observe(
+    rmsDb: number,
+    now = performance.now(),
+    voicedProbability: number | null = 1,
+  ): CaptureFloorSnapshot {
     return this.step(rmsDb, now, voicedProbability);
   }
 
-  observeFrame(samples: ArrayLike<number>, now = performance.now(), voicedProbability: number | null = 1): CaptureFloorSnapshot {
+  observeFrame(
+    samples: ArrayLike<number>,
+    now = performance.now(),
+    voicedProbability: number | null = 1,
+  ): CaptureFloorSnapshot {
     return this.step(rmsDbFromSamples(samples), now, voicedProbability);
   }
 
-  isAboveFloor(rmsDb: number, now = performance.now(), voicedProbability: number | null = 1): boolean {
+  isAboveFloor(
+    rmsDb: number,
+    now = performance.now(),
+    voicedProbability: number | null = 1,
+  ): boolean {
     return this.step(rmsDb, now, voicedProbability).eligible;
   }
 
-  processFrame(rmsDb: number, now = performance.now(), voicedProbability: number | null = 1): CaptureFloorSnapshot {
+  processFrame(
+    rmsDb: number,
+    now = performance.now(),
+    voicedProbability: number | null = 1,
+  ): CaptureFloorSnapshot {
     return this.step(rmsDb, now, voicedProbability);
   }
 
   setThresholdDb(db: number): void {
     if (!Number.isFinite(db)) return;
     this.thresholdDb = Math.min(0, Math.max(-120, db));
+    if (!this.autoMode && this.rangeFloorDb === null) this.applyConfiguredThreshold();
   }
 
   setManualThresholdDb(db: number): void {
@@ -171,9 +191,8 @@ export class CaptureFloor {
   }
 
   setRangeFloorDb(db: number | null): void {
-    this.rangeFloorDb = db === null
-      ? null
-      : Math.min(-10, Math.max(-70, db));
+    this.rangeFloorDb = db === null ? null : Math.min(-10, Math.max(-70, db));
+    if (!this.autoMode) this.applyConfiguredThreshold();
   }
 
   setFrozen(enabled: boolean): void {
@@ -257,6 +276,16 @@ export class CaptureFloor {
   }
 
   private updateEffectiveThreshold(now: number): void {
+    if (!this.autoMode) {
+      const targetDb =
+        this.rangeFloorDb === null
+          ? this.thresholdDb
+          : Math.max(this.rangeFloorDb, this.noiseTracker.getNoiseDb() + this.noiseMarginDb);
+      this.effectiveThresholdDb = Math.min(-10, Math.max(-70, targetDb));
+      this.effectiveThresholdAt = now;
+      return;
+    }
+
     if (!this.effectiveFloorReady) {
       this.effectiveThresholdDb = -50;
       this.effectiveThresholdAt = now;
@@ -274,7 +303,10 @@ export class CaptureFloor {
     }
     targetDb = Math.min(-10, Math.max(-70, targetDb));
 
-    if (Math.abs(targetDb - this.effectiveThresholdDb) < 1) return;
+    if (Math.abs(targetDb - this.effectiveThresholdDb) < 1) {
+      this.effectiveThresholdAt = now;
+      return;
+    }
 
     if (this.effectiveThresholdAt === 0) {
       this.effectiveThresholdDb = targetDb;
@@ -284,10 +316,20 @@ export class CaptureFloor {
 
     const elapsedSeconds = Math.max(0, (now - this.effectiveThresholdAt) / 1_000);
     const limitDb = targetDb > this.effectiveThresholdDb ? 3 * elapsedSeconds : 6 * elapsedSeconds;
-    const nextDb = targetDb > this.effectiveThresholdDb
-      ? Math.min(targetDb, this.effectiveThresholdDb + limitDb)
-      : Math.max(targetDb, this.effectiveThresholdDb - limitDb);
+    const nextDb =
+      targetDb > this.effectiveThresholdDb
+        ? Math.min(targetDb, this.effectiveThresholdDb + limitDb)
+        : Math.max(targetDb, this.effectiveThresholdDb - limitDb);
     this.effectiveThresholdDb = nextDb;
     this.effectiveThresholdAt = now;
+  }
+
+  private applyConfiguredThreshold(): void {
+    const targetDb =
+      this.rangeFloorDb === null
+        ? this.thresholdDb
+        : Math.max(this.rangeFloorDb, this.noiseTracker.getNoiseDb() + this.noiseMarginDb);
+    this.effectiveThresholdDb = Math.min(-10, Math.max(-70, targetDb));
+    this.effectiveThresholdAt = performance.now();
   }
 }

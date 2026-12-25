@@ -57,12 +57,38 @@ describe('CaptureFloor', () => {
     const calibrated = new CaptureFloor({ autoMode: false, noiseMarginDb: 8 });
     calibrated.setRangeFloorDb(-35);
     calibrated.setManualThresholdDb(-45);
-    expect(calibrated.getEffectiveThresholdDb()).toBe(-50);
+    expect(calibrated.getEffectiveThresholdDb()).toBe(-35);
 
     const manual = new CaptureFloor({ autoMode: false });
     manual.setRangeFloorDb(null);
     manual.setManualThresholdDb(-42);
-    expect(manual.getEffectiveThresholdDb()).toBe(-50);
+    expect(manual.getEffectiveThresholdDb()).toBe(-42);
+  });
+
+  it('applies manual and calibrated thresholds without waiting for noise-floor calibration', () => {
+    const manual = new CaptureFloor({ autoMode: false });
+    manual.setManualThresholdDb(-34);
+    expect(manual.getEffectiveThresholdDb()).toBe(-34);
+
+    const calibrated = new CaptureFloor({ autoMode: false });
+    calibrated.setRangeFloorDb(-38);
+    expect(calibrated.getEffectiveThresholdDb()).toBe(-38);
+  });
+
+  it('does not accumulate slew time while the automatic floor stays in its dead band', () => {
+    const floor = new CaptureFloor({ autoMode: true, noiseMarginDb: 8 });
+    let now = 0;
+    for (let i = 0; i < 300; i += 1, now += 32) floor.step(-60, now, 0.1);
+    for (let i = 0; i < 250; i += 1, now += 32) floor.step(-60.5, now, 0.1);
+
+    let largestStep = 0;
+    for (let i = 0; i < 500; i += 1, now += 32) {
+      const before = floor.getEffectiveThresholdDb();
+      floor.step(-40, now, 0.1);
+      largestStep = Math.max(largestStep, floor.getEffectiveThresholdDb() - before);
+    }
+
+    expect(largestStep).toBeLessThanOrEqual(0.11);
   });
 
   it('keeps a smoothing dead band and applies slew limits', () => {

@@ -4,16 +4,26 @@ export interface NoiseTrackerSnapshot {
 }
 
 export class NoiseTracker {
+  private static readonly SPEECH_HANGOVER_MS = 1_000;
   private noiseDb = -50;
   private usableStartedAt: number | null = null;
   private subWindowStartedAt: number | null = null;
   private subWindowSamples: number[] = [];
   private medians: number[] = [];
   private lastUpdateAt: number | null = null;
+  private speechUntil = 0;
 
-  observe(frameDb: number, now: number, speechProb: number | null, frozen: boolean): NoiseTrackerSnapshot {
+  observe(
+    frameDb: number,
+    now: number,
+    speechProb: number | null,
+    frozen: boolean,
+  ): NoiseTrackerSnapshot {
     if (frozen || !Number.isFinite(frameDb) || frameDb < -100) {
       return this.snapshot(now);
+    }
+    if (speechProb !== null && speechProb >= 0.5) {
+      this.speechUntil = now + NoiseTracker.SPEECH_HANGOVER_MS;
     }
 
     if (this.subWindowStartedAt === null) {
@@ -41,12 +51,12 @@ export class NoiseTracker {
         if (target < this.noiseDb) {
           this.noiseDb = target;
         } else if (target > this.noiseDb) {
-          if (speechProb !== null && speechProb >= 0.5) {
+          if ((speechProb !== null && speechProb >= 0.5) || now < this.speechUntil) {
             // Speech must not raise the learned room-noise estimate.
           } else {
             const elapsed = this.lastUpdateAt === null ? 0 : Math.max(0, now - this.lastUpdateAt);
             const rateDbPerSecond = speechProb === null ? 1 : 2;
-            const riseDb = rateDbPerSecond * elapsed / 1_000;
+            const riseDb = (rateDbPerSecond * elapsed) / 1_000;
             this.noiseDb = Math.min(target, this.noiseDb + riseDb);
           }
         }
@@ -72,6 +82,7 @@ export class NoiseTracker {
     this.subWindowSamples = [];
     this.medians = [];
     this.lastUpdateAt = null;
+    this.speechUntil = 0;
   }
 
   private snapshot(now: number): NoiseTrackerSnapshot {
