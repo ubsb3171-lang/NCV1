@@ -12,6 +12,7 @@ function detection(overrides: Partial<GestureDetectionResult> = {}): GestureDete
     pinchDistances: null,
     isFist: false,
     isIndexFingerExtended: false,
+    scrollGesture: null,
     handPosition: { x: 0.5, y: 0.5 },
     ...overrides,
   };
@@ -400,6 +401,77 @@ describe('GestureStateMachine', () => {
   });
 });
 
+describe('GestureStateMachine scroll gestures', () => {
+  it('confirms 1-finger scroll up and 2-finger scroll down after confirmMs and stops on open hand', () => {
+    const actions: GestureActionEvent[] = [];
+    const machine = new GestureStateMachine((action) => actions.push(action));
+    const scrollUp = detection({ scrollGesture: 'up' });
+    const scrollDown = detection({ scrollGesture: 'down' });
+    const open = detection({ isOpenHand: true });
+
+    machine.update(scrollUp, 1000);
+    expect(machine.getState()).toBe('DWELL_PENDING');
+    expect(actions.some(({ type }) => type === 'SCROLL')).toBe(false);
+
+    machine.update(scrollUp, 1000 + GESTURE_CONFIG.scroll.confirmMs - 1);
+    expect(actions.some(({ type }) => type === 'SCROLL')).toBe(false);
+
+    machine.update(scrollUp, 1000 + GESTURE_CONFIG.scroll.confirmMs);
+    expect(machine.getState()).toBe('SCROLLING');
+    expect(actions.filter(({ type }) => type === 'SCROLL')).toHaveLength(1);
+    expect(actions.find(({ type }) => type === 'SCROLL')).toMatchObject({
+      type: 'SCROLL',
+      direction: 'up',
+    });
+
+    machine.update(scrollUp, 1020 + GESTURE_CONFIG.scroll.confirmMs);
+    const scrollActions = actions.filter(
+      (action): action is Extract<GestureActionEvent, { type: 'SCROLL' }> =>
+        action.type === 'SCROLL',
+    );
+    expect(scrollActions).toHaveLength(2);
+    expect(scrollActions[1]).toEqual({ type: 'SCROLL', direction: 'up', dtMs: 20 });
+
+    // Switching from up to down waits confirmMs again before emitting down
+    machine.update(scrollDown, 1040 + GESTURE_CONFIG.scroll.confirmMs);
+    expect(machine.getState()).toBe('DWELL_PENDING');
+    expect(actions.filter(({ type }) => type === 'SCROLL')).toHaveLength(2);
+
+    machine.update(scrollDown, 1040 + GESTURE_CONFIG.scroll.confirmMs * 2);
+    expect(machine.getState()).toBe('SCROLLING');
+    const downAction = actions
+      .filter(
+        (action): action is Extract<GestureActionEvent, { type: 'SCROLL' }> =>
+          action.type === 'SCROLL',
+      )
+      .at(-1);
+    expect(downAction?.direction).toBe('down');
+
+    machine.update(open, 1060 + GESTURE_CONFIG.scroll.confirmMs * 2);
+    expect(machine.getState()).toBe('DWELL_PENDING');
+  });
+
+  it('does not scroll when landmarks are unreliable or during an active drag', () => {
+    const actions: GestureActionEvent[] = [];
+    const machine = new GestureStateMachine((action) => actions.push(action));
+    const scrollUp = detection({ scrollGesture: 'up' });
+
+    machine.update(scrollUp, 1000, { x: 100, y: 100 }, false);
+    machine.update(scrollUp, 1200, { x: 100, y: 100 }, false);
+    expect(actions.some(({ type }) => type === 'SCROLL')).toBe(false);
+
+    const indexPinch = detection({ isPinching: true, pinchingFinger: 'index' });
+    machine.update(indexPinch, 2000);
+    machine.update(indexPinch, 2000 + GESTURE_CONFIG.drag.startDelayMs);
+    expect(machine.getState()).toBe('DRAGGING');
+
+    machine.update(scrollUp, 2500);
+    machine.update(scrollUp, 2700);
+    expect(machine.getState()).toBe('DRAGGING');
+    expect(actions.some(({ type }) => type === 'SCROLL')).toBe(false);
+  });
+});
+
 // ─── A2: landmarksReliable guard ─────────────────────────────────────────────
 describe('GestureStateMachine landmarksReliable (A2)', () => {
   const indexPinch = detection({ isPinching: true, pinchingFinger: 'index' });
@@ -486,5 +558,76 @@ describe('GestureStateMachine landmarksReliable (A2)', () => {
 
     expect(actions.filter(({ type }) => type === 'DRAG_END')).toHaveLength(1);
     expect(machine.getState()).toBe('IDLE');
+  });
+});
+
+describe('GestureStateMachine scroll gestures', () => {
+  it('confirms 1-finger scroll up and 2-finger scroll down after confirmMs and stops on open hand', () => {
+    const actions: GestureActionEvent[] = [];
+    const machine = new GestureStateMachine((action) => actions.push(action));
+    const scrollUp = detection({ scrollGesture: 'up' });
+    const scrollDown = detection({ scrollGesture: 'down' });
+    const open = detection({ isOpenHand: true });
+
+    machine.update(scrollUp, 1000);
+    expect(machine.getState()).toBe('DWELL_PENDING');
+    expect(actions.some(({ type }) => type === 'SCROLL')).toBe(false);
+
+    machine.update(scrollUp, 1000 + GESTURE_CONFIG.scroll.confirmMs - 1);
+    expect(actions.some(({ type }) => type === 'SCROLL')).toBe(false);
+
+    machine.update(scrollUp, 1000 + GESTURE_CONFIG.scroll.confirmMs);
+    expect(machine.getState()).toBe('SCROLLING');
+    expect(actions.filter(({ type }) => type === 'SCROLL')).toHaveLength(1);
+    expect(actions.find(({ type }) => type === 'SCROLL')).toMatchObject({
+      type: 'SCROLL',
+      direction: 'up',
+    });
+
+    machine.update(scrollUp, 1020 + GESTURE_CONFIG.scroll.confirmMs);
+    const scrollActions = actions.filter(
+      (action): action is Extract<GestureActionEvent, { type: 'SCROLL' }> =>
+        action.type === 'SCROLL',
+    );
+    expect(scrollActions).toHaveLength(2);
+    expect(scrollActions[1]).toEqual({ type: 'SCROLL', direction: 'up', dtMs: 20 });
+
+    // Switching from up to down waits confirmMs again before emitting down
+    machine.update(scrollDown, 1040 + GESTURE_CONFIG.scroll.confirmMs);
+    expect(machine.getState()).toBe('DWELL_PENDING');
+    expect(actions.filter(({ type }) => type === 'SCROLL')).toHaveLength(2);
+
+    machine.update(scrollDown, 1040 + GESTURE_CONFIG.scroll.confirmMs * 2);
+    expect(machine.getState()).toBe('SCROLLING');
+    const downAction = actions
+      .filter(
+        (action): action is Extract<GestureActionEvent, { type: 'SCROLL' }> =>
+          action.type === 'SCROLL',
+      )
+      .at(-1);
+    expect(downAction?.direction).toBe('down');
+
+    machine.update(open, 1060 + GESTURE_CONFIG.scroll.confirmMs * 2);
+    expect(machine.getState()).toBe('DWELL_PENDING');
+  });
+
+  it('does not scroll when landmarks are unreliable or during an active drag', () => {
+    const actions: GestureActionEvent[] = [];
+    const machine = new GestureStateMachine((action) => actions.push(action));
+    const scrollUp = detection({ scrollGesture: 'up' });
+
+    machine.update(scrollUp, 1000, { x: 100, y: 100 }, false);
+    machine.update(scrollUp, 1200, { x: 100, y: 100 }, false);
+    expect(actions.some(({ type }) => type === 'SCROLL')).toBe(false);
+
+    const indexPinch = detection({ isPinching: true, pinchingFinger: 'index' });
+    machine.update(indexPinch, 2000);
+    machine.update(indexPinch, 2000 + GESTURE_CONFIG.drag.startDelayMs);
+    expect(machine.getState()).toBe('DRAGGING');
+
+    machine.update(scrollUp, 2500);
+    machine.update(scrollUp, 2700);
+    expect(machine.getState()).toBe('DRAGGING');
+    expect(actions.some(({ type }) => type === 'SCROLL')).toBe(false);
   });
 });

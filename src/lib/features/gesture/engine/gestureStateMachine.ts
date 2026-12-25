@@ -3,7 +3,7 @@
 // Semantic gesture states → semantic interaction actions.
 
 import { GESTURE_CONFIG, type GestureClickConfig } from '../config/gestureConfig';
-import type { GestureDetectionResult } from './gestureEngine';
+import type { GestureDetectionResult, ScrollGestureDirection } from './gestureEngine';
 import { PinchState } from './pinchState';
 
 // ---------------------------------------------------------------------------
@@ -20,6 +20,7 @@ export type InteractionState =
   | 'DRAGGING'
   | 'RESIZING'
   | 'GRABBING'
+  | 'SCROLLING'
   | 'COOLDOWN';
 
 export type GestureActionEvent =
@@ -66,6 +67,11 @@ export type GestureActionEvent =
     }
   | {
       type: 'GRAB_END';
+    }
+  | {
+      type: 'SCROLL';
+      direction: ScrollGestureDirection;
+      dtMs: number;
     };
 
 type ActionCallback = (event: GestureActionEvent) => void;
@@ -106,6 +112,12 @@ export class GestureStateMachine {
   };
 
   private grabReleaseStartTime: number | null = null;
+
+  private scrollCandidateDirection: ScrollGestureDirection | null = null;
+
+  private scrollCandidateSince: number | null = null;
+
+  private lastScrollTimestamp: number | null = null;
 
   private lastClickTime: number | null = null;
 
@@ -169,17 +181,23 @@ export class GestureStateMachine {
 
     const position = detection.handPosition;
     this.addClickCursorSample(cursorPositionPx, now);
-    const pinchingFinger = detection.isFist
-      ? null
-      : detection.pinchDistances
-        ? this.pinchState.update(
-            detection.pinchDistances.index,
-            detection.pinchDistances.middle,
-            now,
-            detection.pinchDistances.ring,
-          )
-        : detection.pinchingFinger;
-    if (detection.isFist) this.pinchState.reset();
+    const skipPinchForScrollPose =
+      detection.scrollGesture === 'down' &&
+      !detection.isPinching &&
+      this.state !== 'PINCH_RING' &&
+      this.state !== 'RESIZING';
+    const pinchingFinger =
+      detection.isFist || skipPinchForScrollPose
+        ? null
+        : detection.pinchDistances
+          ? this.pinchState.update(
+              detection.pinchDistances.index,
+              detection.pinchDistances.middle,
+              now,
+              detection.pinchDistances.ring,
+            )
+          : detection.pinchingFinger;
+    if (detection.isFist || skipPinchForScrollPose) this.pinchState.reset();
     const currentDetection = detection.pinchDistances
       ? { ...detection, isPinching: pinchingFinger !== null, pinchingFinger }
       : detection;
@@ -245,6 +263,7 @@ export class GestureStateMachine {
     }
 
     if (detection.isFist) {
+      this.clearScrollTracking();
       this.transitionTo('GRABBING');
       this.lastPosition = { ...position };
       this.onAction({ type: 'GRAB_START' });
@@ -256,6 +275,7 @@ export class GestureStateMachine {
     // ---------------------------------------------------------------
 
     if (currentDetection.isPinching) {
+      this.clearScrollTracking();
       this.handlePinch(currentDetection, now, landmarksReliable);
       return;
     }
@@ -266,6 +286,7 @@ export class GestureStateMachine {
     }
 
     if (this.state === 'COOLDOWN') {
+      this.clearScrollTracking();
       if (this.isClickCooldownActive(now)) return;
       this.transitionTo('HOVER');
     }
@@ -274,7 +295,7 @@ export class GestureStateMachine {
     // Non-pinch / open hand
     // ---------------------------------------------------------------
 
-    this.handleNonPinching(currentDetection, now);
+    this.handleNonPinching(currentDetection, now, landmarksReliable);
   }
 
   /**
@@ -301,6 +322,7 @@ export class GestureStateMachine {
     this.middlePinchStartTime = null;
     this.middlePinchConsumed = false;
     this.grabReleaseStartTime = null;
+    this.clearScrollTracking();
     this.clickCursorHistory = [];
 
     this.dwellPosition = {
@@ -318,8 +340,54 @@ export class GestureStateMachine {
   // Non-pinch handling
   // -----------------------------------------------------------------------
 
-  private handleNonPinching(detection: GestureDetectionResult, now: number): void {
+  private handleNonPinching(
+    detection: GestureDetectionResult,
+    now: number,
+    landmarksReliable = true,
+  ): void {
     const position = detection.handPosition;
+    const scrollDirection =
+      landmarksReliable && !detection.isOpenHand ? (detection.scrollGesture ?? null) : null;
+
+    if (scrollDirection !== null) {
+      if (this.scrollCandidateDirection !== scrollDirection) {
+        this.scrollCandidateDirection = scrollDirection;
+        this.scrollCandidateSince = now;
+        this.lastScrollTimestamp = null;
+        if (this.state !== 'HOVER' && this.state !== 'DWELL_PENDING') {
+          this.transitionTo('HOVER');
+          this.startDwell(position, now);
+        }
+        return;
+      }
+
+      const candidateSince = this.scrollCandidateSince ?? now;
+      if (now - candidateSince < GESTURE_CONFIG.scroll.confirmMs) {
+        if (this.state !== 'HOVER' && this.state !== 'DWELL_PENDING') {
+          this.transitionTo('HOVER');
+          this.startDwell(position, now);
+        }
+        return;
+      }
+
+      if (this.state !== 'SCROLLING') {
+        this.transitionTo('SCROLLING');
+      }
+
+      const dtMs =
+        this.lastScrollTimestamp === null
+          ? Math.min(33, Math.max(16, now - candidateSince))
+          : Math.max(0, now - this.lastScrollTimestamp);
+      this.lastScrollTimestamp = now;
+      this.onAction({
+        type: 'SCROLL',
+        direction: scrollDirection,
+        dtMs,
+      });
+      return;
+    }
+
+    this.clearScrollTracking();
 
     switch (this.state) {
       case 'IDLE':
@@ -335,6 +403,7 @@ export class GestureStateMachine {
       case 'PINCH_INDEX':
       case 'PINCH_MIDDLE':
       case 'PINCH_RING':
+      case 'SCROLLING':
         /**
          * Index pinch released before drag threshold:
          * no click.
@@ -623,6 +692,12 @@ export class GestureStateMachine {
     return (
       this.lastClickTime !== null && now - this.lastClickTime < this.getClickConfig().cooldownMs
     );
+  }
+
+  private clearScrollTracking(): void {
+    this.scrollCandidateDirection = null;
+    this.scrollCandidateSince = null;
+    this.lastScrollTimestamp = null;
   }
 
   // -----------------------------------------------------------------------

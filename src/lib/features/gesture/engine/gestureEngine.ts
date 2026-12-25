@@ -7,6 +7,8 @@ import { GESTURE_CONFIG } from '../config/gestureConfig';
 
 const INDEX_TIP_TOUCH_DISTANCE = 0.05;
 
+export type ScrollGestureDirection = 'up' | 'down';
+
 /**
  * Semantic result produced by the gesture engine.
  *
@@ -27,6 +29,7 @@ export interface GestureDetectionResult {
   pinchDistances: { index: number; middle: number; ring?: number } | null;
   isFist: boolean;
   isIndexFingerExtended: boolean;
+  scrollGesture: ScrollGestureDirection | null;
 
   /**
    * Normalized palm position.
@@ -99,6 +102,7 @@ export function detectPrimaryHandGestures(
     pinchDistances: null,
     isFist: false,
     isIndexFingerExtended: false,
+    scrollGesture: null,
     handPosition: {
       x: 0,
       y: 0,
@@ -177,6 +181,9 @@ export function detectPrimaryHandGestures(
   let isPinching = false;
   let pinchingFinger: 'index' | 'middle' | 'ring' | null = null;
 
+  const [indexExtended, middleExtended, ringExtended, pinkyExtended] = extendedFingers;
+  const twoFingerScrollPose = indexExtended && middleExtended && !ringExtended && !pinkyExtended;
+
   /**
    * Middle pinch has priority because it is the click gesture.
    *
@@ -193,7 +200,8 @@ export function detectPrimaryHandGestures(
   } else if (
     ringDistance < GESTURE_CONFIG.pinch.startThreshold &&
     indexDistance > GESTURE_CONFIG.pinch.releaseThreshold &&
-    middleDistance > GESTURE_CONFIG.pinch.releaseThreshold
+    middleDistance > GESTURE_CONFIG.pinch.releaseThreshold &&
+    !twoFingerScrollPose
   ) {
     isPinching = true;
     pinchingFinger = 'ring';
@@ -221,6 +229,11 @@ export function detectPrimaryHandGestures(
     y: Math.max(0, Math.min(1, palmY)),
   };
 
+  let scrollGesture: ScrollGestureDirection | null = null;
+  if (!isPinching && !isFist && !isOpenHand && indexExtended && !ringExtended && !pinkyExtended) {
+    scrollGesture = middleExtended ? 'down' : 'up';
+  }
+
   return {
     handDetected: true,
     isOpenHand,
@@ -228,7 +241,8 @@ export function detectPrimaryHandGestures(
     pinchingFinger,
     pinchDistances: { index: indexDistance, middle: middleDistance, ring: ringDistance },
     isFist,
-    isIndexFingerExtended: extendedFingers[0],
+    isIndexFingerExtended: indexExtended,
+    scrollGesture,
     handPosition,
   };
 }

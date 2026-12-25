@@ -39,4 +39,11 @@ describe('processGestureAction characterization', () => {
       scrollDelta: { dx: 100, dy: -150 },
     });
   });
+
+  it('routes scroll actions with direction and elapsed frame time', () => {
+    expect(processGestureAction({ type: 'SCROLL', direction: 'up', dtMs: 25 }, 800, 600)).toEqual({
+      scrollDirection: 'up',
+      scrollDtMs: 25,
+    });
+  });
 });

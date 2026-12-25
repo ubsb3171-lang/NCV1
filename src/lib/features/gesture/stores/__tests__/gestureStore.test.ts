@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { draggable } from '$lib/actions/draggable';
 import { GESTURE_CONFIG } from '../../config/gestureConfig';
 import { ACTIVE_REGION_STORAGE_KEY, DEFAULT_ACTIVE_REGION } from '../../utils/activeRegion';
+import { magnetRegistryRefresh } from '../../utils/magnetRegistry';
 import { gestureStore } from '../gestureStore.svelte';
 
 const originalElementFromPoint = document.elementFromPoint;
@@ -147,6 +148,12 @@ describe('gesture store mouse activity tracking', () => {
     }
     landmarks[2] = { x: wristX, y: 0.4, z: 0 };
     landmarks[4] = { x: wristX, y: 0.45, z: 0 };
+    return landmarks;
+  }
+
+  function createTwoFingerScrollLandmarks(palmX = 0.4) {
+    const landmarks = createIndexPointingLandmarks(palmX);
+    landmarks[12] = { x: landmarks[0].x, y: 0.2, z: 0 };
     return landmarks;
   }
 
@@ -1212,5 +1219,151 @@ describe('gesture store mouse activity tracking', () => {
     expect(gestureStore.isMouseActive).toBe(true);
     expect(pointerDown).not.toHaveBeenCalled();
     button.remove();
+  });
+
+  it('scrolls up with index finger raised and down with index+middle raised over a scrollable area', () => {
+    const container = document.createElement('div');
+    container.style.overflowY = 'auto';
+    Object.defineProperty(container, 'scrollHeight', { configurable: true, value: 800 });
+    Object.defineProperty(container, 'clientHeight', { configurable: true, value: 200 });
+    Object.defineProperty(container, 'scrollBy', { configurable: true, value: undefined });
+    container.scrollTop = 200;
+    const message = document.createElement('p');
+    container.append(message);
+    document.body.append(container);
+
+    Object.defineProperty(document, 'elementFromPoint', {
+      configurable: true,
+      value: () => message,
+    });
+
+    const worker = startMockGesture();
+    const now = vi.spyOn(performance, 'now');
+
+    now.mockReturnValue(1000);
+    sendLandmarks(worker, [createIndexPointingLandmarks(0.5)]);
+    expect(container.scrollTop).toBe(200);
+
+    now.mockReturnValue(1000 + GESTURE_CONFIG.scroll.confirmMs);
+    sendLandmarks(worker, [createIndexPointingLandmarks(0.5)]);
+    expect(container.scrollTop).toBeLessThan(200);
+
+    const afterFirstUp = container.scrollTop;
+    now.mockReturnValue(1050 + GESTURE_CONFIG.scroll.confirmMs);
+    sendLandmarks(worker, [createIndexPointingLandmarks(0.5)]);
+    expect(container.scrollTop).toBeLessThan(afterFirstUp);
+
+    const beforeDown = container.scrollTop;
+    now.mockReturnValue(1100 + GESTURE_CONFIG.scroll.confirmMs);
+    sendLandmarks(worker, [createTwoFingerScrollLandmarks(0.5)]);
+    expect(container.scrollTop).toBe(beforeDown);
+
+    now.mockReturnValue(1100 + GESTURE_CONFIG.scroll.confirmMs * 2);
+    sendLandmarks(worker, [createTwoFingerScrollLandmarks(0.5)]);
+    expect(container.scrollTop).toBeGreaterThan(beforeDown);
+
+    const afterFirstDown = container.scrollTop;
+    now.mockReturnValue(1150 + GESTURE_CONFIG.scroll.confirmMs * 2);
+    sendLandmarks(worker, [createTwoFingerScrollLandmarks(0.5)]);
+    expect(container.scrollTop).toBeGreaterThan(afterFirstDown);
+
+    container.remove();
+  });
+
+  it('does not scroll when pointer is outside a scrollable area or mouse is active', () => {
+    const nonScrollable = document.createElement('div');
+    nonScrollable.style.overflowY = 'hidden';
+    Object.defineProperty(nonScrollable, 'scrollHeight', { configurable: true, value: 800 });
+    Object.defineProperty(nonScrollable, 'clientHeight', { configurable: true, value: 200 });
+    nonScrollable.scrollTop = 100;
+    document.body.append(nonScrollable);
+
+    Object.defineProperty(document, 'elementFromPoint', {
+      configurable: true,
+      value: () => nonScrollable,
+    });
+
+    const addEventListener = vi.spyOn(window, 'addEventListener');
+    const worker = startMockGesture();
+    const now = vi.spyOn(performance, 'now');
+
+    now.mockReturnValue(1000);
+    sendLandmarks(worker, [createIndexPointingLandmarks(0.5)]);
+    now.mockReturnValue(1000 + GESTURE_CONFIG.scroll.confirmMs);
+    sendLandmarks(worker, [createIndexPointingLandmarks(0.5)]);
+    now.mockReturnValue(1050 + GESTURE_CONFIG.scroll.confirmMs);
+    sendLandmarks(worker, [createIndexPointingLandmarks(0.5)]);
+    expect(nonScrollable.scrollTop).toBe(100);
+
+    nonScrollable.remove();
+
+    const scrollable = document.createElement('div');
+    scrollable.style.overflowY = 'auto';
+    Object.defineProperty(scrollable, 'scrollHeight', { configurable: true, value: 800 });
+    Object.defineProperty(scrollable, 'clientHeight', { configurable: true, value: 200 });
+    Object.defineProperty(scrollable, 'scrollBy', { configurable: true, value: undefined });
+    scrollable.scrollTop = 100;
+    document.body.append(scrollable);
+
+    Object.defineProperty(document, 'elementFromPoint', {
+      configurable: true,
+      value: () => scrollable,
+    });
+
+    const pointerMove = addEventListener.mock.calls.find(([type]) => type === 'pointermove')?.[1];
+    invokeTrustedPointerMove(pointerMove!, 100, 100);
+
+    now.mockReturnValue(2000);
+    sendLandmarks(worker, [createTwoFingerScrollLandmarks(0.5)]);
+    now.mockReturnValue(2000 + GESTURE_CONFIG.scroll.confirmMs);
+    sendLandmarks(worker, [createTwoFingerScrollLandmarks(0.5)]);
+    expect(scrollable.scrollTop).toBe(100);
+
+    scrollable.remove();
+  });
+
+  it('releases magnet lock and scrolls even when pointer is over a button inside a scrollable container', () => {
+    const container = document.createElement('div');
+    container.style.overflowY = 'auto';
+    Object.defineProperty(container, 'scrollHeight', { configurable: true, value: 800 });
+    Object.defineProperty(container, 'clientHeight', { configurable: true, value: 200 });
+    Object.defineProperty(container, 'scrollBy', { configurable: true, value: undefined });
+    container.scrollTop = 300;
+
+    const actionBtn = document.createElement('button');
+    actionBtn.className = 'gesture-hoverable';
+    container.append(actionBtn);
+    document.body.append(container);
+
+    Object.defineProperty(document, 'elementFromPoint', {
+      configurable: true,
+      value: () => actionBtn,
+    });
+
+    const worker = startMockGesture();
+    const now = vi.spyOn(performance, 'now');
+
+    now.mockReturnValue(1000);
+    sendLandmarks(worker, [createOpenHandLandmarks(0.5)]);
+    const { x: cursorPxX, y: cursorPxY } = gestureStore.lastGesturePos;
+
+    vi.spyOn(actionBtn, 'getBoundingClientRect').mockReturnValue(
+      new DOMRect(cursorPxX - 50, cursorPxY - 50, 100, 100),
+    );
+    magnetRegistryRefresh();
+
+    now.mockReturnValue(1200);
+    sendLandmarks(worker, [createOpenHandLandmarks(0.53)]);
+    expect(gestureStore.isMagnetLocked).toBe(true);
+
+    now.mockReturnValue(1250);
+    sendLandmarks(worker, [createIndexPointingLandmarks(0.53)]);
+    now.mockReturnValue(1250 + GESTURE_CONFIG.scroll.confirmMs);
+    sendLandmarks(worker, [createIndexPointingLandmarks(0.53)]);
+
+    expect(gestureStore.isMagnetLocked).toBe(false);
+    expect(container.scrollTop).toBeLessThan(300);
+
+    container.remove();
   });
 });

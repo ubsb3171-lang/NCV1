@@ -44,6 +44,13 @@ function createIndexPointingHand(): NormalizedLandmark[] {
   return landmarks;
 }
 
+function createTwoFingerScrollHand(): NormalizedLandmark[] {
+  const landmarks = createIndexPointingHand();
+  const wrist = landmarks[0];
+  landmarks[12] = { ...wrist, y: wrist.y - 0.2 };
+  return landmarks;
+}
+
 function createClosedFist(): NormalizedLandmark[] {
   const landmarks: NormalizedLandmark[] = Array.from(
     { length: GESTURE_CONFIG.hand.landmarkCount },
@@ -86,12 +93,38 @@ describe('detectPrimaryHandGestures characterization', () => {
     expect(result.handPosition.y).toBeCloseTo(0.6);
   });
 
-  it('detects an extended index finger', () => {
+  it('detects an extended index finger as scroll up', () => {
     const result = detectPrimaryHandGestures([createIndexPointingHand()]);
 
     expect(result.isIndexFingerExtended).toBe(true);
+    expect(result.scrollGesture).toBe('up');
     expect(result.isOpenHand).toBe(false);
     expect(result.isFist).toBe(false);
+  });
+
+  it('detects raised index and middle fingers as scroll down', () => {
+    const result = detectPrimaryHandGestures([createTwoFingerScrollHand()]);
+
+    expect(result.isIndexFingerExtended).toBe(true);
+    expect(result.scrollGesture).toBe('down');
+    expect(result.isOpenHand).toBe(false);
+    expect(result.isFist).toBe(false);
+  });
+
+  it('does not classify open hand, fist, or pinches as scroll gestures', () => {
+    const openHand = createTwoFingerScrollHand();
+    const wrist = openHand[0];
+    openHand[16] = { ...wrist, y: wrist.y - 0.2 };
+    openHand[20] = { ...wrist, y: wrist.y - 0.2 };
+
+    const middlePinch = createHand(
+      GESTURE_CONFIG.pinch.releaseThreshold + 0.1,
+      GESTURE_CONFIG.pinch.startThreshold * 0.9,
+    );
+
+    expect(detectPrimaryHandGestures([openHand]).scrollGesture).toBeNull();
+    expect(detectPrimaryHandGestures([createClosedFist()]).scrollGesture).toBeNull();
+    expect(detectPrimaryHandGestures([middlePinch]).scrollGesture).toBeNull();
   });
 
   it('does not require the thumb to be folded for a fist', () => {

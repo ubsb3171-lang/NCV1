@@ -169,6 +169,17 @@ export const GESTURE_CONFIG = {
     tolerance: 0.08,
     releaseConfirmMs: 120,
   },
+
+  scroll: {
+    /** Hold time (ms) before 1-finger / 2-finger scroll begins. */
+    confirmMs: 100,
+    /** Continuous vertical scroll speed in CSS pixels per second. */
+    speedPxPerSec: 480,
+    /** Cap per-frame delta (px) to prevent jumps after frame stalls. */
+    maxFrameDeltaPx: 48,
+    /** Minimum interval (ms) between scroll steps forwarded to the child web tab. */
+    webTabIntervalMs: 220,
+  },
 } as const;
 
 export interface GestureClickConfig {
@@ -204,7 +215,9 @@ export type GestureAction =
   | 'DRAG_END'
   | 'PINCH_END'
   | 'DOUBLE_PINCH'
-  | 'DOUBLE_FIST';
+  | 'DOUBLE_FIST'
+  | 'SCROLL_UP'
+  | 'SCROLL_DOWN';
 
 export function getGestureConfig(): GestureConfig {
   return GESTURE_CONFIG;

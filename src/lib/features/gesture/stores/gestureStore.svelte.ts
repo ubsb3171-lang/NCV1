@@ -15,6 +15,7 @@ import {
 } from '../utils/magnetRegistry';
 import { OneEuroFilter } from '../utils/oneEuroFilter';
 import { createHandLossGrace } from '../utils/handLossGrace';
+import { findScrollableTargetAtPoint, scrollElementVertically } from '../utils/scrollableTarget';
 import { isTrustedMousePointerMove } from '../utils/trackCursorMousePosition';
 import {
   getActiveRegionMargins,
@@ -291,6 +292,7 @@ let lastCursorX = 0;
 let lastCursorY = 0;
 let lastHoveredElement: Element | null = null;
 let gestureWebTabOwnsInput = false;
+let lastWebTabScrollAt = 0;
 const gestureWebTabSpikeEnabled =
   typeof __NOVA_GESTURE_WEB_TAB_SPIKE__ !== 'undefined' && __NOVA_GESTURE_WEB_TAB_SPIKE__;
 
@@ -572,6 +574,7 @@ function forceEndDockDrag() {
 function onGestureWebTabRouting(event: Event) {
   const { active } = (event as CustomEvent<{ active: boolean }>).detail;
   gestureWebTabOwnsInput = active;
+  lastWebTabScrollAt = 0;
   if (active) {
     forceEndDockDrag();
     leaveGestureHover();
@@ -1043,7 +1046,9 @@ function onPointerGestureAction(action: GestureActionEvent, side: HandSide) {
       lastCursorY = mapped.y;
       cursorSource = 'gesture';
       // ── Magnet ────────────────────────────────────────────
-      const magnetFrozen = isDragging || isMouseActive || !isHandDetected || edgeGuardActive;
+      const pointerScrolling = stateMachines.get(side)?.getState() === 'SCROLLING';
+      const magnetFrozen =
+        isDragging || isMouseActive || !isHandDetected || edgeGuardActive || pointerScrolling;
       const magnetResult = _magnetLogic.update(
         rawCursorX,
         rawCursorY,
@@ -1124,31 +1129,49 @@ function onPointerGestureAction(action: GestureActionEvent, side: HandSide) {
     endPointerDrag(pointerId);
   }
 
-  // Gap 4 fix: apply scroll delta from drag-scroll gesture
-  const pointerGestureDragging = stateMachines.get(side)?.getState() === 'DRAGGING';
-  if (
-    update.scrollDelta &&
-    !bimanualCandidateTarget &&
-    !bimanualResize &&
-    (pointerGestureDragging || gestureWebTabOwnsInput) &&
-    isHandDetected &&
-    cursorSource === 'gesture' &&
-    !isMouseActive &&
-    (!pointerGestureDragging || !dragTargets.has(pointerId))
-  ) {
-    const action = update.scrollDelta.dy < 0 ? 'scroll-up' : 'scroll-down';
-    if (!forwardGestureWebTabInput(action)) {
-      const el = document.elementFromPoint(cursorX, cursorY);
-      if (el) {
+  if (update.scrollDirection && update.scrollDtMs !== undefined) {
+    if (
+      isHandDetected &&
+      cursorSource === 'gesture' &&
+      !isMouseActive &&
+      !edgeGuardActive &&
+      !isDragging &&
+      !bimanualCandidateTarget &&
+      !bimanualResize
+    ) {
+      if (gestureWebTabOwnsInput) {
+        if (cursorY >= 32) {
+          const now = performance.now();
+          if (now - lastWebTabScrollAt >= GESTURE_CONFIG.scroll.webTabIntervalMs) {
+            lastWebTabScrollAt = now;
+            forwardGestureWebTabInput(
+              update.scrollDirection === 'up' ? 'scroll-up' : 'scroll-down',
+            );
+          }
+        }
+      } else {
         const scrollTarget =
-          el.closest('[data-gesture-scroll]') ?? el.closest('[class*="scroll"]') ?? el;
-        scrollTarget.scrollBy({
-          left: update.scrollDelta.dx,
-          top: update.scrollDelta.dy,
-          behavior: 'instant',
-        });
+          findScrollableTargetAtPoint(cursorX, cursorY) ??
+          findScrollableTargetAtPoint(rawCursorX, rawCursorY);
+        if (scrollTarget) {
+          if (magnetLockedEl !== null) {
+            _magnetLogic.reset();
+            magnetLockedEl = null;
+            cursorX = rawCursorX;
+            cursorY = rawCursorY;
+            actionCursorPositions.set(pointerId, { x: rawCursorX, y: rawCursorY });
+          }
+          const rawDelta = (update.scrollDtMs / 1000) * GESTURE_CONFIG.scroll.speedPxPerSec;
+          const clampedDelta = Math.min(
+            GESTURE_CONFIG.scroll.maxFrameDeltaPx,
+            Math.max(0, rawDelta),
+          );
+          const deltaY = update.scrollDirection === 'up' ? -clampedDelta : clampedDelta;
+          scrollElementVertically(scrollTarget, deltaY);
+        }
       }
     }
+    return;
   }
 }
 
@@ -1338,6 +1361,7 @@ function handleResults(
     pinchDistances: null,
     isFist: false,
     isIndexFingerExtended: false,
+    scrollGesture: null,
     handPosition: { x: 0, y: 0 },
   } as const;
 
@@ -1558,6 +1582,7 @@ export function stopGesture() {
   reacquisitionStartedAt = null;
   lastUnpredictedCursorPosition = null;
   latestHandPosition = null;
+  lastWebTabScrollAt = 0;
   edgeGuardActive = false;
   activeRegionCalibrationCorner = null;
   forceEndDockDrag();

@@ -1,6 +1,7 @@
 // inputRouter.ts
 // Translates semantic gesture actions into gesture store state updates.
 
+import type { ScrollGestureDirection } from './gestureEngine';
 import type { GestureActionEvent } from './gestureStateMachine';
 
 export interface GestureStateUpdate {
@@ -12,6 +13,10 @@ export interface GestureStateUpdate {
   triggerClick?: boolean;
   /** Scroll delta in pixels (for drag gesture). */
   scrollDelta?: { dx: number; dy: number };
+  /** Semantic scroll gesture direction ('up' = index raised, 'down' = index+middle raised). */
+  scrollDirection?: ScrollGestureDirection;
+  /** Elapsed time (ms) for this scroll tick. */
+  scrollDtMs?: number;
   /** Whether a drag gesture is currently active. */
   isDragging?: boolean;
 }
@@ -57,6 +62,10 @@ export function processGestureAction(
 
     case 'DRAG_END': {
       return { isDragging: false };
+    }
+
+    case 'SCROLL': {
+      return { scrollDirection: action.direction, scrollDtMs: action.dtMs };
     }
 
     default:

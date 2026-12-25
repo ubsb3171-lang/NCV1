@@ -534,6 +534,10 @@
     color: #39ff14;
     text-shadow: 0 0 5px rgba(57, 255, 20, 0.4);
   }
+  .value.state-scrolling {
+    color: #38bdf8;
+    text-shadow: 0 0 5px rgba(56, 189, 248, 0.4);
+  }
   .value.state-cooldown {
     color: #bf5fff;
     text-shadow: 0 0 5px rgba(191, 95, 255, 0.4);
