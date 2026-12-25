@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
-import { render, cleanup } from '@testing-library/svelte';
+import { render, cleanup, waitFor } from '@testing-library/svelte';
 
 const h = vi.hoisted(() => {
   const ttsMock = {
@@ -60,6 +60,8 @@ import VoiceCall from '../VoiceCall.svelte';
 import { uiState } from '$lib/stores/uiStore.svelte';
 import { callSettings } from '$lib/features/settings/stores/callSettingsStore.svelte';
 import { voiceSettings } from '$lib/features/settings/stores/voiceSettingsStore.svelte';
+import { setDevRecorderEnabled } from '../../stores/devRecorderSettings.svelte';
+import { DevRecorder } from '../../services/devRecorder';
 
 const FRAME = 512;
 let workletPort: { onmessage: ((e: { data: Float32Array }) => void) | null };
@@ -237,7 +239,33 @@ describe('VoiceCall with Silero VAD', () => {
 
   afterEach(() => {
     uiState.isVoiceCallOpen = false;
+    setDevRecorderEnabled(false);
     cleanup();
+  });
+
+  it('shows and hides the REC badge reactively with the shared recorder setting', async () => {
+    setDevRecorderEnabled(false);
+    await startCall();
+    expect(document.querySelector('.dev-rec-badge')).toBeNull();
+
+    setDevRecorderEnabled(true);
+    await waitFor(() => expect(document.querySelector('.dev-rec-badge')).not.toBeNull());
+
+    setDevRecorderEnabled(false);
+    await waitFor(() => expect(document.querySelector('.dev-rec-badge')).toBeNull());
+  });
+
+  it('ends a recorder enabled while the call is already running', async () => {
+    const endCall = vi.spyOn(DevRecorder.prototype, 'endCall').mockResolvedValue(null);
+    setDevRecorderEnabled(false);
+    await startCall();
+
+    setDevRecorderEnabled(true);
+    await feed(quiet(2));
+    uiState.isVoiceCallOpen = false;
+    await settle();
+
+    expect(endCall).toHaveBeenCalledOnce();
   });
 
   it('loads the worklet and turns detected speech into a Gemini request with the phone prompt', async () => {

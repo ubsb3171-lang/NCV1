@@ -476,16 +476,18 @@
         const level = lastUtteranceLevel;
         void devRecorder.saveUtterance(pcm, {
           timestamp: new Date().toISOString(),
-          durationMs: pcm.length / SAMPLE_RATE * 1000,
-          levels: level ? {
-            voicedMs: level.voicedMs,
-            windowP10: level.windowP10Db,
-            windowMedian: level.windowMedianDb,
-            peak: level.peakDb,
-            noise: level.noiseDb,
-            snr: level.snrDb,
-            floor: level.floorDb,
-          } : {},
+          durationMs: (pcm.length / SAMPLE_RATE) * 1000,
+          levels: level
+            ? {
+                voicedMs: level.voicedMs,
+                windowP10: level.windowP10Db,
+                windowMedian: level.windowMedianDb,
+                peak: level.peakDb,
+                noise: level.noiseDb,
+                snr: level.snrDb,
+                floor: level.floorDb,
+              }
+            : {},
           effectiveFloorDb: captureFloor.getEffectiveThresholdDb(),
           noiseDb: captureFloor.getNoiseDb(),
           ttsOverlap: utteranceTtsOverlap || tts.isSpeaking,
@@ -593,7 +595,11 @@
     if (!silero) {
       captureFloor.setFrozen(tts.isSpeaking || (lastTtsEndedAt > 0 && now - lastTtsEndedAt < 400));
       captureFloor.step(rmsDb, now, null);
-      updateCaptureFloorLive(captureFloor.getEffectiveThresholdDb(), captureFloor.getNoiseDb(), now);
+      updateCaptureFloorLive(
+        captureFloor.getEffectiveThresholdDb(),
+        captureFloor.getNoiseDb(),
+        now,
+      );
       devRecorder.recordTimelineSample(
         rmsDb,
         captureFloor.getNoiseDb(),
@@ -701,6 +707,7 @@
   function handleVadFrame(info: VadFrameInfo, generation: number) {
     const now = performance.now();
     if (tts.isSpeaking) utteranceTtsOverlap = true;
+    if (devRecorder.enabled) callRecorderStarted = true;
     captureFloor.setFrozen(tts.isSpeaking || (lastTtsEndedAt > 0 && now - lastTtsEndedAt < 400));
     captureFloor.step(info.rmsDb, now, info.rawProb);
     updateCaptureFloorLive(captureFloor.getEffectiveThresholdDb(), captureFloor.getNoiseDb(), now);
@@ -1868,7 +1875,9 @@
 <ChatWindow title="PHONE" isVisible={uiState.isVoiceCallOpen} onClose={closeCall}>
   <section class="call-panel" aria-label="အသံဖြင့် စကားပြောမည်">
     {#if devRecorder.enabled}
-      <span class="dev-rec-badge" role="status" aria-label="Recording every microphone utterance">REC</span>
+      <span class="dev-rec-badge" role="status" aria-label="Recording every microphone utterance"
+        >REC</span
+      >
     {/if}
     <div
       class="waveform"

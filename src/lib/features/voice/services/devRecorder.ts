@@ -1,5 +1,18 @@
-export type DevRecorderTag = 'Owner' | 'Other person' | 'TV-media' | 'Nova speaking' | 'Unknown';
-export type DevRecorderLanguage = 'Burmese' | 'English' | 'Mixed' | 'n-a';
+import {
+  devRecorderSettings,
+  setDevRecorderEnabled,
+  setDevRecorderLanguage,
+  setDevRecorderTag,
+  type DevRecorderLanguage,
+  type DevRecorderTag,
+} from '../stores/devRecorderSettings.svelte';
+
+export {
+  DEV_RECORDER_LANGUAGE_STORAGE_KEY,
+  DEV_RECORDER_STORAGE_KEY,
+  DEV_RECORDER_TAG_STORAGE_KEY,
+} from '../stores/devRecorderSettings.svelte';
+export type { DevRecorderLanguage, DevRecorderTag } from '../stores/devRecorderSettings.svelte';
 
 export interface DevRecorderUtteranceMetadata {
   timestamp: string;
@@ -23,10 +36,6 @@ type Invoke = (
   options?: { headers?: Record<string, string> },
 ) => Promise<unknown>;
 
-export const DEV_RECORDER_STORAGE_KEY = 'nova-dev-recorder';
-export const DEV_RECORDER_TAG_STORAGE_KEY = 'nova-dev-recorder-tag';
-export const DEV_RECORDER_LANGUAGE_STORAGE_KEY = 'nova-dev-recorder-language';
-
 export function devToolsAvailable(): boolean {
   return import.meta.env.DEV || import.meta.env.VITE_NOVA_DEV_TOOLS === '1';
 }
@@ -35,34 +44,7 @@ export function isTauriContext(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
 
-export function readDevRecorderEnabled(): boolean {
-  try {
-    return localStorage.getItem(DEV_RECORDER_STORAGE_KEY) === 'true';
-  } catch {
-    return false;
-  }
-}
-
-function readStoredTag(): DevRecorderTag {
-  try {
-    const value = localStorage.getItem(DEV_RECORDER_TAG_STORAGE_KEY);
-    if (value === 'Owner' || value === 'Other person' || value === 'TV-media' || value === 'Nova speaking') return value;
-  } catch {}
-  return 'Unknown';
-}
-
-function readStoredLanguage(): DevRecorderLanguage {
-  try {
-    const value = localStorage.getItem(DEV_RECORDER_LANGUAGE_STORAGE_KEY);
-    if (value === 'Burmese' || value === 'English' || value === 'Mixed') return value;
-  } catch {}
-  return 'n-a';
-}
-
 export class DevRecorder {
-  enabled = readDevRecorderEnabled();
-  tag: DevRecorderTag = readStoredTag();
-  language: DevRecorderLanguage = readStoredLanguage();
   notice = '';
   private timeline: Array<Record<string, unknown>> = [];
   private timelineBucket: Array<{
@@ -78,28 +60,33 @@ export class DevRecorder {
     private readonly available = devToolsAvailable() && isTauriContext(),
   ) {}
 
+  get enabled(): boolean {
+    return devRecorderSettings.enabled;
+  }
+
+  get tag(): DevRecorderTag {
+    return devRecorderSettings.tag;
+  }
+
+  get language(): DevRecorderLanguage {
+    return devRecorderSettings.language;
+  }
+
   setEnabled(enabled: boolean): void {
-    this.enabled = enabled;
+    if (!setDevRecorderEnabled(enabled)) this.notice = 'Unable to save recorder setting';
     if (!enabled) {
       this.timeline = [];
       this.timelineBucket = [];
       this.timelineSecond = 0;
     }
-    try {
-      localStorage.setItem(DEV_RECORDER_STORAGE_KEY, enabled ? 'true' : 'false');
-    } catch {
-      this.notice = 'Unable to save recorder setting';
-    }
   }
 
   setTag(tag: DevRecorderTag): void {
-    this.tag = tag;
-    try { localStorage.setItem(DEV_RECORDER_TAG_STORAGE_KEY, tag); } catch {}
+    if (!setDevRecorderTag(tag)) this.notice = 'Unable to save recorder tag';
   }
 
   setLanguage(language: DevRecorderLanguage): void {
-    this.language = language;
-    try { localStorage.setItem(DEV_RECORDER_LANGUAGE_STORAGE_KEY, language); } catch {}
+    if (!setDevRecorderLanguage(language)) this.notice = 'Unable to save recorder language';
   }
 
   recordTimelineSample(
@@ -124,9 +111,7 @@ export class DevRecorder {
     const median = (values: readonly number[]): number => {
       const sorted = [...values].sort((a, b) => a - b);
       const middle = Math.floor(sorted.length / 2);
-      return sorted.length % 2
-        ? sorted[middle]
-        : (sorted[middle - 1] + sorted[middle]) / 2;
+      return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
     };
     const rmsDb = median(this.timelineBucket.map((frame) => frame.rmsDb));
     const noiseDb = median(this.timelineBucket.map((frame) => frame.noiseDb));
@@ -159,8 +144,7 @@ export class DevRecorder {
       });
     } catch (error) {
       this.notice = 'Recording failed; recording stopped.';
-      this.enabled = false;
-      try { localStorage.setItem(DEV_RECORDER_STORAGE_KEY, 'false'); } catch {}
+      this.setEnabled(false);
       console.warn('dev recorder disabled after IPC failure', error);
       return null;
     }
@@ -173,17 +157,19 @@ export class DevRecorder {
       return await this.invoke('dev_rec_save', new Uint8Array(0), {
         headers: {
           'x-sample-rate': '16000',
-          'x-dev-rec-metadata': encodeURIComponent(JSON.stringify({
-            kind: 'call',
-            timestamp: new Date().toISOString(),
-            timeline: this.timeline,
-            counters,
-          })),
+          'x-dev-rec-metadata': encodeURIComponent(
+            JSON.stringify({
+              kind: 'call',
+              timestamp: new Date().toISOString(),
+              timeline: this.timeline,
+              counters,
+            }),
+          ),
         },
       });
     } catch {
       this.notice = 'Call recording failed; recording stopped.';
-      this.enabled = false;
+      this.setEnabled(false);
       return null;
     } finally {
       this.timeline = [];

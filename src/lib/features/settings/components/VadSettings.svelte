@@ -2,16 +2,23 @@
   import { callSettings, type EarMode, type VadMode } from '../stores/callSettingsStore.svelte';
   import { voiceSettings } from '../stores/voiceSettingsStore.svelte';
   import { onDestroy, onMount } from 'svelte';
-  import { MicLevelMeter, type CalibrationProgress } from '$lib/features/voice/services/micLevelMeter';
+  import {
+    MicLevelMeter,
+    type CalibrationProgress,
+  } from '$lib/features/voice/services/micLevelMeter';
   import type { CaptureCalibrationResult } from '$lib/features/voice/services/captureGate';
   import { captureFloorLive } from '$lib/features/voice/stores/captureFloorLive.svelte';
   import {
     devToolsAvailable,
-    readDevRecorderEnabled,
-    DEV_RECORDER_STORAGE_KEY,
     type DevRecorderTag,
     type DevRecorderLanguage,
   } from '$lib/features/voice/services/devRecorder';
+  import {
+    devRecorderSettings,
+    setDevRecorderEnabled,
+    setDevRecorderLanguage,
+    setDevRecorderTag,
+  } from '$lib/features/voice/stores/devRecorderSettings.svelte';
 
   const DETECTORS: { mode: VadMode; label: string }[] = [
     { mode: 'auto', label: 'Smart (Silero)' },
@@ -34,9 +41,10 @@
   let calibrationError = $state('');
   let meter: MicLevelMeter | null = null;
   const devToolsEnabled = devToolsAvailable();
-  let devRecorderEnabled = $state(readDevRecorderEnabled());
-  let devRecorderTag = $state<DevRecorderTag>('Unknown');
-  let devRecorderLanguage = $state<DevRecorderLanguage>('n-a');
+  let devRecorderEnabled = $derived(devRecorderSettings.enabled);
+  let devRecorderTag = $derived<DevRecorderTag>(devRecorderSettings.tag);
+  let devRecorderLanguage = $derived<DevRecorderLanguage>(devRecorderSettings.language);
+  let showRecorderConfirmation = $state(false);
   let devRecorderSize = $state(0);
 
   onMount(() => {
@@ -164,27 +172,29 @@
   function toggleDevRecorder(event: Event) {
     const enabled = (event.currentTarget as HTMLInputElement).checked;
     if (enabled) {
-      const confirmed = window.confirm(
-        'Records every voice the microphone picks up during calls, including other people, to a folder on this computer until you turn it off. Tell everyone in the room. Nothing is uploaded.',
-      );
-      if (!confirmed) {
-        devRecorderEnabled = false;
-        (event.currentTarget as HTMLInputElement).checked = false;
-        return;
-      }
+      showRecorderConfirmation = true;
+      (event.currentTarget as HTMLInputElement).checked = false;
+      return;
     }
-    devRecorderEnabled = enabled;
-    localStorage.setItem(DEV_RECORDER_STORAGE_KEY, enabled ? 'true' : 'false');
+    showRecorderConfirmation = false;
+    setDevRecorderEnabled(enabled);
+  }
+
+  function cancelRecorderConfirmation() {
+    showRecorderConfirmation = false;
+  }
+
+  function confirmRecorderEnable() {
+    setDevRecorderEnabled(true);
+    showRecorderConfirmation = false;
   }
 
   function setDevTag(event: Event) {
-    devRecorderTag = (event.currentTarget as HTMLSelectElement).value as DevRecorderTag;
-    localStorage.setItem('nova-dev-recorder-tag', devRecorderTag);
+    setDevRecorderTag((event.currentTarget as HTMLSelectElement).value as DevRecorderTag);
   }
 
   function setDevLanguage(event: Event) {
-    devRecorderLanguage = (event.currentTarget as HTMLSelectElement).value as DevRecorderLanguage;
-    localStorage.setItem('nova-dev-recorder-language', devRecorderLanguage);
+    setDevRecorderLanguage((event.currentTarget as HTMLSelectElement).value as DevRecorderLanguage);
   }
 
   async function openDevRecorderFolder() {
@@ -288,7 +298,8 @@
   <div class="section-header">
     <span class="section-title">Hear everyone</span>
     <p class="section-hint">
-      Idle listening routes Live STT transcripts. Low-confidence decisions fail open so speech is not silently discarded.
+      Idle listening routes Live STT transcripts. Low-confidence decisions fail open so speech is
+      not silently discarded.
     </p>
   </div>
   <div class="toggle-group" role="group" aria-label="Hear everyone">
@@ -305,14 +316,15 @@
     {/each}
   </div>
   <p class="mode-note">
-    Shadow runs classification in parallel without changing replies or memory. On stores confident unrelated speech in RAM and answers the rest. Only Live STT is routed.
+    Shadow runs classification in parallel without changing replies or memory. On stores confident
+    unrelated speech in RAM and answers the rest. Only Live STT is routed.
   </p>
 
   <div class="section-header">
     <span class="section-title">Capture Floor</span>
     <p class="section-hint">
-      A microphone level threshold, not a distance measurement. Calibrate from your farthest intended
-      speaking position.
+      A microphone level threshold, not a distance measurement. Calibrate from your farthest
+      intended speaking position.
     </p>
   </div>
   <label class="agc-control">
@@ -328,7 +340,8 @@
   <label class="floor-control" for="capture-floor">
     <span>Farther ← → Closer</span>
     <strong>
-      {captureFloorLive.inCall && (voiceSettings.captureFloorAuto || voiceSettings.calibratedCaptureFloorDb !== null)
+      {captureFloorLive.inCall &&
+      (voiceSettings.captureFloorAuto || voiceSettings.calibratedCaptureFloorDb !== null)
         ? captureFloorLive.effectiveDb.toFixed(0)
         : voiceSettings.captureFloorDb.toFixed(0)} dBFS
     </strong>
@@ -341,7 +354,9 @@
     max="-10"
     step="1"
     value={voiceSettings.captureFloorDb}
-    disabled={voiceSettings.captureFloorAuto || voiceSettings.calibratedCaptureFloorDb !== null || calibrating}
+    disabled={voiceSettings.captureFloorAuto ||
+      voiceSettings.calibratedCaptureFloorDb !== null ||
+      calibrating}
     oninput={setCaptureFloor}
     aria-label="Farther to closer Capture Floor threshold"
   />
@@ -358,19 +373,24 @@
     </button>
     <button
       class="toggle-btn gesture-hoverable"
-      class:active={!voiceSettings.captureFloorAuto && voiceSettings.calibratedCaptureFloorDb !== null}
+      class:active={!voiceSettings.captureFloorAuto &&
+        voiceSettings.calibratedCaptureFloorDb !== null}
       type="button"
-      aria-pressed={!voiceSettings.captureFloorAuto && voiceSettings.calibratedCaptureFloorDb !== null}
+      aria-pressed={!voiceSettings.captureFloorAuto &&
+        voiceSettings.calibratedCaptureFloorDb !== null}
       disabled={voiceSettings.calibratedCaptureFloorDb === null}
-      onclick={() => voiceSettings.setCalibratedCaptureFloorDb(voiceSettings.calibratedCaptureFloorDb)}
+      onclick={() =>
+        voiceSettings.setCalibratedCaptureFloorDb(voiceSettings.calibratedCaptureFloorDb)}
     >
       Calibrated
     </button>
     <button
       class="toggle-btn gesture-hoverable"
-      class:active={!voiceSettings.captureFloorAuto && voiceSettings.calibratedCaptureFloorDb === null}
+      class:active={!voiceSettings.captureFloorAuto &&
+        voiceSettings.calibratedCaptureFloorDb === null}
       type="button"
-      aria-pressed={!voiceSettings.captureFloorAuto && voiceSettings.calibratedCaptureFloorDb === null}
+      aria-pressed={!voiceSettings.captureFloorAuto &&
+        voiceSettings.calibratedCaptureFloorDb === null}
       onclick={() => voiceSettings.setCaptureFloorAuto(false)}
     >
       Manual
@@ -382,7 +402,9 @@
   </p>
   {#if captureFloorLive.inCall}
     <p class="live-floor-readout" role="status">
-      Now: floor {captureFloorLive.effectiveDb.toFixed(1)} dBFS · room {captureFloorLive.noiseDb.toFixed(1)} dBFS
+      Now: floor {captureFloorLive.effectiveDb.toFixed(1)} dBFS · room {captureFloorLive.noiseDb.toFixed(
+        1,
+      )} dBFS
     </p>
   {:else}
     <p class="live-floor-readout" role="status">Not in a call</p>
@@ -393,7 +415,8 @@
     </p>
   {/if}
   <p class="section-hint">
-    Stay quiet for 2 seconds, then speak naturally for 5 seconds from your farthest intended position.
+    Stay quiet for 2 seconds, then speak naturally for 5 seconds from your farthest intended
+    position.
   </p>
   <button
     class="toggle-btn gesture-hoverable"
@@ -410,12 +433,15 @@
   {#if calibrationResult?.ok}
     <p class="calibration-result" role="status">
       Floor {calibrationResult.floorDb} dBFS · voice p10 {calibrationResult.voicedP10Db?.toFixed(1)}
-      / median {calibrationResult.voicedMedianDb?.toFixed(1)} dBFS · room {calibrationResult.ambientDb?.toFixed(1)}
+      / median {calibrationResult.voicedMedianDb?.toFixed(1)} dBFS · room {calibrationResult.ambientDb?.toFixed(
+        1,
+      )}
       dBFS
     </p>
     {#if calibrationResult.reason === 'too-noisy'}
       <p class="calibration-warning" role="alert">
-        Room noise is close to your calibrated speech level. Reduce the noise or move farther from the microphone and recalibrate.
+        Room noise is close to your calibrated speech level. Reduce the noise or move farther from
+        the microphone and recalibrate.
       </p>
     {/if}
   {:else if calibrationResult && !calibrationResult.ok}
@@ -430,9 +456,7 @@
   <div class="level-meter" role="img" aria-label="Live microphone level and Capture Floor marker">
     <span class="level-meter-fill" style={`width: ${dbToPercent(meterDb)}%`}></span>
     {#if voiceSettings.captureFloorEnabled && !voiceSettings.captureFloorCalibrationInvalidated}
-      <span
-        class="level-meter-floor"
-        style={`left: ${dbToPercent(voiceSettings.captureFloorDb)}%`}
+      <span class="level-meter-floor" style={`left: ${dbToPercent(voiceSettings.captureFloorDb)}%`}
       ></span>
     {/if}
   </div>
@@ -448,22 +472,24 @@
     {:else}
       would be ignored
     {/if}
-    · AGC {actualAgc ?? voiceSettings.autoGainControl ? 'on' : 'off'}
+    · AGC {(actualAgc ?? voiceSettings.autoGainControl) ? 'on' : 'off'}
   </p>
   {#if meterError}
     <p class="calibration-warning" role="alert">{meterError}</p>
   {/if}
-  <button class="toggle-btn gesture-hoverable" type="button" disabled={calibrating} onclick={toggleMeter}>
+  <button
+    class="toggle-btn gesture-hoverable"
+    type="button"
+    disabled={calibrating}
+    onclick={toggleMeter}
+  >
     {meterRunning ? 'Stop live mic meter' : 'Start live mic meter'}
   </button>
 
   {#if devices.length > 0}
     <label class="device-control">
       <span>Microphone</span>
-      <select
-        value={voiceSettings.microphoneDeviceId}
-        onchange={changeMicrophone}
-      >
+      <select value={voiceSettings.microphoneDeviceId} onchange={changeMicrophone}>
         <option value="">System default</option>
         {#each devices as device}
           <option value={device.deviceId}>
@@ -476,7 +502,9 @@
   <label class="agc-control">
     <span>
       Automatic microphone gain
-      <small>AGC equalizes near/far loudness. Turn it off and recalibrate when using Capture Floor.</small>
+      <small
+        >AGC equalizes near/far loudness. Turn it off and recalibrate when using Capture Floor.</small
+      >
     </span>
     <input
       type="checkbox"
@@ -488,12 +516,46 @@
   {#if devToolsEnabled}
     <div class="section-header">
       <span class="section-title">Developer</span>
-      <p class="section-hint">Opt-in local-only microphone recordings for debugging and speaker-ID spikes.</p>
+      <p class="section-hint">
+        Opt-in local-only microphone recordings for debugging and speaker-ID spikes.
+      </p>
     </div>
     <label class="agc-control">
       <span>Dev recorder</span>
       <input type="checkbox" checked={devRecorderEnabled} onchange={toggleDevRecorder} />
     </label>
+    {#if showRecorderConfirmation}
+      <div
+        class="recorder-confirmation"
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="recorder-confirmation-title"
+        aria-describedby="recorder-confirmation-copy"
+      >
+        <strong id="recorder-confirmation-title">Confirm local voice recording</strong>
+        <p id="recorder-confirmation-copy">
+          Records every voice the microphone picks up during calls, including other people, to a
+          folder on this computer until you turn it off. Tell everyone in the room. Nothing is
+          uploaded.
+        </p>
+        <div class="toggle-group">
+          <button
+            class="toggle-btn gesture-hoverable"
+            type="button"
+            onclick={cancelRecorderConfirmation}
+          >
+            Cancel
+          </button>
+          <button
+            class="toggle-btn gesture-hoverable"
+            type="button"
+            onclick={confirmRecorderEnable}
+          >
+            Start recording
+          </button>
+        </div>
+      </div>
+    {/if}
     {#if devRecorderEnabled}
       <p class="calibration-warning">
         REC is active. Every microphone utterance is recorded locally until you turn it off.
@@ -518,8 +580,12 @@
         </select>
       </label>
       <div class="toggle-group">
-        <button class="toggle-btn gesture-hoverable" type="button" onclick={openDevRecorderFolder}>Open folder</button>
-        <button class="toggle-btn gesture-hoverable" type="button" onclick={deleteDevRecorder}>Delete all recordings</button>
+        <button class="toggle-btn gesture-hoverable" type="button" onclick={openDevRecorderFolder}
+          >Open folder</button
+        >
+        <button class="toggle-btn gesture-hoverable" type="button" onclick={deleteDevRecorder}
+          >Delete all recordings</button
+        >
       </div>
       <p class="meter-status">Size: {(devRecorderSize / 1024 / 1024).toFixed(1)} MB</p>
     {/if}
@@ -538,6 +604,19 @@
     display: flex;
     flex-direction: column;
     gap: 4px;
+  }
+
+  .recorder-confirmation {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 14px;
+    border: 1px solid rgba(0, 243, 255, 0.55);
+    background: rgba(0, 16, 20, 0.96);
+  }
+
+  .recorder-confirmation p {
+    margin: 0;
   }
 
   .section-title {
