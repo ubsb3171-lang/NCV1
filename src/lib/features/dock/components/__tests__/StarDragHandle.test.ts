@@ -48,6 +48,7 @@ describe('StarDragHandle', () => {
 
   it('drags the dock from the invisible area outside the outer ring', () => {
     const { surface, onToggleBar } = renderHandle();
+    expect(surface.hasAttribute('data-no-fist-shrink')).toBe(true);
     surface.dispatchEvent(pointerEvent('pointerdown', 1, 565, 660));
     window.dispatchEvent(pointerEvent('pointermove', 1, 590, 675));
     window.dispatchEvent(pointerEvent('pointerup', 1, 590, 675));

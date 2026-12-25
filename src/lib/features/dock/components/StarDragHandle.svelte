@@ -46,6 +46,7 @@
   bind:this={starEl}
   class="drag-surface gesture-hoverable {drag.isDragging ? 'dragging' : ''}"
   data-draggable=""
+  data-no-fist-shrink=""
   data-magnet-off
   role="presentation"
   style="width: {dragSurfaceSize}px; height: {dragSurfaceSize}px;"
