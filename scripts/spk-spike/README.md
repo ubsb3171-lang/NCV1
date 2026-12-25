@@ -27,3 +27,5 @@ python scripts/spk-spike/mix_nova.py --owner scripts/spk-spike/data/owner --nova
 ```
 
 The owner must provide Burmese/English/mixed recordings. No public English dataset is used for the verdict.
+
+Development recordings are grouped into date folders using UTC, not the computer's local time zone.

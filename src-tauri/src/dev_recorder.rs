@@ -22,7 +22,7 @@ pub struct DevRecStats {
 }
 
 pub fn f32_to_i16(value: f32) -> i16 {
-    if value.is_nan() {
+    if !value.is_finite() {
         return 0;
     }
     (value.clamp(-1.0, 1.0) * 32767.0).round() as i16
@@ -323,12 +323,26 @@ mod tests {
         assert_eq!(f32_to_i16(2.0), 32767);
         assert_eq!(f32_to_i16(-2.0), -32767);
         assert_eq!(f32_to_i16(f32::NAN), 0);
+        assert_eq!(f32_to_i16(f32::INFINITY), 0);
+        assert_eq!(f32_to_i16(f32::NEG_INFINITY), 0);
     }
 
     #[test]
-    fn size_cap_refuses_over_limit() {
-        let over = SIZE_CAP + 1;
-        assert!(over > SIZE_CAP);
+    fn save_refuses_when_recording_directory_reaches_size_cap() {
+        let temp = std::env::temp_dir().join(format!(
+            "nova-size-cap-{}",
+            NEXT_NAME.fetch_add(1, Ordering::Relaxed)
+        ));
+        let base = temp.join("dev-recordings");
+        fs::create_dir_all(&base).unwrap();
+        let oversized = fs::File::create(base.join("existing.bin")).unwrap();
+        oversized.set_len(SIZE_CAP).unwrap();
+
+        let result = save_owned(&base, &[0; 4], r#"{"kind":"utterance"}"#);
+
+        assert!(result.is_err());
+        assert_eq!(dir_size(&base), SIZE_CAP);
+        let _ = fs::remove_dir_all(&temp);
     }
 
     #[test]
@@ -356,7 +370,10 @@ mod tests {
         assert_eq!(&wav[36..40], b"data");
         assert_eq!(u32::from_le_bytes(wav[40..44].try_into().unwrap()), 12);
         assert_eq!(i16::from_le_bytes([wav[44], wav[45]]), 0);
-        assert_eq!(i16::from_le_bytes([wav[46], wav[47]]), 32767);
+        assert_eq!(i16::from_le_bytes([wav[46], wav[47]]), 0);
+        assert_eq!(i16::from_le_bytes([wav[48], wav[49]]), 0);
+        assert_eq!(i16::from_le_bytes([wav[50], wav[51]]), 32767);
+        assert_eq!(i16::from_le_bytes([wav[52], wav[53]]), -32767);
         let _ = fs::remove_dir_all(&temp);
     }
 
@@ -369,8 +386,12 @@ mod tests {
         let base = temp.join("dev-recordings");
         let hostile =
             r#"{"kind":"utterance","file":"../evil.wav","mic":"C:\\evil","long":"xxxxxxxx"}"#;
-        assert!(save_owned(&base, &[0u8; 4], hostile).is_ok());
-        assert!(base.ends_with("dev-recordings"));
+        let saved_path = save_owned(&base, &[0u8; 4], hostile).unwrap();
+        let canonical_base = fs::canonicalize(&base).unwrap();
+        let canonical_saved = fs::canonicalize(saved_path).unwrap();
+        assert!(canonical_saved.starts_with(&canonical_base));
+        assert!(!temp.join("evil.wav").exists());
+        assert!(!temp.join("evil.json").exists());
         let _ = fs::remove_dir_all(&temp);
     }
 }
