@@ -1,20 +1,31 @@
 import argparse
+import csv
 import json
 import os
 import time
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
 
-import psutil
 import numpy as np
-import soundfile as sf
 
 MIN_PROTOCOL = {
-    "owner": {"mixed": 40, "burmese": 40, "english": 40, "short": 30, "6ft": 30, "nova": 30, "tv": 30},
-    "other": 40,
+    "owner": {
+        "mixed": 40,
+        "burmese": 40,
+        "english": 40,
+        "short": 30,
+        "6ft": 30,
+        "nova": 30,
+        "tv": 30,
+    },
+    "other_per_speaker": 40,
     "media": 30,
+    "latency_2_4": 30,
 }
+
+MANIFEST_COLUMNS = {"path", "split", "speaker", "condition", "voiced_seconds"}
+SPLITS = {"enroll", "dev", "test"}
+SPEAKERS = {"owner", "other1", "other2", "media"}
 
 
 def cosine(a: np.ndarray, b: np.ndarray) -> float:
@@ -61,13 +72,33 @@ def frr_at_far(genuine: Iterable[float], impostor: Iterable[float], far_target: 
     return frr, observed
 
 
-def bootstrap_ci(values: Iterable[float], resamples: int = 1000, seed: int = 1729) -> tuple[float, float]:
-    values = np.asarray(list(values), dtype=np.float64)
+def bootstrap_frr_ci(
+    genuine: Iterable[float], threshold: float, resamples: int = 1000, seed: int = 1729
+) -> tuple[float, float]:
+    values = np.asarray(list(genuine), dtype=np.float64)
     if values.size == 0:
         return float("nan"), float("nan")
     rng = np.random.default_rng(seed)
     estimates = np.asarray([
-        np.mean(rng.choice(values, size=len(values), replace=True))
+        np.mean(rng.choice(values, size=len(values), replace=True) < threshold)
+        for _ in range(resamples)
+    ])
+    return float(np.percentile(estimates, 2.5)), float(np.percentile(estimates, 97.5))
+
+
+def bootstrap_eer_ci(
+    genuine: Iterable[float], impostor: Iterable[float], resamples: int = 1000, seed: int = 1729
+) -> tuple[float, float]:
+    genuine_values = np.asarray(list(genuine), dtype=np.float64)
+    impostor_values = np.asarray(list(impostor), dtype=np.float64)
+    if genuine_values.size == 0 or impostor_values.size == 0:
+        return float("nan"), float("nan")
+    rng = np.random.default_rng(seed)
+    estimates = np.asarray([
+        eer_scores(
+            rng.choice(genuine_values, size=len(genuine_values), replace=True),
+            rng.choice(impostor_values, size=len(impostor_values), replace=True),
+        )[0]
         for _ in range(resamples)
     ])
     return float(np.percentile(estimates, 2.5)), float(np.percentile(estimates, 97.5))
@@ -86,11 +117,61 @@ def guard_dev_test_split(dev_paths: Iterable[Path], test_paths: Iterable[Path]) 
         raise ValueError(f"dev/test split leakage: {names}")
 
 
+def load_manifest(manifest_path: Path, data_root: Path) -> list[dict]:
+    root = data_root.resolve()
+    trials = []
+    seen_paths: set[Path] = set()
+    with manifest_path.open("r", encoding="utf-8-sig", newline="") as stream:
+        reader = csv.DictReader(stream)
+        if reader.fieldnames is None or not MANIFEST_COLUMNS.issubset(reader.fieldnames):
+            raise ValueError(f"manifest must contain columns: {', '.join(sorted(MANIFEST_COLUMNS))}")
+        for line, row in enumerate(reader, 2):
+            try:
+                split = row["split"].strip().lower()
+                speaker = row["speaker"].strip().lower()
+                condition = row["condition"].strip().lower()
+                voiced_seconds = float(row["voiced_seconds"])
+                candidate = Path(row["path"])
+                path = (root / candidate).resolve() if not candidate.is_absolute() else candidate.resolve()
+                path.relative_to(root)
+            except (AttributeError, OSError, ValueError) as exc:
+                raise ValueError(f"invalid manifest row {line}: {exc}") from exc
+            if split not in SPLITS:
+                raise ValueError(f"invalid split on manifest row {line}: {split}")
+            if speaker not in SPEAKERS:
+                raise ValueError(f"invalid speaker on manifest row {line}: {speaker}")
+            if not condition:
+                raise ValueError(f"condition is required on manifest row {line}")
+            if not np.isfinite(voiced_seconds) or voiced_seconds < 0:
+                raise ValueError(f"invalid voiced_seconds on manifest row {line}")
+            if path in seen_paths:
+                raise ValueError(f"duplicate recording in manifest: {path}")
+            if not path.is_file():
+                raise ValueError(f"recording does not exist: {path}")
+            seen_paths.add(path)
+            trials.append({
+                "path": path,
+                "split": split,
+                "speaker": speaker,
+                "condition": condition,
+                "voiced_seconds": voiced_seconds,
+            })
+    return trials
+
+
 def uncertainty_fraction(scores: Iterable[float], threshold: float, delta: float = 0.05) -> float:
     scores = np.asarray(list(scores), dtype=np.float64)
     if scores.size == 0:
         return 0.0
     return float(np.mean(np.abs(scores - threshold) <= delta))
+
+
+def finite_or_none(value: float) -> float | None:
+    return float(value) if np.isfinite(value) else None
+
+
+def format_metric(value: float | None) -> str:
+    return f"{value:.4f}" if value is not None else "n/a"
 
 
 def apply_criteria(owner_frr: float, mixed_frr: float, other_far: float, media_far: float,
@@ -116,7 +197,10 @@ def apply_criteria(owner_frr: float, mixed_frr: float, other_far: float, media_f
 
 
 def load_embeddings(model_path: Path, wav_paths: list[Path], num_threads: int = 1) -> tuple[list[np.ndarray], dict]:
+    import psutil
+    import soundfile as sf
     import sherpa_onnx
+
     process = psutil.Process(os.getpid())
     rss_before = process.memory_info().rss / 1024 / 1024
     start = time.perf_counter()
@@ -167,7 +251,7 @@ def latency_buckets(durations: list[float], latencies: list[float]) -> dict:
         values = [lat for duration, lat in zip(durations, latencies) if low <= duration < high]
         report[name] = {
             "count": len(values),
-            "underpowered": underpowered(len(values), 30),
+            "underpowered": underpowered(len(values), MIN_PROTOCOL["latency_2_4"]),
             "mean_ms": float(np.mean(values)) if values else None,
             "p50_ms": float(np.percentile(values, 50)) if values else None,
             "p95_ms": float(np.percentile(values, 95)) if values else None,
@@ -175,125 +259,286 @@ def latency_buckets(durations: list[float], latencies: list[float]) -> dict:
     return report
 
 
+def evaluate_model(
+    model: Path, trials: list[dict], embeddings: list[np.ndarray], stats: dict, criteria: dict
+) -> dict:
+    if len(trials) != len(embeddings):
+        raise ValueError("embedding count does not match manifest")
+    embedding_by_path = {trial["path"]: embedding for trial, embedding in zip(trials, embeddings)}
+    minimum_voiced = criteria["owner_min_voiced_seconds"]
+    enroll_owner = [embedding_by_path[t["path"]] for t in trials
+                    if t["split"] == "enroll" and t["speaker"] == "owner"
+                    and t["voiced_seconds"] >= minimum_voiced]
+    dev_owner_trials = [t for t in trials
+                        if t["split"] == "dev" and t["speaker"] == "owner"
+                        and t["voiced_seconds"] >= minimum_voiced]
+    dev_impostor_trials = [t for t in trials
+                           if t["split"] == "dev" and t["speaker"] != "owner"]
+    if not enroll_owner or not dev_owner_trials or not dev_impostor_trials:
+        raise ValueError("missing owner enrollment or dev owner/impostor trials")
+    centroid = np.mean(np.asarray(enroll_owner), axis=0)
+    centroid /= np.linalg.norm(centroid) or 1.0
+    score = lambda trial: cosine(centroid, embedding_by_path[trial["path"]])
+    dev_genuine = [score(t) for t in dev_owner_trials]
+    dev_impostor = [score(t) for t in dev_impostor_trials]
+    dev_eer, threshold = eer_scores(dev_genuine, dev_impostor)
+    if not np.isfinite(threshold):
+        raise ValueError("dev scores cannot select a threshold")
+
+    test_trials = [t for t in trials if t["split"] == "test"]
+    owner_long = [t for t in test_trials
+                  if t["speaker"] == "owner" and t["condition"] != "short"
+                  and t["voiced_seconds"] >= minimum_voiced]
+    mixed_owner = [t for t in owner_long if t["condition"] == "mixed"]
+    other_trials = [t for t in test_trials if t["speaker"] in ("other1", "other2")]
+    media_trials = [t for t in test_trials if t["speaker"] == "media"]
+    owner_scores = [score(t) for t in owner_long]
+    mixed_scores = [score(t) for t in mixed_owner]
+    other_scores = [score(t) for t in other_trials]
+    media_scores = [score(t) for t in media_trials]
+    short_scores = [score(t) for t in test_trials
+                    if t["speaker"] == "owner" and t["condition"] == "short"
+                    and t["voiced_seconds"] < minimum_voiced]
+    owner_frr = float(np.mean(np.asarray(owner_scores) < threshold)) if owner_scores else float("nan")
+    mixed_frr = float(np.mean(np.asarray(mixed_scores) < threshold)) if mixed_scores else float("nan")
+    other_far = float(np.mean(np.asarray(other_scores) >= threshold)) if other_scores else float("nan")
+    media_far = float(np.mean(np.asarray(media_scores) >= threshold)) if media_scores else float("nan")
+
+    condition_metrics = {}
+    owner_condition_counts = {}
+    underpowered_cells = {}
+    reasons = []
+    for condition, minimum in MIN_PROTOCOL["owner"].items():
+        if condition == "short":
+            selected = [t for t in test_trials
+                        if t["speaker"] == "owner" and t["condition"] == condition
+                        and t["voiced_seconds"] < 1.2]
+        else:
+            selected = [t for t in test_trials
+                        if t["speaker"] == "owner" and t["condition"] == condition
+                        and t["voiced_seconds"] >= minimum_voiced]
+        selected_scores = [score(t) for t in selected]
+        condition_trials = [t for t in test_trials if t["condition"] == condition]
+        condition_impostor_scores = [score(t) for t in condition_trials
+                                     if t["speaker"] != "owner"]
+        owner_condition_counts[condition] = len(selected)
+        underpowered_cells[f"owner_{condition}"] = underpowered(len(selected), minimum)
+        condition_metrics[condition] = {
+            "owner_count": len(selected),
+            "owner_frr": float(np.mean(np.asarray(selected_scores) < threshold))
+            if selected_scores else None,
+            "impostor_count": len(condition_impostor_scores),
+            "impostor_far": float(np.mean(np.asarray(condition_impostor_scores) >= threshold))
+            if condition_impostor_scores else None,
+            "minimum": minimum,
+        }
+    for speaker in ("other1", "other2"):
+        selected = [t for t in test_trials if t["speaker"] == speaker]
+        underpowered_cells[speaker] = underpowered(
+            len(selected), MIN_PROTOCOL["other_per_speaker"]
+        )
+        condition_metrics[speaker] = {
+            "count": len(selected),
+            "far": float(np.mean(np.asarray([score(t) for t in selected]) >= threshold))
+            if selected else None,
+            "minimum": MIN_PROTOCOL["other_per_speaker"],
+        }
+    underpowered_cells["media"] = underpowered(len(media_trials), MIN_PROTOCOL["media"])
+    condition_metrics["media"] = {
+        "count": len(media_trials),
+        "far": media_far if media_trials else None,
+        "minimum": MIN_PROTOCOL["media"],
+    }
+
+    buckets = latency_buckets(stats["durations_s"], stats["latencies_ms"])
+    latency_p95 = buckets["2-4"]["p95_ms"]
+    underpowered_cells["latency_2_4"] = buckets["2-4"]["underpowered"]
+    for cell, is_underpowered in underpowered_cells.items():
+        if is_underpowered:
+            actual = owner_condition_counts.get(cell.removeprefix("owner_"))
+            if actual is None:
+                actual = len(media_trials) if cell == "media" else len(
+                    [t for t in test_trials if t["speaker"] == cell]
+                ) if cell in ("other1", "other2") else buckets["2-4"]["count"]
+            minimum = (
+                MIN_PROTOCOL["owner"].get(cell.removeprefix("owner_"))
+                if cell.startswith("owner_")
+                else MIN_PROTOCOL["other_per_speaker"] if cell in ("other1", "other2")
+                else MIN_PROTOCOL["media"] if cell == "media"
+                else MIN_PROTOCOL["latency_2_4"]
+            )
+            reasons.append(f"{cell} underpowered ({actual}/{minimum})")
+
+    test_impostor = other_scores + media_scores
+    test_eer, test_eer_threshold = eer_scores(owner_scores, test_impostor)
+    frr_1pct, far_1pct = frr_at_far(owner_scores, test_impostor, 0.01)
+    frr_2pct, far_2pct = frr_at_far(owner_scores, test_impostor, 0.02)
+    resamples = criteria.get("bootstrap_resamples", 1000)
+    ci_frr = bootstrap_frr_ci(owner_scores, threshold, resamples)
+    ci_eer = bootstrap_eer_ci(owner_scores, test_impostor, resamples)
+    verdict, failures = apply_criteria(
+        owner_frr,
+        mixed_frr,
+        other_far,
+        media_far,
+        float(latency_p95) if latency_p95 is not None else float("nan"),
+        stats["rss_delta_mb"],
+        criteria,
+        any(underpowered_cells.values()),
+        reasons,
+    )
+    return {
+        "model": model.name,
+        "dev_eer": dev_eer,
+        "threshold": threshold,
+        "test_eer": finite_or_none(test_eer),
+        "test_eer_threshold": finite_or_none(test_eer_threshold),
+        "frr_at_far_1pct": finite_or_none(frr_1pct),
+        "observed_far_1pct": finite_or_none(far_1pct),
+        "frr_at_far_2pct": finite_or_none(frr_2pct),
+        "observed_far_2pct": finite_or_none(far_2pct),
+        "owner_frr": finite_or_none(owner_frr),
+        "mixed_frr": finite_or_none(mixed_frr),
+        "other_far": finite_or_none(other_far),
+        "media_far": finite_or_none(media_far),
+        "short_owner_frr": finite_or_none(
+            float(np.mean(np.asarray(short_scores) < threshold)) if short_scores else float("nan")
+        ),
+        "uncertainty_fraction": uncertainty_fraction(owner_scores + test_impostor, threshold,
+                                                       criteria["uncertainty_delta"]),
+        "bootstrap_ci_owner_frr": [finite_or_none(value) for value in ci_frr],
+        "bootstrap_ci_test_eer": [finite_or_none(value) for value in ci_eer],
+        "condition_metrics": condition_metrics,
+        "trial_counts": {
+            "owner_test_eligible": len(owner_scores),
+            "owner_mixed": len(mixed_owner),
+            "other1": sum(t["speaker"] == "other1" for t in test_trials),
+            "other2": sum(t["speaker"] == "other2" for t in test_trials),
+            "media": len(media_trials),
+            "short_owner": len(short_scores),
+        },
+        "underpowered": underpowered_cells,
+        "latency_buckets": buckets,
+        "latency_p95_2_4_ms": latency_p95,
+        "rss": {k: v for k, v in stats.items() if k not in ("latencies_ms", "durations_s")},
+        "verdict": verdict,
+        "reasons": reasons + failures,
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--data", type=Path, required=True)
+    parser.add_argument("--manifest", type=Path)
     parser.add_argument("--results", type=Path, required=True)
     parser.add_argument("--criteria", type=Path, default=Path(__file__).with_name("criteria.json"))
     args = parser.parse_args()
     args.results.mkdir(parents=True, exist_ok=True)
-    criteria = json.loads(args.criteria.read_text(encoding="utf-8"))
-    dev_files = list((args.data / "dev").rglob("*.wav")) if (args.data / "dev").exists() else []
-    test_files = list((args.data / "test").rglob("*.wav")) if (args.data / "test").exists() else list(args.data.rglob("*.wav"))
+    report_path = args.results / "report.md"
+
     try:
-        guard_dev_test_split(dev_files, test_files)
-    except ValueError as exc:
-        print(f"INCONCLUSIVE: {exc}")
-        (args.results / "report.md").write_text(
-            "# Speaker-ID Spike Report\n\nINCONCLUSIVE: dev/test split leakage\n", encoding="utf-8")
+        criteria = json.loads(args.criteria.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        print(f"INCONCLUSIVE: unable to read criteria: {exc}")
+        report_path.write_text(f"# Speaker-ID Spike Report\n\nINCONCLUSIVE: criteria error: {exc}\n",
+                              encoding="utf-8")
         return 2
-    wavs = dev_files + test_files
-    if not wavs:
-        print("INCONCLUSIVE: no recordings found.")
-        (args.results / "report.md").write_text(
-            "# Speaker-ID Spike Report\n\nPENDING (needs owner recordings)\n", encoding="utf-8")
+    manifest_path = args.manifest or (args.data / "manifest.csv")
+    if not manifest_path.is_file():
+        if not args.data.exists() or not list(args.data.rglob("*.wav")):
+            print("PENDING (needs owner recordings and manifest).")
+            report_path.write_text(
+                "# Speaker-ID Spike Report\n\nPENDING (needs owner recordings and manifest)\n",
+                encoding="utf-8",
+            )
+        else:
+            print("INCONCLUSIVE: a manifest is required to define enrollment, dev, and test.")
+            report_path.write_text(
+                "# Speaker-ID Spike Report\n\nINCONCLUSIVE: recording manifest missing\n",
+                encoding="utf-8",
+            )
+        return 2
+    try:
+        trials = load_manifest(manifest_path, args.data)
+        guard_dev_test_split(
+            [t["path"] for t in trials if t["split"] == "enroll"],
+            [t["path"] for t in trials if t["split"] == "dev"],
+        )
+        guard_dev_test_split(
+            [t["path"] for t in trials if t["split"] in ("enroll", "dev")],
+            [t["path"] for t in trials if t["split"] == "test"],
+        )
+    except (OSError, ValueError, csv.Error) as exc:
+        print(f"INCONCLUSIVE: invalid manifest: {exc}")
+        report_path.write_text(
+            f"# Speaker-ID Spike Report\n\nINCONCLUSIVE: invalid manifest: {exc}\n",
+            encoding="utf-8",
+        )
+        return 2
+    if not trials:
+        print("PENDING (needs owner recordings).")
+        report_path.write_text(
+            "# Speaker-ID Spike Report\n\nPENDING (needs owner recordings)\n", encoding="utf-8"
+        )
         return 2
     model_dir = Path(__file__).resolve().parent / "models"
     models = sorted(model_dir.glob("*.onnx"))
     if not models:
         print("INCONCLUSIVE: no candidate model downloaded.")
-        (args.results / "report.md").write_text(
-            "# Speaker-ID Spike Report\n\nINCONCLUSIVE: no model downloaded\n", encoding="utf-8")
+        report_path.write_text(
+            "# Speaker-ID Spike Report\n\nINCONCLUSIVE: no model downloaded\n", encoding="utf-8"
+        )
         return 2
-    report_lines = ["# Speaker-ID Spike Report", "", "PENDING (needs owner recordings)"]
-    overall = "INCONCLUSIVE"
+
+    lines = ["# Speaker-ID Spike Report", ""]
+    outcomes = []
+    wavs = [trial["path"] for trial in trials]
     for model in models:
         try:
             embeddings, stats = load_embeddings(model, wavs, num_threads=1)
+            result = evaluate_model(model, trials, embeddings, stats, criteria)
         except Exception as exc:
-            print(f"{model.name}: INCONCLUSIVE ({exc})")
+            reason = f"model evaluation failed: {exc}"
+            print(f"{model.name}: INCONCLUSIVE ({reason})")
+            result = {"model": model.name, "verdict": "INCONCLUSIVE", "reasons": [reason]}
+            (args.results / f"{model.stem}.json").write_text(
+                json.dumps(result, indent=2), encoding="utf-8"
+            )
+            lines += [f"## {model.name}", "- Verdict: **INCONCLUSIVE**", f"- Reason: {reason}", ""]
+            outcomes.append("INCONCLUSIVE")
             continue
-        path_map = dict(zip(wavs, embeddings))
-        def split_name(path: Path) -> str:
-            parts = [p.lower() for p in path.parts]
-            return next((p for p in ("owner", "other1", "other2", "media") if p in parts), "unknown")
-        dev_owner = [path_map[p] for p in dev_files if split_name(p) == "owner"]
-        test_owner = [path_map[p] for p in test_files if split_name(p) == "owner"]
-        test_impostor = [path_map[p] for p in test_files if split_name(p) in ("other1", "other2", "media")]
-        if not dev_owner or not test_owner or not test_impostor:
-            print(f"{model.name}: INCONCLUSIVE (missing owner/other/media test cells)")
-            continue
-        centroid = np.mean(np.asarray(dev_owner), axis=0)
-        centroid /= np.linalg.norm(centroid) or 1.0
-        genuine = [cosine(centroid, e) for e in test_owner]
-        impostor = [cosine(centroid, e) for e in test_impostor]
-        eer, threshold = eer_scores(genuine, impostor)
-        frr1, far1 = frr_at_far(genuine, impostor, 0.01)
-        frr2, far2 = frr_at_far(genuine, impostor, 0.02)
-        other_scores = [cosine(centroid, path_map[p]) for p in test_files if split_name(p) in ("other1", "other2")]
-        media_scores = [cosine(centroid, path_map[p]) for p in test_files if split_name(p) == "media"]
-        other_far = float(np.mean(np.asarray(other_scores) >= threshold)) if other_scores else float("nan")
-        media_far = float(np.mean(np.asarray(media_scores) >= threshold)) if media_scores else float("nan")
-        owner_frr = float(np.mean(np.asarray(genuine) < threshold))
-        mixed_owner = [cosine(centroid, path_map[p]) for p in test_files
-                       if split_name(p) == "owner" and "mixed" in str(p).lower()]
-        mixed_frr = float(np.mean(np.asarray(mixed_owner) < threshold)) if mixed_owner else owner_frr
-        ci = bootstrap_ci(owner_frr if False else genuine, 1000, 1729)
-        uncertainty = uncertainty_fraction(genuine + impostor, threshold, criteria["uncertainty_delta"])
-        short_owner = [cosine(centroid, path_map[p]) for p in test_files
-                       if split_name(p) == "owner" and "short" in str(p).lower()]
-        short_unknown = float(np.mean(np.abs(np.asarray(short_owner) - threshold) <= criteria["uncertainty_delta"])) if short_owner else 0.0
-        cell_counts = {"owner_test": len(test_owner), "other_test": len(other_scores), "media_test": len(media_scores),
-                       "mixed": len(mixed_owner), "short": len(short_owner)}
-        underpowered_cells = {k: underpowered(v, 40 if k in ("owner_test", "other_test", "media_test", "mixed") else 30)
-                              for k, v in cell_counts.items()}
-        inconclusive = any(underpowered_cells.values())
-        reasons = [f"{k} underpowered ({cell_counts[k]} trials)" for k, bad in underpowered_cells.items() if bad]
-        verdict, failures = apply_criteria(owner_frr, mixed_frr, other_far, media_far,
-                                           float(np.percentile(stats["latencies_ms"], 95)),
-                                           stats["rss_delta_mb"], criteria, inconclusive, reasons)
-        model_result = {
-            "model": model.name,
-            "eer": eer,
-            "threshold": threshold,
-            "frr_at_far_1pct": frr1,
-            "observed_far_1pct": far1,
-            "frr_at_far_2pct": frr2,
-            "observed_far_2pct": far2,
-            "owner_frr": owner_frr,
-            "mixed_frr": mixed_frr,
-            "other_far": other_far,
-            "media_far": media_far,
-            "uncertainty_fraction": uncertainty,
-            "short_unknown_rate": short_unknown,
-            "bootstrap_ci_owner_scores": ci,
-            "trial_counts": cell_counts,
-            "underpowered": underpowered_cells,
-            "latency_buckets": latency_buckets(stats["durations_s"], stats["latencies_ms"]),
-            "rss": {k: v for k, v in stats.items() if k not in ("latencies_ms", "durations_s")},
-            "verdict": verdict,
-            "reasons": reasons + failures,
-        }
-        (args.results / f"{model.stem}.json").write_text(json.dumps(model_result, indent=2), encoding="utf-8")
-        report_lines += [f"## {model.name}", f"- Verdict: **{verdict}**", f"- EER: {eer:.4f}", f"- Owner FRR: {owner_frr:.4f}",
-                         f"- Mixed FRR: {mixed_frr:.4f}", f"- Other FAR: {other_far:.4f}", f"- Media FAR: {media_far:.4f}",
-                         f"- Trial counts: {cell_counts}", f"- Reasons: {', '.join(model_result['reasons']) or 'none'}"]
-        try:
-            import matplotlib
-            matplotlib.use("Agg")
-            import matplotlib.pyplot as plt
-            fig, ax = plt.subplots()
-            ax.hist(genuine, bins=20, alpha=0.7, label="owner")
-            ax.hist(impostor, bins=20, alpha=0.7, label="impostor")
-            ax.axvline(threshold, color="red", linestyle="--")
-            ax.legend()
-            fig.savefig(args.results / f"{model.stem}-scores.png")
-            plt.close(fig)
-        except Exception as exc:
-            print(f"Histogram skipped: {exc}")
-        print(f"{model.name}: {verdict}")
-    (args.results / "report.md").write_text("\n".join(report_lines), encoding="utf-8")
-    return 0
+        (args.results / f"{model.stem}.json").write_text(
+            json.dumps(result, indent=2), encoding="utf-8"
+        )
+        lines += [
+            f"## {model.name}",
+            f"- Verdict: **{result['verdict']}**",
+            f"- Dev-selected threshold: {result['threshold']:.4f}",
+            f"- Test EER: {format_metric(result['test_eer'])}",
+            f"- Owner FRR: {format_metric(result['owner_frr'])}",
+            f"- Mixed FRR: {format_metric(result['mixed_frr'])}",
+            f"- Other FAR: {format_metric(result['other_far'])}",
+            f"- Media FAR: {format_metric(result['media_far'])}",
+            f"- Test condition metrics: {result['condition_metrics']}",
+            f"- Reasons: {', '.join(result['reasons']) or 'none'}",
+            "",
+        ]
+        print(f"{model.name}: {result['verdict']}")
+        outcomes.append(result["verdict"])
+
+    if "GO" in outcomes:
+        overall = "GO"
+        exit_code = 0
+    elif outcomes and all(outcome == "NO-GO" for outcome in outcomes):
+        overall = "NO-GO"
+        exit_code = 1
+    else:
+        overall = "INCONCLUSIVE"
+        exit_code = 2
+    lines[2:2] = [f"Overall status: **{overall}**", ""]
+    report_path.write_text("\n".join(lines), encoding="utf-8")
+    print(f"Overall: {overall}")
+    return exit_code
 
 
 if __name__ == "__main__":

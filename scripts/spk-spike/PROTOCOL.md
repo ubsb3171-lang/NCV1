@@ -6,13 +6,29 @@ Ask each household member: "May Nova store local recordings of your voice on thi
 
 ## Layout
 
-Copy P1b recordings into:
+Copy P1b recordings into separate enrollment, development, and test trees:
 
 ```text
-data/<speaker_id>/<condition>/*.wav
+data/<split>/<speaker_id>/<condition>/*.wav
 ```
 
-Use 16 kHz mono WAV files. `<speaker_id>` is `owner`, `other1`, `other2`, or `media`.
+Use 16 kHz mono WAV files. `<split>` is `enroll`, `dev`, or `test`; `<speaker_id>` is `owner`,
+`other1`, `other2`, or `media`. Keep sessions, sentences, and source recordings disjoint between
+splits.
+
+Create `data/manifest.csv` with one row per WAV and this header:
+
+```csv
+path,split,speaker,condition,voiced_seconds
+dev/owner/burmese/clip-001.wav,dev,owner,burmese,2.4
+```
+
+`path` is relative to `data/`; `voiced_seconds` is the annotated voiced duration, not total file
+duration. Conditions are `burmese`, `english`, `mixed`, `short`, `6ft`, `nova`, and `tv` for owner
+trials. The runner builds the enrollment centroid from `enroll`, selects the decision threshold
+using `dev` scores, and calculates acceptance metrics from `test` only. Owner test trials shorter
+than the configured 1.5-second minimum are excluded from overall FRR; `short` trials are separately
+reported and must be under 1.2 voiced seconds.
 
 ## Owner
 

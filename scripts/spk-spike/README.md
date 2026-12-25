@@ -10,7 +10,7 @@ py -m venv .venv
 python -m pip install -r scripts/spk-spike/requirements.txt
 python scripts/spk-spike/fetch_models.py
 python scripts/spk-spike/selftest.py
-python scripts/spk-spike/run_spike.py --data scripts/spk-spike/data --results scripts/spk-spike/results
+python scripts/spk-spike/run_spike.py --data scripts/spk-spike/data --manifest scripts/spk-spike/data/manifest.csv --results scripts/spk-spike/results
 python scripts/spk-spike/mix_nova.py --owner scripts/spk-spike/data/owner --nova scripts/spk-spike/nova --models scripts/spk-spike/models --results scripts/spk-spike/results
 ```
 
@@ -22,7 +22,7 @@ source .venv/bin/activate
 python -m pip install -r scripts/spk-spike/requirements.txt
 python scripts/spk-spike/fetch_models.py
 python scripts/spk-spike/selftest.py
-python scripts/spk-spike/run_spike.py --data scripts/spk-spike/data --results scripts/spk-spike/results
+python scripts/spk-spike/run_spike.py --data scripts/spk-spike/data --manifest scripts/spk-spike/data/manifest.csv --results scripts/spk-spike/results
 python scripts/spk-spike/mix_nova.py --owner scripts/spk-spike/data/owner --nova scripts/spk-spike/nova --models scripts/spk-spike/models --results scripts/spk-spike/results
 ```
 
