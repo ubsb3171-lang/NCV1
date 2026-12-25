@@ -25,7 +25,15 @@ describe('DevRecorder', () => {
         levels: {},
         effectiveFloorDb: -50,
         noiseDb: -62,
+        phaseAtUtterance: 'listening',
+        route: 'processed',
+        ttsSpeakingAtStart: false,
         ttsOverlap: false,
+        peakDb: -45,
+        rmsDb: -54,
+        voicedMs: 32,
+        sttText: null,
+        sttEmpty: false,
         agcEnabled: true,
         echoCancellation: true,
         noiseSuppression: true,
@@ -48,7 +56,15 @@ describe('DevRecorder', () => {
       levels: {},
       effectiveFloorDb: -50,
       noiseDb: -62,
+      phaseAtUtterance: 'listening',
+      route: 'processed',
+      ttsSpeakingAtStart: false,
       ttsOverlap: false,
+      peakDb: -45,
+      rmsDb: -54,
+      voicedMs: 32,
+      sttText: null,
+      sttEmpty: false,
       agcEnabled: true,
       echoCancellation: true,
       noiseSuppression: true,
@@ -74,7 +90,15 @@ describe('DevRecorder', () => {
       levels: { voicedMs: 32 },
       effectiveFloorDb: -48,
       noiseDb: -60,
+      phaseAtUtterance: 'listening',
+      route: 'processed',
+      ttsSpeakingAtStart: false,
       ttsOverlap: false,
+      peakDb: -45,
+      rmsDb: -54,
+      voicedMs: 32,
+      sttText: null,
+      sttEmpty: false,
       agcEnabled: true,
       echoCancellation: true,
       noiseSuppression: true,
@@ -90,29 +114,52 @@ describe('DevRecorder', () => {
       language: 'Mixed',
       micDeviceId: 'mic-1',
       kind: 'utterance',
+      route: 'processed',
+      phaseAtUtterance: 'listening',
+      sttText: null,
     });
   });
 
-  it('stops recording after an IPC error and never throws', async () => {
+  it('keeps recording after the first two WAV write failures and stops after the third', async () => {
     const invoke = vi.fn().mockRejectedValue(new Error('disk full'));
     const recorder = new DevRecorder(invoke, true);
     recorder.setEnabled(true);
-    await expect(
-      recorder.saveUtterance(new Float32Array(512), {
-        timestamp: 'now',
-        durationMs: 32,
-        levels: {},
-        effectiveFloorDb: -50,
-        noiseDb: -60,
-        ttsOverlap: false,
-        agcEnabled: true,
-        echoCancellation: true,
-        noiseSuppression: true,
-        micDeviceId: '',
-      }),
-    ).resolves.toBeNull();
+    const metadata = {
+      timestamp: 'now',
+      durationMs: 32,
+      levels: {},
+      effectiveFloorDb: -50,
+      noiseDb: -60,
+      phaseAtUtterance: 'listening',
+      route: 'processed' as const,
+      ttsSpeakingAtStart: false,
+      ttsOverlap: false,
+      peakDb: -45,
+      rmsDb: -54,
+      voicedMs: 32,
+      sttText: null,
+      sttEmpty: false,
+      agcEnabled: true,
+      echoCancellation: true,
+      noiseSuppression: true,
+      micDeviceId: '',
+    };
+    for (let failure = 0; failure < 2; failure += 1) {
+      await expect(recorder.saveUtterance(new Float32Array(512), metadata)).resolves.toBeNull();
+      expect(recorder.enabled).toBe(true);
+    }
+    await expect(recorder.saveUtterance(new Float32Array(512), metadata)).resolves.toBeNull();
     expect(recorder.enabled).toBe(false);
     expect(localStorage.getItem(DEV_RECORDER_STORAGE_KEY)).toBe('false');
+  });
+
+  it('does not disable recording when saving the call timeline fails', async () => {
+    const invoke = vi.fn().mockRejectedValue(new Error('disk full'));
+    const recorder = new DevRecorder(invoke, true);
+    recorder.setEnabled(true);
+    await recorder.endCall({});
+    expect(recorder.enabled).toBe(true);
+    expect(recorder.notice).toContain('Call timeline could not be saved: disk full');
   });
 
   it('defaults disabled', () => {
@@ -120,11 +167,11 @@ describe('DevRecorder', () => {
     expect(recorder.enabled).toBe(false);
   });
 
-  it('aggregates 62 seconds into 62 1 Hz entries with median values', async () => {
+  it('sends a 10-minute call timeline in the body, not the capped metadata header', async () => {
     const invoke = vi.fn().mockResolvedValue('ok');
     const recorder = new DevRecorder(invoke, true);
     recorder.setEnabled(true);
-    for (let second = 0; second < 62; second += 1) {
+    for (let second = 0; second < 600; second += 1) {
       recorder.recordTimelineSample(
         -50 + (second % 3),
         -60,
@@ -134,11 +181,50 @@ describe('DevRecorder', () => {
       );
     }
     await recorder.endCall({ test: true });
-    const [, , options] = invoke.mock.calls[0];
-    const metadata = JSON.parse(decodeURIComponent(options.headers['x-dev-rec-metadata']));
-    expect(metadata.timeline.length).toBeGreaterThanOrEqual(61);
-    expect(metadata.timeline.length).toBeLessThanOrEqual(62);
+    const [, body, options] = invoke.mock.calls[0];
+    expect(ArrayBuffer.isView(body)).toBe(true);
+    const metadata = JSON.parse(new TextDecoder().decode(body));
+    expect(metadata.timeline).toHaveLength(600);
     expect(metadata.timeline[0].gateOpenFraction).toBeGreaterThanOrEqual(0);
+    expect(options.headers['x-dev-rec-kind']).toBe('call');
+    expect(options.headers['x-dev-rec-stem']).toMatch(/^[a-zA-Z0-9_-]+$/);
+    expect(JSON.stringify(options.headers).length).toBeLessThan(8 * 1024);
+  });
+
+  it('flushes privacy-safe call events periodically and at call end', async () => {
+    vi.useFakeTimers();
+    const invoke = vi.fn().mockResolvedValue('ok');
+    const recorder = new DevRecorder(invoke, true);
+    recorder.setEnabled(true);
+    recorder.beginCall();
+    recorder.recordEvent('tts.segment_start', { index: 0, chars: 12 });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(invoke).toHaveBeenCalledOnce();
+    const [, eventBody, eventOptions] = invoke.mock.calls[0];
+    expect(eventOptions.headers['x-dev-rec-kind']).toBe('events');
+    const savedEvents = new TextDecoder()
+      .decode(eventBody)
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line));
+    expect(savedEvents).toContainEqual(
+      expect.objectContaining({ name: 'tts.segment_start', index: 0, chars: 12 }),
+    );
+    expect(new TextDecoder().decode(eventBody)).not.toContain('transcript');
+    await recorder.endCall({});
+    expect(
+      invoke.mock.calls.some(([, , options]) => options.headers['x-dev-rec-kind'] === 'call'),
+    ).toBe(true);
+    vi.useRealTimers();
+  });
+
+  it('does not emit or send events while the recorder is off', async () => {
+    const invoke = vi.fn().mockResolvedValue('ok');
+    const recorder = new DevRecorder(invoke, true);
+    recorder.beginCall();
+    recorder.recordEvent('phase', { from: 'listening', to: 'thinking' });
+    await recorder.endCall({});
+    expect(invoke).not.toHaveBeenCalled();
   });
 
   it('percent-encodes metadata and rejects no transcript fields', async () => {
@@ -151,7 +237,15 @@ describe('DevRecorder', () => {
       levels: {},
       effectiveFloorDb: -50,
       noiseDb: -60,
+      phaseAtUtterance: 'listening',
+      route: 'processed',
+      ttsSpeakingAtStart: false,
       ttsOverlap: false,
+      peakDb: -45,
+      rmsDb: -54,
+      voicedMs: 32,
+      sttText: null,
+      sttEmpty: false,
       agcEnabled: true,
       echoCancellation: true,
       noiseSuppression: true,
@@ -173,7 +267,15 @@ describe('DevRecorder', () => {
       levels: {},
       effectiveFloorDb: -50,
       noiseDb: -60,
+      phaseAtUtterance: 'listening',
+      route: 'processed',
+      ttsSpeakingAtStart: false,
       ttsOverlap: false,
+      peakDb: -45,
+      rmsDb: -54,
+      voicedMs: 32,
+      sttText: null,
+      sttEmpty: false,
       agcEnabled: true,
       echoCancellation: true,
       noiseSuppression: true,

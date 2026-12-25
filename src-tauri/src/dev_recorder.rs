@@ -1,4 +1,4 @@
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
@@ -12,6 +12,8 @@ use tauri::ipc::{InvokeBody, Request};
 use tauri::{AppHandle, Manager};
 
 const SIZE_CAP: u64 = 500 * 1024 * 1024;
+const CALL_BODY_CAP: usize = 4 * 1024 * 1024;
+const EVENT_BODY_CAP: usize = 4 * 1024 * 1024;
 static NEXT_NAME: AtomicU64 = AtomicU64::new(0);
 static RECORDING_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
@@ -196,29 +198,98 @@ fn save_owned(base: &Path, pcm: &[u8], metadata: &str) -> Result<String, String>
     }
 }
 
+fn validate_stem(stem: &str) -> Result<(), String> {
+    if stem.is_empty()
+        || stem.len() > 80
+        || !stem
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+    {
+        return Err("invalid recording stem".into());
+    }
+    Ok(())
+}
+
+fn save_call_owned(base: &Path, stem: &str, body: &[u8]) -> Result<String, String> {
+    if body.len() > CALL_BODY_CAP {
+        return Err("call JSON exceeds 4 MB".into());
+    }
+    let value: serde_json::Value =
+        serde_json::from_slice(body).map_err(|_| "call body must be valid JSON")?;
+    if value.get("kind").and_then(|kind| kind.as_str()) != Some("call") {
+        return Err("call body kind must be call".into());
+    }
+    validate_stem(stem)?;
+    let _guard = RECORDING_LOCK
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .map_err(|_| "recording lock unavailable")?;
+    fs::create_dir_all(base).map_err(|e| e.to_string())?;
+    if dir_size(base) + body.len() as u64 > SIZE_CAP {
+        return Err("500 MB recording size cap reached".into());
+    }
+    let path = safe_child(base, &format!("call-{stem}.json")).ok_or("invalid recording path")?;
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .map_err(|error| error.to_string())?;
+    file.write_all(body).map_err(|error| error.to_string())?;
+    file.flush().map_err(|error| error.to_string())?;
+    Ok(path.to_string_lossy().to_string())
+}
+
+fn append_events_owned(base: &Path, stem: &str, body: &[u8]) -> Result<String, String> {
+    if body.is_empty() || body.len() > EVENT_BODY_CAP {
+        return Err("event batch must be between 1 byte and 4 MB".into());
+    }
+    let text = std::str::from_utf8(body).map_err(|_| "event batch is not UTF-8")?;
+    for line in text.lines() {
+        let value: serde_json::Value =
+            serde_json::from_str(line).map_err(|_| "event batch must be valid JSONL")?;
+        if !value.get("t").is_some_and(serde_json::Value::is_number)
+            || !value.get("name").is_some_and(serde_json::Value::is_string)
+        {
+            return Err("event must include numeric t and string name".into());
+        }
+    }
+    validate_stem(stem)?;
+    let _guard = RECORDING_LOCK
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .map_err(|_| "recording lock unavailable")?;
+    fs::create_dir_all(base).map_err(|e| e.to_string())?;
+    let path =
+        safe_child(base, &format!("events-{stem}.jsonl")).ok_or("invalid recording path")?;
+    let existing_len = fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
+    if existing_len + body.len() as u64 > EVENT_BODY_CAP as u64 {
+        return Err("event log exceeds 4 MB".into());
+    }
+    if dir_size(base) + body.len() as u64 > SIZE_CAP {
+        return Err("500 MB recording size cap reached".into());
+    }
+    let mut file = OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(&path)
+        .map_err(|error| error.to_string())?;
+    file.write_all(body).map_err(|error| error.to_string())?;
+    file.flush().map_err(|error| error.to_string())?;
+    Ok(path.to_string_lossy().to_string())
+}
+
 #[tauri::command]
 pub async fn dev_rec_save(request: Request<'_>, app: AppHandle) -> Result<String, String> {
     let InvokeBody::Raw(bytes) = request.body() else {
-        return Err("raw PCM bytes လိုပါတယ်".into());
+        return Err("raw recorder bytes လိုပါတယ်".into());
     };
-    let pcm = bytes.to_vec();
+    let body = bytes.to_vec();
     let app_dir = base_dir(&app)?;
-    let rate: u32 = request
-        .headers()
-        .get("x-sample-rate")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(0);
-    if rate != 16000 {
-        return Err("sample rate must be 16000".into());
-    }
-    if bytes.len() % 4 != 0 {
-        return Err("PCM byte length must be multiple of 4".into());
-    }
-    let samples = bytes.len() / 4;
-    if samples > 16000 * 30 {
-        return Err("recording exceeds 30 seconds".into());
-    }
+    let headers = request.headers();
+    let kind = headers
+        .get("x-dev-rec-kind")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("utterance");
     let metadata_header = request
         .headers()
         .get("x-dev-rec-metadata")
@@ -227,11 +298,49 @@ pub async fn dev_rec_save(request: Request<'_>, app: AppHandle) -> Result<String
     if metadata_header.len() > 8 * 1024 {
         return Err("metadata exceeds 8 KB".into());
     }
-    let metadata_owned = percent_decode(metadata_header)?;
+    let stem = headers
+        .get("x-dev-rec-stem")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
     let base = app_dir;
-    tauri::async_runtime::spawn_blocking(move || save_owned(&base, &pcm, &metadata_owned))
-        .await
-        .map_err(|e| e.to_string())?
+    match kind {
+        "call" => {
+            let stem = stem.ok_or("call recording stem is required")?;
+            tauri::async_runtime::spawn_blocking(move || save_call_owned(&base, &stem, &body))
+                .await
+                .map_err(|e| e.to_string())?
+        }
+        "events" => {
+            let stem = stem.ok_or("event recording stem is required")?;
+            tauri::async_runtime::spawn_blocking(move || append_events_owned(&base, &stem, &body))
+                .await
+                .map_err(|e| e.to_string())?
+        }
+        "utterance" => {
+            let rate: u32 = headers
+                .get("x-sample-rate")
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(0);
+            if rate != 16000 {
+                return Err("sample rate must be 16000".into());
+            }
+            if body.len() % 4 != 0 {
+                return Err("PCM byte length must be multiple of 4".into());
+            }
+            let samples = body.len() / 4;
+            if samples > 16000 * 30 {
+                return Err("recording exceeds 30 seconds".into());
+            }
+            let metadata_owned = percent_decode(metadata_header)?;
+            tauri::async_runtime::spawn_blocking(move || {
+                save_owned(&base, &body, &metadata_owned)
+            })
+            .await
+            .map_err(|e| e.to_string())?
+        }
+        _ => Err("unsupported recorder kind".into()),
+    }
 }
 
 #[tauri::command]
@@ -392,6 +501,81 @@ mod tests {
         assert!(canonical_saved.starts_with(&canonical_base));
         assert!(!temp.join("evil.wav").exists());
         assert!(!temp.join("evil.json").exists());
+        let _ = fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn call_timeline_body_is_saved_and_limited_separately_from_headers() {
+        let temp = std::env::temp_dir().join(format!(
+            "nova-call-json-{}",
+            NEXT_NAME.fetch_add(1, Ordering::Relaxed)
+        ));
+        let base = temp.join("dev-recordings");
+        let body = serde_json::json!({
+            "kind": "call",
+            "timeline": vec![serde_json::json!({"rmsDb": -50.0}); 600],
+            "counters": {}
+        })
+        .to_string();
+
+        let path = save_call_owned(&base, "call-safe_1", body.as_bytes()).unwrap();
+
+        assert!(path.ends_with("call-call-safe_1.json"));
+        let saved: serde_json::Value =
+            serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(saved["timeline"].as_array().unwrap().len(), 600);
+        let _ = fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn call_timeline_body_over_limit_is_rejected() {
+        let temp = std::env::temp_dir().join(format!(
+            "nova-call-json-cap-{}",
+            NEXT_NAME.fetch_add(1, Ordering::Relaxed)
+        ));
+        let base = temp.join("dev-recordings");
+        let body = format!(
+            r#"{{"kind":"call","padding":"{}"}}"#,
+            "x".repeat(CALL_BODY_CAP + 32)
+        );
+
+        let error = save_call_owned(&base, "call-safe", body.as_bytes()).unwrap_err();
+
+        assert!(error.contains("4 MB"));
+        let _ = fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn call_and_event_stems_cannot_escape_recording_directory() {
+        let temp = std::env::temp_dir().join(format!(
+            "nova-call-stem-{}",
+            NEXT_NAME.fetch_add(1, Ordering::Relaxed)
+        ));
+        let base = temp.join("dev-recordings");
+        let body = br#"{"kind":"call","timeline":[]}"#;
+
+        assert!(save_call_owned(&base, "..\\outside", body).is_err());
+        assert!(append_events_owned(&base, "../outside", b"{\"t\":0,\"name\":\"phase\"}\n").is_err());
+        assert!(!temp.join("outside.json").exists());
+        let _ = fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn event_batches_append_as_valid_jsonl_under_the_same_body_cap() {
+        let temp = std::env::temp_dir().join(format!(
+            "nova-call-events-{}",
+            NEXT_NAME.fetch_add(1, Ordering::Relaxed)
+        ));
+        let base = temp.join("dev-recordings");
+
+        let path = append_events_owned(&base, "call-safe", b"{\"t\":0,\"name\":\"phase\"}\n")
+            .unwrap();
+        append_events_owned(&base, "call-safe", b"{\"t\":1,\"name\":\"utterance\"}\n").unwrap();
+
+        assert_eq!(
+            fs::read_to_string(path).unwrap(),
+            "{\"t\":0,\"name\":\"phase\"}\n{\"t\":1,\"name\":\"utterance\"}\n"
+        );
         let _ = fs::remove_dir_all(&temp);
     }
 }

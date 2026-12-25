@@ -14,15 +14,33 @@ export {
 } from '../stores/devRecorderSettings.svelte';
 export type { DevRecorderLanguage, DevRecorderTag } from '../stores/devRecorderSettings.svelte';
 
+export type DevRecorderRoute =
+  | 'processed'
+  | 'dropped_not_listening'
+  | 'smart_barge'
+  | 'echo_suppressed'
+  | 'too_short'
+  | 'non_speech_marker'
+  | 'other';
+
 export interface DevRecorderUtteranceMetadata {
   timestamp: string;
   durationMs: number;
   levels: Record<string, unknown>;
   effectiveFloorDb: number | null;
   noiseDb: number | null;
+  phaseAtUtterance: string;
+  route: DevRecorderRoute;
+  dropReason?: string;
+  ttsSpeakingAtStart: boolean;
   tag: DevRecorderTag;
   language: DevRecorderLanguage;
   ttsOverlap: boolean;
+  peakDb: number | null;
+  rmsDb: number | null;
+  voicedMs: number | null;
+  sttText: string | null;
+  sttEmpty: boolean;
   agcEnabled: boolean;
   echoCancellation: boolean;
   noiseSuppression: boolean;
@@ -35,6 +53,11 @@ type Invoke = (
   bytes?: Uint8Array,
   options?: { headers?: Record<string, string> },
 ) => Promise<unknown>;
+
+type RecorderEventFields = Record<string, string | number | boolean | null>;
+
+const EVENT_FLUSH_INTERVAL_MS = 5_000;
+const MAX_EVENT_BUFFER = 50_000;
 
 export function devToolsAvailable(): boolean {
   return import.meta.env.DEV || import.meta.env.VITE_NOVA_DEV_TOOLS === '1';
@@ -54,6 +77,12 @@ export class DevRecorder {
     gateOpen: boolean;
   }> = [];
   private timelineSecond = 0;
+  private consecutiveWavFailures = 0;
+  private callStem: string | null = null;
+  private callStartedAt = 0;
+  private events: Array<Record<string, unknown>> = [];
+  private eventTimer: ReturnType<typeof setInterval> | null = null;
+  private eventFlush: Promise<void> | null = null;
 
   constructor(
     private readonly invoke: Invoke,
@@ -75,9 +104,7 @@ export class DevRecorder {
   setEnabled(enabled: boolean): void {
     if (!setDevRecorderEnabled(enabled)) this.notice = 'Unable to save recorder setting';
     if (!enabled) {
-      this.timeline = [];
-      this.timelineBucket = [];
-      this.timelineSecond = 0;
+      this.resetCallState();
     }
   }
 
@@ -136,44 +163,130 @@ export class DevRecorder {
     };
     try {
       const bytes = new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength);
-      return await this.invoke('dev_rec_save', bytes, {
+      const result = await this.invoke('dev_rec_save', bytes, {
         headers: {
           'x-sample-rate': '16000',
           'x-dev-rec-metadata': encodeURIComponent(JSON.stringify(full)),
         },
       });
+      this.consecutiveWavFailures = 0;
+      this.notice = '';
+      return result;
     } catch (error) {
-      this.notice = 'Recording failed; recording stopped.';
-      this.setEnabled(false);
-      console.warn('dev recorder disabled after IPC failure', error);
+      this.consecutiveWavFailures += 1;
+      const reason = error instanceof Error ? error.message : String(error);
+      if (this.consecutiveWavFailures >= 3) {
+        this.notice = `Recording stopped after repeated WAV write failures: ${reason}`;
+        this.setEnabled(false);
+        console.warn('dev recorder disabled after repeated WAV IPC failures', error);
+      } else {
+        this.notice = `Recording failed (${this.consecutiveWavFailures}/3): ${reason}`;
+        console.warn('dev recorder WAV IPC failure', error);
+      }
       return null;
     }
   }
 
+  beginCall(): boolean {
+    if (!this.enabled || !this.available) return false;
+    this.resetCallState();
+    this.callStem = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    this.callStartedAt = performance.now();
+    this.recordEvent('call.start', {});
+    this.eventTimer = setInterval(() => void this.flushEvents(), EVENT_FLUSH_INTERVAL_MS);
+    return true;
+  }
+
+  recordEvent(name: string, fields: RecorderEventFields = {}): void {
+    if (!this.enabled || !this.available || !this.callStem) return;
+    this.events.push({
+      t: Math.max(0, Math.round(performance.now() - this.callStartedAt)),
+      name,
+      ...fields,
+    });
+    if (this.events.length > MAX_EVENT_BUFFER) this.events.shift();
+  }
+
   async endCall(counters: Record<string, unknown>): Promise<unknown | null> {
-    if (!this.enabled || !this.available) return null;
+    if (this.eventTimer !== null) {
+      clearInterval(this.eventTimer);
+      this.eventTimer = null;
+    }
+    if (!this.enabled || !this.available) {
+      this.resetCallState();
+      return null;
+    }
     this.flushTimelineSecond();
+    const stem =
+      this.callStem ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
     try {
-      return await this.invoke('dev_rec_save', new Uint8Array(0), {
+      if (this.eventFlush) await this.eventFlush;
+      await this.flushEvents();
+      const body = new TextEncoder().encode(
+        JSON.stringify({
+          kind: 'call',
+          timestamp: new Date().toISOString(),
+          timeline: this.timeline,
+          counters,
+        }),
+      );
+      return await this.invoke('dev_rec_save', body, {
         headers: {
           'x-sample-rate': '16000',
-          'x-dev-rec-metadata': encodeURIComponent(
-            JSON.stringify({
-              kind: 'call',
-              timestamp: new Date().toISOString(),
-              timeline: this.timeline,
-              counters,
-            }),
-          ),
+          'x-dev-rec-kind': 'call',
+          'x-dev-rec-stem': stem,
         },
       });
-    } catch {
-      this.notice = 'Call recording failed; recording stopped.';
-      this.setEnabled(false);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      this.notice = `Call timeline could not be saved: ${reason}`;
+      console.warn('dev recorder call timeline IPC failure', error);
       return null;
     } finally {
-      this.timeline = [];
+      this.resetCallState();
     }
+  }
+
+  private async flushEvents(): Promise<void> {
+    if (!this.enabled || !this.available || !this.callStem || this.events.length === 0) return;
+    if (this.eventFlush) return this.eventFlush;
+    const batch = this.events.splice(0);
+    const stem = this.callStem;
+    const body = new TextEncoder().encode(
+      `${batch.map((event) => JSON.stringify(event)).join('\n')}\n`,
+    );
+    this.eventFlush = this.invoke('dev_rec_save', body, {
+      headers: {
+        'x-dev-rec-kind': 'events',
+        'x-dev-rec-stem': stem,
+      },
+    })
+      .then(() => {
+        this.notice = '';
+      })
+      .catch((error: unknown) => {
+        this.events = [...batch, ...this.events].slice(-MAX_EVENT_BUFFER);
+        const reason = error instanceof Error ? error.message : String(error);
+        this.notice = `Flight-recorder events could not be saved: ${reason}`;
+        console.warn('dev recorder event IPC failure', error);
+      })
+      .finally(() => {
+        this.eventFlush = null;
+      });
+    return this.eventFlush;
+  }
+
+  private resetCallState(): void {
+    if (this.eventTimer !== null) {
+      clearInterval(this.eventTimer);
+      this.eventTimer = null;
+    }
+    this.timeline = [];
+    this.timelineBucket = [];
+    this.timelineSecond = 0;
+    this.events = [];
+    this.callStem = null;
+    this.callStartedAt = 0;
   }
 
   async stats(): Promise<unknown> {
