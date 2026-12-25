@@ -25,7 +25,17 @@ MIN_PROTOCOL = {
 
 MANIFEST_COLUMNS = {"path", "split", "speaker", "condition", "voiced_seconds"}
 SPLITS = {"enroll", "dev", "test"}
-SPEAKERS = {"owner", "other1", "other2", "media"}
+ROLES = {"owner", "other", "media"}
+REPORT_ONLY_CONDITIONS = {"nova"}
+
+
+def infer_role(speaker: str) -> str:
+    normalized = speaker.strip().lower()
+    if normalized == "owner":
+        return "owner"
+    if normalized == "media":
+        return "media"
+    return "other"
 
 
 def cosine(a: np.ndarray, b: np.ndarray) -> float:
@@ -121,6 +131,7 @@ def load_manifest(manifest_path: Path, data_root: Path) -> list[dict]:
     root = data_root.resolve()
     trials = []
     seen_paths: set[Path] = set()
+    speaker_roles: dict[str, str] = {}
     with manifest_path.open("r", encoding="utf-8-sig", newline="") as stream:
         reader = csv.DictReader(stream)
         if reader.fieldnames is None or not MANIFEST_COLUMNS.issubset(reader.fieldnames):
@@ -128,7 +139,8 @@ def load_manifest(manifest_path: Path, data_root: Path) -> list[dict]:
         for line, row in enumerate(reader, 2):
             try:
                 split = row["split"].strip().lower()
-                speaker = row["speaker"].strip().lower()
+                speaker = row["speaker"].strip()
+                role = (row.get("role") or "").strip().lower() or infer_role(speaker)
                 condition = row["condition"].strip().lower()
                 voiced_seconds = float(row["voiced_seconds"])
                 candidate = Path(row["path"])
@@ -138,8 +150,12 @@ def load_manifest(manifest_path: Path, data_root: Path) -> list[dict]:
                 raise ValueError(f"invalid manifest row {line}: {exc}") from exc
             if split not in SPLITS:
                 raise ValueError(f"invalid split on manifest row {line}: {split}")
-            if speaker not in SPEAKERS:
-                raise ValueError(f"invalid speaker on manifest row {line}: {speaker}")
+            if not speaker:
+                raise ValueError(f"speaker is required on manifest row {line}")
+            if role not in ROLES:
+                raise ValueError(f"invalid role on manifest row {line}: {role}")
+            if speaker in speaker_roles and speaker_roles[speaker] != role:
+                raise ValueError(f"inconsistent role for speaker on manifest row {line}: {speaker}")
             if not condition:
                 raise ValueError(f"condition is required on manifest row {line}")
             if not np.isfinite(voiced_seconds) or voiced_seconds < 0:
@@ -149,13 +165,18 @@ def load_manifest(manifest_path: Path, data_root: Path) -> list[dict]:
             if not path.is_file():
                 raise ValueError(f"recording does not exist: {path}")
             seen_paths.add(path)
+            speaker_roles[speaker] = role
             trials.append({
                 "path": path,
                 "split": split,
                 "speaker": speaker,
+                "role": role,
                 "condition": condition,
                 "voiced_seconds": voiced_seconds,
             })
+    owner_speakers = {trial["speaker"] for trial in trials if trial["role"] == "owner"}
+    if len(owner_speakers) > 1:
+        raise ValueError("manifest must identify exactly one owner speaker")
     return trials
 
 
@@ -265,15 +286,16 @@ def evaluate_model(
     if len(trials) != len(embeddings):
         raise ValueError("embedding count does not match manifest")
     embedding_by_path = {trial["path"]: embedding for trial, embedding in zip(trials, embeddings)}
+    role_for = lambda trial: trial.get("role") or infer_role(trial["speaker"])
     minimum_voiced = criteria["owner_min_voiced_seconds"]
     enroll_owner = [embedding_by_path[t["path"]] for t in trials
-                    if t["split"] == "enroll" and t["speaker"] == "owner"
+                    if t["split"] == "enroll" and role_for(t) == "owner"
                     and t["voiced_seconds"] >= minimum_voiced]
     dev_owner_trials = [t for t in trials
-                        if t["split"] == "dev" and t["speaker"] == "owner"
+                        if t["split"] == "dev" and role_for(t) == "owner"
                         and t["voiced_seconds"] >= minimum_voiced]
     dev_impostor_trials = [t for t in trials
-                           if t["split"] == "dev" and t["speaker"] != "owner"]
+                           if t["split"] == "dev" and role_for(t) != "owner"]
     if not enroll_owner or not dev_owner_trials or not dev_impostor_trials:
         raise ValueError("missing owner enrollment or dev owner/impostor trials")
     centroid = np.mean(np.asarray(enroll_owner), axis=0)
@@ -287,42 +309,47 @@ def evaluate_model(
 
     test_trials = [t for t in trials if t["split"] == "test"]
     owner_long = [t for t in test_trials
-                  if t["speaker"] == "owner" and t["condition"] != "short"
+                  if role_for(t) == "owner" and t["condition"] != "short"
+                  and t["condition"] not in REPORT_ONLY_CONDITIONS
                   and t["voiced_seconds"] >= minimum_voiced]
     mixed_owner = [t for t in owner_long if t["condition"] == "mixed"]
-    other_trials = [t for t in test_trials if t["speaker"] in ("other1", "other2")]
-    media_trials = [t for t in test_trials if t["speaker"] == "media"]
+    other_trials = [t for t in test_trials if role_for(t) == "other"]
+    media_trials = [t for t in test_trials if role_for(t) == "media"]
     owner_scores = [score(t) for t in owner_long]
     mixed_scores = [score(t) for t in mixed_owner]
     other_scores = [score(t) for t in other_trials]
     media_scores = [score(t) for t in media_trials]
-    short_scores = [score(t) for t in test_trials
-                    if t["speaker"] == "owner" and t["condition"] == "short"
-                    and t["voiced_seconds"] < minimum_voiced]
+    short_scores = [
+        score(t) for t in test_trials
+        if role_for(t) == "owner" and t["condition"] == "short"
+        and t["voiced_seconds"] < minimum_voiced
+    ]
     owner_frr = float(np.mean(np.asarray(owner_scores) < threshold)) if owner_scores else float("nan")
     mixed_frr = float(np.mean(np.asarray(mixed_scores) < threshold)) if mixed_scores else float("nan")
     other_far = float(np.mean(np.asarray(other_scores) >= threshold)) if other_scores else float("nan")
     media_far = float(np.mean(np.asarray(media_scores) >= threshold)) if media_scores else float("nan")
 
     condition_metrics = {}
-    owner_condition_counts = {}
     underpowered_cells = {}
     reasons = []
     for condition, minimum in MIN_PROTOCOL["owner"].items():
+        report_only = condition in REPORT_ONLY_CONDITIONS
         if condition == "short":
             selected = [t for t in test_trials
-                        if t["speaker"] == "owner" and t["condition"] == condition
+                        if role_for(t) == "owner" and t["condition"] == condition
                         and t["voiced_seconds"] < 1.2]
         else:
             selected = [t for t in test_trials
-                        if t["speaker"] == "owner" and t["condition"] == condition
+                        if role_for(t) == "owner" and t["condition"] == condition
                         and t["voiced_seconds"] >= minimum_voiced]
         selected_scores = [score(t) for t in selected]
         condition_trials = [t for t in test_trials if t["condition"] == condition]
         condition_impostor_scores = [score(t) for t in condition_trials
-                                     if t["speaker"] != "owner"]
-        owner_condition_counts[condition] = len(selected)
-        underpowered_cells[f"owner_{condition}"] = underpowered(len(selected), minimum)
+                                     if role_for(t) != "owner"]
+        if not report_only:
+            underpowered_cells[f"owner_{condition}"] = underpowered(len(selected), minimum)
+            if underpowered_cells[f"owner_{condition}"]:
+                reasons.append(f"owner_{condition} underpowered ({len(selected)}/{minimum})")
         condition_metrics[condition] = {
             "owner_count": len(selected),
             "owner_frr": float(np.mean(np.asarray(selected_scores) < threshold))
@@ -331,19 +358,39 @@ def evaluate_model(
             "impostor_far": float(np.mean(np.asarray(condition_impostor_scores) >= threshold))
             if condition_impostor_scores else None,
             "minimum": minimum,
+            "report_only": report_only,
         }
-    for speaker in ("other1", "other2"):
-        selected = [t for t in test_trials if t["speaker"] == speaker]
-        underpowered_cells[speaker] = underpowered(
+    speaker_metrics = {}
+    other_speakers = sorted({t["speaker"] for t in other_trials})
+    for speaker in other_speakers:
+        selected = [t for t in other_trials if t["speaker"] == speaker]
+        cell = f"other:{speaker}"
+        underpowered_cells[cell] = underpowered(
             len(selected), MIN_PROTOCOL["other_per_speaker"]
         )
-        condition_metrics[speaker] = {
+        if underpowered_cells[cell]:
+            reasons.append(
+                f"{cell} underpowered ({len(selected)}/{MIN_PROTOCOL['other_per_speaker']})"
+            )
+        speaker_metrics[speaker] = {
+            "role": "other",
             "count": len(selected),
             "far": float(np.mean(np.asarray([score(t) for t in selected]) >= threshold))
             if selected else None,
             "minimum": MIN_PROTOCOL["other_per_speaker"],
         }
+    for speaker in sorted({t["speaker"] for t in media_trials}):
+        selected = [t for t in media_trials if t["speaker"] == speaker]
+        speaker_metrics[speaker] = {
+            "role": "media",
+            "count": len(selected),
+            "far": float(np.mean(np.asarray([score(t) for t in selected]) >= threshold))
+            if selected else None,
+            "minimum": None,
+        }
     underpowered_cells["media"] = underpowered(len(media_trials), MIN_PROTOCOL["media"])
+    if underpowered_cells["media"]:
+        reasons.append(f"media underpowered ({len(media_trials)}/{MIN_PROTOCOL['media']})")
     condition_metrics["media"] = {
         "count": len(media_trials),
         "far": media_far if media_trials else None,
@@ -353,21 +400,8 @@ def evaluate_model(
     buckets = latency_buckets(stats["durations_s"], stats["latencies_ms"])
     latency_p95 = buckets["2-4"]["p95_ms"]
     underpowered_cells["latency_2_4"] = buckets["2-4"]["underpowered"]
-    for cell, is_underpowered in underpowered_cells.items():
-        if is_underpowered:
-            actual = owner_condition_counts.get(cell.removeprefix("owner_"))
-            if actual is None:
-                actual = len(media_trials) if cell == "media" else len(
-                    [t for t in test_trials if t["speaker"] == cell]
-                ) if cell in ("other1", "other2") else buckets["2-4"]["count"]
-            minimum = (
-                MIN_PROTOCOL["owner"].get(cell.removeprefix("owner_"))
-                if cell.startswith("owner_")
-                else MIN_PROTOCOL["other_per_speaker"] if cell in ("other1", "other2")
-                else MIN_PROTOCOL["media"] if cell == "media"
-                else MIN_PROTOCOL["latency_2_4"]
-            )
-            reasons.append(f"{cell} underpowered ({actual}/{minimum})")
+    if underpowered_cells["latency_2_4"]:
+        reasons.append(f"latency_2_4 underpowered ({buckets['2-4']['count']}/{MIN_PROTOCOL['latency_2_4']})")
 
     test_impostor = other_scores + media_scores
     test_eer, test_eer_threshold = eer_scores(owner_scores, test_impostor)
@@ -412,11 +446,19 @@ def evaluate_model(
         "trial_counts": {
             "owner_test_eligible": len(owner_scores),
             "owner_mixed": len(mixed_owner),
-            "other1": sum(t["speaker"] == "other1" for t in test_trials),
-            "other2": sum(t["speaker"] == "other2" for t in test_trials),
+            "other1": sum(t["speaker"] == "other1" for t in other_trials),
+            "other2": sum(t["speaker"] == "other2" for t in other_trials),
+            "other_speakers": {
+                speaker: sum(t["speaker"] == speaker for t in other_trials)
+                for speaker in other_speakers
+            },
             "media": len(media_trials),
             "short_owner": len(short_scores),
+            "owner_nova_report_only": sum(
+                role_for(t) == "owner" and t["condition"] == "nova" for t in test_trials
+            ),
         },
+        "speaker_metrics": speaker_metrics,
         "underpowered": underpowered_cells,
         "latency_buckets": buckets,
         "latency_p95_2_4_ms": latency_p95,

@@ -113,6 +113,24 @@ class MetricsTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 load_manifest(manifest, root)
 
+    def test_manifest_accepts_arbitrary_speaker_ids_and_optional_roles(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "inside.wav").touch()
+            manifest = root / "manifest.csv"
+            with manifest.open("w", newline="", encoding="utf-8") as stream:
+                writer = csv.DictWriter(stream, fieldnames=[
+                    "path", "split", "speaker", "role", "condition", "voiced_seconds",
+                ])
+                writer.writeheader()
+                writer.writerow({
+                    "path": "inside.wav", "split": "enroll", "speaker": "alice-01",
+                    "role": "owner", "condition": "mixed", "voiced_seconds": "2.0",
+                })
+            rows = load_manifest(manifest, root)
+            self.assertEqual(rows[0]["speaker"], "alice-01")
+            self.assertEqual(rows[0]["role"], "owner")
+
     def test_threshold_comes_from_dev_voiced_trials_and_metrics_use_test_only(self):
         root = Path("/virtual/data")
         records = [
@@ -153,6 +171,40 @@ class MetricsTests(unittest.TestCase):
         self.assertTrue(result["underpowered"]["owner_mixed"])
         self.assertEqual(result["trial_counts"]["media"], 30)
         self.assertFalse(result["underpowered"]["media"])
+
+    def test_nova_is_report_only_and_other_speakers_can_have_arbitrary_ids(self):
+        root = Path("/virtual/data")
+        records = [
+            ("enroll", "alice", "owner", "mixed", 2.0, [1.0, 0.0]),
+            ("dev", "alice", "owner", "mixed", 2.0, [0.9, math.sqrt(0.19)]),
+            ("dev", "tv-guest", "other", "tv", 2.0, [0.0, 1.0]),
+            ("test", "alice", "owner", "mixed", 2.0, [0.9, math.sqrt(0.19)]),
+            ("test", "alice", "owner", "nova", 2.0, [0.0, 1.0]),
+            ("test", "tv-guest", "other", "tv", 2.0, [0.0, 1.0]),
+            ("test", "living-room-tv", "media", "tv", 2.0, [0.0, 1.0]),
+        ]
+        trials = [{
+            "path": root / f"{index}.wav",
+            "split": split,
+            "speaker": speaker,
+            "role": role,
+            "condition": condition,
+            "voiced_seconds": duration,
+        } for index, (split, speaker, role, condition, duration, _) in enumerate(records)]
+        vectors = [np.asarray(vector, dtype=np.float64) for *_, vector in records]
+        stats = {
+            "durations_s": [3.0] * len(records),
+            "latencies_ms": [50.0] * len(records),
+            "rss_delta_mb": 10.0,
+        }
+
+        result = evaluate_model(Path("candidate.onnx"), trials, vectors, stats, CRITERIA)
+
+        self.assertEqual(result["owner_frr"], 0.0)
+        self.assertTrue(result["condition_metrics"]["nova"]["report_only"])
+        self.assertEqual(result["condition_metrics"]["nova"]["owner_frr"], 1.0)
+        self.assertEqual(result["speaker_metrics"]["tv-guest"]["count"], 1)
+        self.assertEqual(result["speaker_metrics"]["living-room-tv"]["role"], "media")
 
     def test_missing_test_cells_serialize_as_null_metrics(self):
         root = Path("/virtual/data")
