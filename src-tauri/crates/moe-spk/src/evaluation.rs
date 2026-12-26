@@ -42,6 +42,28 @@ pub struct BucketReport {
     pub false_accept_rate: f64,
     pub owner_accept_interval: WilsonInterval,
     pub false_accept_interval: WilsonInterval,
+    pub current_threshold: f64,
+    pub current_metrics: ThresholdMetrics,
+    pub proposed_metrics: ThresholdMetrics,
+}
+
+#[derive(Clone, Debug)]
+pub struct ThresholdMetrics {
+    pub threshold: f64,
+    pub frr: f64,
+    pub far: f64,
+    pub same_speaker: ScoreSummary,
+    pub different_speaker: ScoreSummary,
+}
+
+#[derive(Clone, Debug)]
+pub struct ScoreSummary {
+    pub count: usize,
+    pub mean: f64,
+    pub p50: f64,
+    pub p95: f64,
+    pub min: f64,
+    pub max: f64,
 }
 
 #[derive(Clone, Debug)]
@@ -94,6 +116,9 @@ impl EvaluationReport {
                         "falseAcceptRate": bucket.false_accept_rate,
                         "ownerAcceptInterval": interval_json(&bucket.owner_accept_interval),
                         "falseAcceptInterval": interval_json(&bucket.false_accept_interval),
+                        "currentThreshold": bucket.current_threshold,
+                        "currentMetrics": threshold_metrics_json(&bucket.current_metrics),
+                        "proposedMetrics": threshold_metrics_json(&bucket.proposed_metrics),
                     }),
                 )
             })
@@ -118,6 +143,27 @@ fn interval_json(interval: &WilsonInterval) -> Value {
     json!({
         "lower": interval.lower,
         "upper": interval.upper,
+    })
+}
+
+fn threshold_metrics_json(metrics: &ThresholdMetrics) -> Value {
+    json!({
+        "threshold": metrics.threshold,
+        "frr": metrics.frr,
+        "far": metrics.far,
+        "sameSpeaker": score_summary_json(&metrics.same_speaker),
+        "differentSpeaker": score_summary_json(&metrics.different_speaker),
+    })
+}
+
+fn score_summary_json(summary: &ScoreSummary) -> Value {
+    json!({
+        "count": summary.count,
+        "mean": summary.mean,
+        "p50": summary.p50,
+        "p95": summary.p95,
+        "min": summary.min,
+        "max": summary.max,
     })
 }
 
@@ -155,6 +201,13 @@ pub fn speaker_disjoint_folds(rows: &[EvaluationRow]) -> Vec<Vec<String>> {
 }
 
 pub fn evaluate_rows(rows: &[EvaluationRow]) -> Result<EvaluationReport, String> {
+    evaluate_rows_at_threshold(rows, 0.80)
+}
+
+pub fn evaluate_rows_at_threshold(
+    rows: &[EvaluationRow],
+    current_threshold: f64,
+) -> Result<EvaluationReport, String> {
     if rows.is_empty() {
         return Err("evaluation requires at least one row".to_owned());
     }
@@ -202,6 +255,9 @@ pub fn evaluate_rows(rows: &[EvaluationRow]) -> Result<EvaluationReport, String>
         }
         let threshold = calibration_threshold(&bucket_rows, &bucket_folds[0])?;
         let report = fold_report(&bucket_rows, &bucket_folds[1], threshold)?;
+        let (genuine, impostor) = score_pairs(&bucket_rows, &bucket_folds[1])?;
+        let current_metrics = threshold_metrics(current_threshold, &genuine, &impostor);
+        let proposed_metrics = threshold_metrics_for_far(&genuine, &impostor, 0.01)?;
         length_buckets.insert(
             bucket.to_owned(),
             BucketReport {
@@ -213,6 +269,9 @@ pub fn evaluate_rows(rows: &[EvaluationRow]) -> Result<EvaluationReport, String>
                 false_accept_rate: report.false_accept_rate,
                 owner_accept_interval: report.owner_accept_interval,
                 false_accept_interval: report.false_accept_interval,
+                current_threshold,
+                current_metrics,
+                proposed_metrics,
             },
         );
     }
@@ -289,6 +348,72 @@ fn fold_report(
         owner_accept_interval: wilson_interval(accepted_genuine, genuine.len()),
         false_accept_interval: wilson_interval(accepted_impostor, impostor.len()),
     })
+}
+
+fn threshold_metrics(threshold: f64, genuine: &[f64], impostor: &[f64]) -> ThresholdMetrics {
+    let accepted_genuine = genuine.iter().filter(|score| **score >= threshold).count();
+    let accepted_impostor = impostor.iter().filter(|score| **score >= threshold).count();
+    ThresholdMetrics {
+        threshold,
+        frr: 1.0 - accepted_genuine as f64 / genuine.len() as f64,
+        far: accepted_impostor as f64 / impostor.len() as f64,
+        same_speaker: score_summary(genuine),
+        different_speaker: score_summary(impostor),
+    }
+}
+
+fn threshold_metrics_for_far(
+    genuine: &[f64],
+    impostor: &[f64],
+    far_target: f64,
+) -> Result<ThresholdMetrics, String> {
+    if genuine.is_empty() || impostor.is_empty() {
+        return Err("threshold proposal requires genuine and impostor scores".to_owned());
+    }
+    let mut thresholds = genuine.iter().chain(impostor).copied().collect::<Vec<_>>();
+    thresholds.sort_by(f64::total_cmp);
+    thresholds.dedup_by(|left, right| (*left - *right).abs() <= f64::EPSILON);
+    let midpoints = thresholds
+        .windows(2)
+        .map(|pair| (pair[0] + pair[1]) / 2.0)
+        .collect::<Vec<_>>();
+    thresholds.extend(midpoints);
+    thresholds.sort_by(f64::total_cmp);
+
+    let mut proposed = None;
+    for threshold in thresholds {
+        let metrics = threshold_metrics(threshold, genuine, impostor);
+        if metrics.far <= far_target
+            && proposed
+                .as_ref()
+                .is_none_or(|best: &ThresholdMetrics| metrics.frr < best.frr)
+        {
+            proposed = Some(metrics);
+        }
+    }
+    proposed.ok_or_else(|| format!("no threshold reaches FAR <= {far_target:.4}"))
+}
+
+fn score_summary(scores: &[f64]) -> ScoreSummary {
+    let mut values = scores.to_vec();
+    values.sort_by(f64::total_cmp);
+    let count = values.len();
+    let mean = values.iter().sum::<f64>() / count as f64;
+    ScoreSummary {
+        count,
+        mean,
+        p50: percentile(&values, 0.50),
+        p95: percentile(&values, 0.95),
+        min: values.first().copied().unwrap_or(f64::NAN),
+        max: values.last().copied().unwrap_or(f64::NAN),
+    }
+}
+
+fn percentile(values: &[f64], percentile: f64) -> f64 {
+    let index = ((values.len() as f64 * percentile).ceil() as usize)
+        .saturating_sub(1)
+        .min(values.len().saturating_sub(1));
+    values.get(index).copied().unwrap_or(f64::NAN)
 }
 
 #[derive(Clone, Debug)]
@@ -415,7 +540,10 @@ fn bucket_for_duration(duration_s: f64) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{evaluate_rows, speaker_disjoint_folds, wilson_interval, EvaluationRow};
+    use super::{
+        evaluate_rows, evaluate_rows_at_threshold, speaker_disjoint_folds, wilson_interval,
+        EvaluationRow,
+    };
 
     fn row(
         speaker: &str,
@@ -497,6 +625,20 @@ mod tests {
         assert_eq!(owner.duration_s, 2.0);
         assert_eq!(owner.bucket, "first_2s");
         assert!(owner.fold <= 1);
+    }
+
+    #[test]
+    fn current_threshold_metrics_and_far_target_proposal_are_reported() {
+        let report = evaluate_rows_at_threshold(&rows(), 0.80).unwrap();
+        let bucket = &report.length_buckets["first_2s"];
+        assert_eq!(bucket.current_threshold, 0.80);
+        assert_eq!(bucket.current_metrics.frr, 0.0);
+        assert_eq!(bucket.current_metrics.far, 0.0);
+        assert_eq!(bucket.current_metrics.same_speaker.mean, 1.0);
+        assert_eq!(bucket.current_metrics.different_speaker.mean, 0.0);
+        assert_eq!(bucket.proposed_metrics.threshold, 0.5);
+        assert_eq!(bucket.proposed_metrics.frr, 0.0);
+        assert_eq!(bucket.proposed_metrics.far, 0.0);
     }
 
     #[test]

@@ -4,7 +4,7 @@ use std::{
     path::PathBuf,
 };
 
-use moe_spk::evaluation::{evaluate_rows, EvaluationRow};
+use moe_spk::evaluation::{evaluate_rows_at_threshold, EvaluationRow};
 use serde_json::Value;
 
 fn main() {
@@ -42,7 +42,14 @@ fn run() -> Result<(), String> {
         .iter()
         .map(parse_row)
         .collect::<Result<Vec<_>, _>>()?;
-    let report = evaluate_rows(&rows)?.to_json();
+    let current_threshold = match request.get("currentThreshold") {
+        Some(value) => value
+            .as_f64()
+            .filter(|threshold| threshold.is_finite())
+            .ok_or("currentThreshold must be a finite number")?,
+        None => 0.80,
+    };
+    let report = evaluate_rows_at_threshold(&rows, current_threshold)?.to_json();
     let serialized = serde_json::to_string_pretty(&report)
         .map_err(|error| format!("could not encode report: {error}"))?;
     match output {
