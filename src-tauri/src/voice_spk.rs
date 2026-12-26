@@ -869,6 +869,34 @@ mod tests {
     }
 
     #[test]
+    fn model_independent_commands_work_without_a_model_and_with_an_unapproved_model() {
+        for model_path in [None, Some(PathBuf::from("unapproved.onnx"))] {
+            let directory = temporary_directory();
+            let model_path = model_path.map(|relative| directory.join(relative));
+            if let Some(path) = &model_path {
+                fs::write(path, b"unapproved model bytes").unwrap();
+                let hash = moe_spk::embedder::model_sha256(path).unwrap();
+                assert!(moe_spk::embedder::check_model_ship_gate(
+                    &hash,
+                    true,
+                    moe_spk::embedder::APPROVED_SHIP_MODELS,
+                )
+                .is_err());
+            }
+            let state = test_state(&directory, model_path);
+            state.reset_call_sync().unwrap();
+            state.unload_sync().unwrap();
+            state.delete_owner_sync().unwrap();
+            let inner = state.inner.lock().unwrap();
+            assert!(inner.embedder.is_none());
+            assert!(inner.owner_record.is_none());
+            assert!(!inner.profiles.owner_enrolled());
+            drop(inner);
+            fs::remove_dir_all(directory).unwrap();
+        }
+    }
+
+    #[test]
     fn status_reports_an_existing_gate_eligible_file_without_loading_onnx() {
         let directory = temporary_directory();
         let model_path = directory.join("model.onnx");
