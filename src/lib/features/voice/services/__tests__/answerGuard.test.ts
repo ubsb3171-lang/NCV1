@@ -29,26 +29,44 @@ describe('answerGuard', () => {
   });
 
   it.each([
+    ['[interrupted]', 'interrupted'],
     ['[interrupted by the user]', 'interrupted by the user'],
-    ['[Interrupted]', 'interrupted'],
-    ['[cut off]', 'cut off'],
-    ['[overheard, not addressed to you]', 'overheard'],
+    ['(cut off)', 'cut off'],
+    ['[cut_off]', 'cut_off'],
+    ['<overheard, not addressed to you>', 'overheard'],
     ['[noise]', 'noise'],
-    ['[music]', 'music'],
-    ['[silence]', 'silence'],
+    ['(music)', 'music'],
+    ['<silence>', 'silence'],
     ['[inaudible]', 'inaudible'],
     ['[laughs]', 'laughs'],
-    ['[system note]', 'system'],
-    ['(interrupted by caller)', 'interrupted'],
-    ['<assistant note>', 'assistant'],
-    ['[Nova speaking]', 'nova'],
-  ])('removes denied meta segment %s wherever it appears', (segment) => {
+    ['[laughter]', 'laughter'],
+    ['(applause)', 'applause'],
+    ['[system: no access]', 'system: no access'],
+    ['(user: please confirm)', 'user: please confirm'],
+    ['<assistant: final answer>', 'assistant: final answer'],
+    ['[nova: speaking]', 'nova: speaking'],
+  ])('removes full marker segment %s wherever it appears', (segment) => {
     expect(run([`Before ${segment} after`])).toBe('Before after');
+  });
+
+  it.each([
+    'Open Settings (operating system level) and restart.',
+    'Use the [user] field to log in.',
+    'Call Nova (assistant) now',
+    'လက်ရှိ (system) သုံးပါ',
+  ])('preserves legitimate words in bracketed segments: %s', (answer) => {
+    expect(run([answer])).toBe(answer);
   });
 
   it('removes meta segments split across stream chunks and different casing', () => {
     expect(run(['Before [Inter', 'rupted by ', 'the user] after'])).toBe('Before after');
     expect(run(['[overheard, not ', 'addressed to you] Hello.'])).toBe('Hello.');
+  });
+
+  it('preserves a system-settings segment beside a music marker', () => {
+    expect(run(['The tool (system settings) has a [music] tab.'])).toBe(
+      'The tool (system settings) has a tab.',
+    );
   });
 
   it('preserves ordinary bracketed content and link labels', () => {

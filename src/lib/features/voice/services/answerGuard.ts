@@ -1,7 +1,5 @@
 const MAX_TAG_LENGTH = 80;
 const CLOSERS: Record<string, string> = { '[': ']', '(': ')', '<': '>' };
-const DENIED_META =
-  /\b(?:interrupted|cut[\s_-]*off|overheard|noise|music|silence|inaudible|laughs?|system|user|assistant|nova)\b/i;
 const LEADING_ARTIFACTS = /^[\s,.;:!?၊။၊!?…]+/u;
 
 export interface AnswerGuard {
@@ -18,7 +16,28 @@ export function createAnswerGuard(): AnswerGuard {
   let finished = false;
 
   function isDenied(segment: string): boolean {
-    return DENIED_META.test(segment);
+    const normalized = segment.trim().toLowerCase();
+    if (
+      normalized === 'interrupted' ||
+      normalized === 'interrupted by user' ||
+      normalized === 'interrupted by the user' ||
+      normalized === 'cut off' ||
+      normalized === 'cut_off' ||
+      normalized === 'noise' ||
+      normalized === 'music' ||
+      normalized === 'silence' ||
+      normalized === 'inaudible' ||
+      normalized === 'laughs' ||
+      normalized === 'laugh' ||
+      normalized === 'laughter' ||
+      normalized === 'applause'
+    ) {
+      return true;
+    }
+    if (normalized === 'overheard' || /^overheard\s*,.+$/u.test(normalized)) {
+      return true;
+    }
+    return /^(?:system|user|assistant|nova)\s*:.+/u.test(normalized);
   }
 
   function emit(text: string, output: string[]): void {
