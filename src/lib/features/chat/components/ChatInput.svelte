@@ -21,7 +21,7 @@
   let textareaHeight = $state(24);
   let resizeRequestId = 0;
 
-  const MAX_H = 78;
+  const MAX_H = 114;
   const SINGLE_LINE_H = 24;
   const LARGE_PASTE_MIN_LINES = 5;
   const LARGE_PASTE_MIN_CHARS = 1000;
@@ -382,7 +382,7 @@
     max-width: 100%;
     height: 24px;
     min-height: 24px;
-    max-height: 78px;
+    max-height: 114px;
     padding: 0 6px;
     background: transparent;
     border: 0;

@@ -273,6 +273,48 @@ test.describe('Chat Feature', () => {
     await expect(composer).not.toHaveClass(/multiline/);
   });
 
+  test('Shift+Enter grows to five lines then scrolls', async ({ page }) => {
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Chat' }).click();
+
+    const chatWindow = page.locator('.chat-window-wrapper');
+    const composer = chatWindow.locator('.composer');
+    const textarea = chatWindow.locator('.composer-controls > textarea:not(.compact-mirror)');
+
+    await textarea.fill('Line 1');
+    let previousHeight = (await textarea.boundingBox())!.height;
+    for (let index = 0; index < 4; index += 1) {
+      await textarea.press('Shift+Enter');
+      await textarea.pressSequentially(`Line ${index + 2}`);
+      const nextHeight = (await textarea.boundingBox())!.height;
+      expect(nextHeight).toBeGreaterThanOrEqual(previousHeight);
+      previousHeight = nextHeight;
+    }
+
+    await expect(textarea).toHaveValue('Line 1\nLine 2\nLine 3\nLine 4\nLine 5');
+    const fiveLineMetrics = await textarea.evaluate((element) => ({
+      clientHeight: element.clientHeight,
+      scrollHeight: element.scrollHeight,
+      inputHeight: element.getBoundingClientRect().height,
+      overflowY: getComputedStyle(element).overflowY,
+    }));
+    expect(fiveLineMetrics.inputHeight).toBeLessThanOrEqual(114);
+    expect(fiveLineMetrics.scrollHeight).toBeLessThanOrEqual(fiveLineMetrics.clientHeight + 1);
+    expect(fiveLineMetrics.overflowY).toBe('auto');
+
+    await textarea.press('Shift+Enter');
+    await textarea.pressSequentially('Line 6');
+    await expect(textarea).toHaveValue('Line 1\nLine 2\nLine 3\nLine 4\nLine 5\nLine 6');
+    await expect.poll(async () => (await composer.boundingBox())?.height).toBeGreaterThan(126);
+    const sixLineMetrics = await textarea.evaluate((element) => ({
+      clientHeight: element.clientHeight,
+      scrollHeight: element.scrollHeight,
+      inputHeight: element.getBoundingClientRect().height,
+    }));
+    expect(sixLineMetrics.inputHeight).toBeLessThanOrEqual(114);
+    expect(sixLineMetrics.scrollHeight).toBeGreaterThan(sixLineMetrics.clientHeight);
+  });
+
   test('long unbroken text stays inside the composer and scrolls vertically', async ({ page }) => {
     await page.goto('/');
     await page.getByRole('button', { name: 'Chat' }).click();
@@ -305,6 +347,6 @@ test.describe('Chat Feature', () => {
     expect(widths.input).toBeLessThan(widths.composer);
     expect(widths.scrollHeight).toBeGreaterThan(widths.clientHeight);
     expect(widths.overflowY).toBe('auto');
-    expect(widths.inputHeight).toBeLessThanOrEqual(78);
+    expect(widths.inputHeight).toBeLessThanOrEqual(114);
   });
 });

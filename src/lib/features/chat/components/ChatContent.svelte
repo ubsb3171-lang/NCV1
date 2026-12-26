@@ -36,6 +36,8 @@
     flex: 1;
     display: flex;
     flex-direction: column;
+    min-width: 0;
+    max-width: 100%;
     padding: 12px;
     gap: 10px;
     overflow: hidden;
