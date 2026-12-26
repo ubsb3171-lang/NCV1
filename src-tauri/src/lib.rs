@@ -5,6 +5,7 @@ mod voice_audio;
 mod voice_stt;
 mod voice_tts;
 mod voice_vad;
+mod voice_spk;
 mod dev_recorder;
 
 #[cfg(all(
@@ -59,6 +60,7 @@ pub fn run() {
         voice_stt::init(app)?;
         voice_tts::init(app)?;
         voice_vad::init(app)?;
+        voice_spk::init(app)?;
         voice_audio::init(app)?;
         Ok(())
     });
@@ -82,6 +84,12 @@ pub fn run() {
         voice_tts::tts_cancel,
         voice_vad::vad_process,
         voice_vad::vad_reset,
+        voice_spk::spk_status,
+        voice_spk::spk_enroll,
+        voice_spk::spk_classify,
+        voice_spk::spk_reset_call,
+        voice_spk::spk_delete_owner,
+        voice_spk::spk_unload,
         voice_audio::audio_native_available,
         voice_audio::audio_native_start,
         voice_audio::audio_native_stop,
@@ -108,6 +116,12 @@ pub fn run() {
         voice_tts::tts_cancel,
         voice_vad::vad_process,
         voice_vad::vad_reset,
+        voice_spk::spk_status,
+        voice_spk::spk_enroll,
+        voice_spk::spk_classify,
+        voice_spk::spk_reset_call,
+        voice_spk::spk_delete_owner,
+        voice_spk::spk_unload,
         voice_audio::audio_native_available,
         voice_audio::audio_native_start,
         voice_audio::audio_native_stop,

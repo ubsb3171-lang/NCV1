@@ -18,6 +18,12 @@ pub const MIN_INPUT_SAMPLES: usize = 8_000;
 pub const MAX_INPUT_SAMPLES: usize = 320_000;
 pub const APPROVED_SHIP_MODELS: &[&str] = &[];
 
+pub fn model_sha256(path: &Path) -> Result<String, String> {
+    let contents = fs::read(path)
+        .map_err(|error| format!("could not read speaker model {}: {error}", path.display()))?;
+    Ok(to_hex(&sha256(&contents)))
+}
+
 pub struct SpeakerEmbedder {
     session: Option<Session>,
     input_name: String,

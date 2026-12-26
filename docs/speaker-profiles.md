@@ -108,30 +108,52 @@ English VoxCeleb tasks. No Burmese benchmark evidence was found. “Multilingual
 or Chinese-English support is not evidence of Burmese speaker verification
 quality; owner voice samples must be tested before any later adoption.
 
-## Model file location and current use
+## Model file location and Tauri integration
 
-The planned debug app lookup is `MOE_SPK_MODEL` or
-`app_data_dir()/models/spk/`. A caller using the crate selects a path
-explicitly. If multiple ONNX files are present, the owner selects a filename
-in `selected_model.txt`; otherwise one ONNX file is selected automatically.
-For an unknown development SHA, add an explicit
-`family=3dspeaker-campplus` or `family=wespeaker-campplus` entry.
-Model files must remain outside Git and are never bundled. At review time,
-`src-tauri/src/voice_spk.rs` does not exist, and
-[`tauri.conf.json`](../src-tauri/tauri.conf.json) bundles only `stt`, `tts`, and
-`vad` model resources. Therefore **there is currently no application command
-that loads or uses a speaker model**.
+The Tauri app looks first at `MOE_SPK_MODEL`, then at
+`app_data_dir()/models/spk/`. If multiple ONNX files are present, the owner
+selects a filename in `selected_model.txt`; otherwise the single ONNX file is
+selected automatically. For an unknown development SHA, the same file must
+also include `family=3dspeaker-campplus` or `family=wespeaker-campplus`.
+Model files remain outside Git and are never bundled.
+
+The `spk_status`, `spk_enroll`, `spk_classify`, `spk_reset_call`,
+`spk_delete_owner`, and `spk_unload` commands are registered in both Tauri
+handler lists. The ONNX session is not loaded during app startup; the first
+status or model operation loads it on a blocking worker. Status reports
+`modelInstalled: false` when no usable model is installed. Other speaker
+operations return `speaker model not installed` when there is no usable model.
+
+Classification and enrollment transport little-endian float32 mono PCM at
+16 kHz as raw request bytes, with a total limit of 20 seconds. Enrollment clip
+boundaries and voiced durations are passed as JSON in the `x-spk-clips`
+header; owner names use UTF-8 percent encoding in `x-spk-owner-name`, and
+classification voiced duration uses `x-spk-voiced-ms`. Header metadata is
+limited to 8 KB. The enrollment level floor is `-55 dBFS`, a code default
+marked **UNVALIDATED** until evaluated with owner recordings.
+
+The owner profile is kept in
+`app_data_dir()/speaker/owner.json` with the schema version, typed name,
+normalized centroid, model SHA-256 and creation timestamp. Writes go through a
+temporary file and rename. A model-hash mismatch sets `needsReenroll`; the
+profile is not silently reused with a different model. Corrupt profile data is
+reported in the app log and ignored. Embeddings and profile data are not
+returned to JavaScript or written to logs. `spk_reset_call` clears temporary
+other-speaker candidates/profiles but retains the owner; `spk_delete_owner`
+removes the persisted owner.
 
 The crate's debug loader is lazy at its call site and accepts a development
 model selected by path. Release loading refuses every hash until its SHA-256 is
 explicitly added to the empty `APPROVED_SHIP_MODELS` list. No
 `resources/models/spk` glob is needed or allowed by this implementation.
 
-## Stage 2 status
+## Implementation status
 
+The pure-Rust profile engine, `moe-spk` crate and Tauri backend are implemented.
 The release shipping gate remains closed because the approved SHA list is
-empty. The pure-Rust profile engine is implemented independently of any model;
-it does not load audio files or persist per-call profiles.
+empty. The backend does not load models at startup, and per-call other-speaker
+profiles remain in memory only. No UI, frontend wiring or bundled speaker
+model is included.
 
 ## Profile engine
 
@@ -234,12 +256,10 @@ a development SHA, that file must also include `family=3dspeaker-campplus` or
 `family=wespeaker-campplus`. No model resource glob has been added.
 
 The `moe-spk` crate includes one-thread ONNX loading, normalized embedding
-output, input bounds, and explicit unload. Model-dependent parity/benchmark
-work remains blocked on the owner's model file and the shipping license
-decision. `APPROVED_SHIP_MODELS` is empty: the embedder rejects every release
-model unless its SHA-256 is later added after the owner has resolved licensing.
-Part 3 remains pending: there are no Tauri commands, owner profile file, or
-runtime integration in this change.
+output, input bounds, and explicit unload. Model-dependent parity/benchmark work remains blocked on the owner's model
+file and the shipping license decision. `APPROVED_SHIP_MODELS` is empty: the
+embedder rejects every release model unless its SHA-256 is later added after
+the owner has resolved licensing.
 
 ## Ship path options (owner decision, not implemented)
 
