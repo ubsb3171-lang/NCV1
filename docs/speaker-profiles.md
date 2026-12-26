@@ -91,7 +91,58 @@ decision approves no download for app use.
 
 ## Stage 2 status
 
-Stage 2 has not started: no candidate passed the hard license gate. As
-required, there is no `moe-spk` crate, profile engine, Tauri command, benchmark,
-parity test, threshold table, or runtime integration in this change. Revisit
-after written license answers identify at least one model that passes.
+The model-loading and inference work remains blocked by the hard license gate.
+The pure-Rust profile engine is implemented independently of any model; it does
+not load audio files or persist per-call profiles.
+
+## Profile engine
+
+The owner supplies a trimmed display name of 1–40 characters and enrollment
+clips. Enrollment requires at least three clips, at least 15 seconds of caller
+reported voiced time, audio above the caller-supplied level floor, clipping
+below the configured limit, and mutually consistent embeddings. The owner
+centroid is the L2-normalized mean of the normalized clip embeddings.
+
+An unrecognized utterance is kept only as an in-memory candidate. A second
+separate, sufficiently similar utterance promotes it to the next `other-N`
+profile. Other profiles and unmatched candidates are cleared by `reset_call()`;
+the owner profile remains. Labels are advisory and do not gate speech.
+Owner refinement happens only when explicitly requested and is constrained by
+similarity to both the current and original enrollment centroid.
+
+All values below are code defaults, **UNVALIDATED** until evaluated with owner
+recordings. They are not measured performance claims.
+
+| Setting                                                    | Default (UNVALIDATED) |
+| ---------------------------------------------------------- | --------------------: |
+| Owner recognition cosine                                   |                  0.80 |
+| Other recognition cosine                                   |                  0.80 |
+| Candidate promotion cosine                                 |                  0.84 |
+| Owner refinement cosine                                    |                  0.86 |
+| Grey-zone lower cosine                                     |                  0.65 |
+| Minimum classification voiced time                         |                500 ms |
+| Minimum enrollment voiced time                             |             15,000 ms |
+| Minimum enrollment clips                                   |                     3 |
+| Maximum other profiles per call                            |                     6 |
+| Maximum pending candidates per call                        |                    12 |
+| Maximum clipped-sample fraction per enrollment clip        |                  0.02 |
+| Sample magnitude considered clipped                        |                 0.999 |
+| Minimum pairwise enrollment cosine                         |                  0.70 |
+| Minimum cosine to original owner centroid after refinement |                  0.90 |
+| Minimum classification level                               |              −90 dBFS |
+| Pitch estimation range                                     |             60–500 Hz |
+| Pitch autocorrelation confidence                           |                  0.65 |
+| Pitch frame energy floor                                   |                1×10⁻⁵ |
+| Low-band upper edge / high-band lower edge                 |       130 Hz / 210 Hz |
+
+The pitch estimate uses a small autocorrelation implementation and reports a
+pitch band only for sufficiently periodic voiced frames. Band edges and
+confidence thresholds are UNVALIDATED.
+
+## Implementation status
+
+Part 1, the deterministic profile engine and synthetic unit tests, is complete.
+The `moe-spk` crate currently contains no inference dependency or model. Parts 2
+and 3 remain pending: no model passed the license gate, no Tauri command or
+benchmark is present, and no model-dependent parity result is claimed. Revisit
+model loading after written license answers identify an artifact that passes.

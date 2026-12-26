@@ -1,0 +1,13 @@
+[package]
+name = "moe-spk"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+description = "Local speaker profiles and speaker embedding inference"
+publish = false
+
+[lib]
+name = "moe_spk"
+path = "src/lib.rs"
+
+[dependencies]
