@@ -22,6 +22,8 @@ const OWNER_DIRECTORY: &str = "speaker";
 const OWNER_FILE: &str = "owner.json";
 const MAX_HEADER_BYTES: usize = 8 * 1024;
 const MAX_PCM_BYTES: usize = MAX_INPUT_SAMPLES * std::mem::size_of::<f32>();
+const MAX_CLASSIFICATION_SECONDS: usize = 4;
+const MAX_CLASSIFICATION_SAMPLES: usize = SAMPLE_RATE * MAX_CLASSIFICATION_SECONDS;
 const MINIMUM_ENROLLMENT_LEVEL_DBFS: f32 = -55.0;
 const OWNER_SCHEMA_VERSION: u32 = 1;
 static NEXT_TEMP_FILE: AtomicU64 = AtomicU64::new(0);
@@ -457,10 +459,23 @@ pub async fn spk_classify(
     if voiced_ms > maximum_voiced_ms {
         return Err("voiced time cannot exceed the PCM duration".into());
     }
+    let (samples, voiced_ms) = cap_classification_audio(&samples, voiced_ms);
     let state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || state.classify_sync(&samples, voiced_ms))
         .await
         .map_err(|error| error.to_string())?
+}
+
+fn cap_classification_audio(samples: &[f32], voiced_ms: u32) -> (Vec<f32>, u32) {
+    let capped = samples
+        .iter()
+        .take(MAX_CLASSIFICATION_SAMPLES)
+        .copied()
+        .collect();
+    (
+        capped,
+        voiced_ms.min(MAX_CLASSIFICATION_SECONDS as u32 * 1000),
+    )
 }
 
 #[tauri::command]
@@ -765,6 +780,15 @@ fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn classification_audio_is_capped_at_four_seconds_but_enrollment_is_not() {
+        let samples = vec![0.25f32; SAMPLE_RATE * 20];
+        let (capped, voiced_ms) = cap_classification_audio(&samples, 20_000);
+        assert_eq!(capped.len(), SAMPLE_RATE * 4);
+        assert_eq!(voiced_ms, 4_000);
+        assert_eq!(samples.len(), SAMPLE_RATE * 20);
+    }
 
     #[test]
     fn release_gate_feature_is_off() {
