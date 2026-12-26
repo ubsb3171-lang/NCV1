@@ -18,6 +18,7 @@ from typing import Iterable
 
 import numpy as np
 
+from fetch_slr80_subset import DEFAULT_MAX_PER_SPEAKER, fetch_subset
 from run_spike import cosine, eer_scores, frr_at_far
 
 SAMPLE_RATE = 16_000
@@ -53,8 +54,12 @@ def make_split_plan(
         speaker = str(record["speaker"])
         if not speaker:
             raise ValueError(f"empty speaker id for {path.name}")
-        info = sf.info(path)
-        duration = info.frames / info.samplerate
+        raw_duration = record.get("duration")
+        if raw_duration is not None:
+            duration = float(raw_duration)
+        else:
+            info = sf.info(path)
+            duration = info.frames / info.samplerate
         if not math.isfinite(duration) or duration <= 0:
             continue
         by_speaker.setdefault(speaker, []).append(
@@ -437,9 +442,22 @@ def main() -> int:
     parser.add_argument("--audio-dir", type=Path)
     parser.add_argument("--results", type=Path, default=Path(__file__).with_name("results"))
     parser.add_argument("--all", action="store_true", help="Run A then C in separate processes")
+    parser.add_argument(
+        "--fetch-subset",
+        action="store_true",
+        help="Ensure 30-WAV-per-speaker SLR80 subset is extracted via remotezip before benchmarking",
+    )
     args = parser.parse_args()
     script = Path(__file__).resolve()
     if args.all:
+        if args.fetch_subset:
+            data_dir = args.data_dir.resolve()
+            fetch_subset(
+                audio_dir=(args.audio_dir or data_dir / "audio").resolve(),
+                manifest_path=data_dir / "slr80_subset_manifest.json",
+                max_per_speaker=DEFAULT_MAX_PER_SPEAKER,
+                seed=SEED,
+            )
         for model_id in ("A", "C"):
             print(f"\n=== Starting model {model_id} in a fresh process ===", flush=True)
             status = _run_isolated(
@@ -455,12 +473,19 @@ def main() -> int:
 
     data_dir = args.data_dir.resolve()
     audio_dir = (args.audio_dir or data_dir / "audio").resolve()
+    manifest_path = data_dir / "slr80_subset_manifest.json"
     archive = data_dir / "my_mm_female.zip"
-    if not audio_dir.is_dir():
-        if not archive.is_file():
-            parser.error(f"SLR80 archive not found: {archive}")
-        count = _extract_archive(archive, audio_dir)
-        print(f"Extracted audio files: {count}")
+    if args.fetch_subset or (not audio_dir.is_dir() or not any(audio_dir.rglob("bur_*.wav"))):
+        if archive.is_file() and not args.fetch_subset:
+            count = _extract_archive(archive, audio_dir)
+            print(f"Extracted audio files: {count}")
+        else:
+            fetch_subset(
+                audio_dir=audio_dir,
+                manifest_path=manifest_path,
+                max_per_speaker=DEFAULT_MAX_PER_SPEAKER,
+                seed=SEED,
+            )
     records = scan_audio(audio_dir)
     plan = make_split_plan(records)
     model_path = Path(__file__).with_name("models") / {
@@ -476,10 +501,32 @@ def main() -> int:
     result["cpu"] = platform.processor() or platform.machine()
     result["python"] = sys.version.split()[0]
     result["numpy"] = np.__version__
+    if manifest_path.is_file():
+        subset_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        result["subset"] = {
+            "dataset": subset_manifest.get("dataset"),
+            "primary_url": subset_manifest.get("primary_url"),
+            "fallback_url": subset_manifest.get("fallback_url"),
+            "rule": subset_manifest.get("rule"),
+            "speaker_count": subset_manifest.get("speaker_count"),
+            "speaker_counts": subset_manifest.get("speaker_counts"),
+            "total_selected": subset_manifest.get("total_selected"),
+            "files": [item["filename"] for item in subset_manifest.get("files", [])],
+        }
+    else:
+        result["subset"] = {
+            "rule": {
+                "max_wavs_per_speaker": DEFAULT_MAX_PER_SPEAKER,
+                "seed": SEED,
+                "note": "No slr80_subset_manifest.json found; scanned local audio_dir directly.",
+            },
+            "files": [record["path"].name for record in records],
+        }
     results_dir = args.results.resolve()
     results_dir.mkdir(parents=True, exist_ok=True)
     result_path = results_dir / f"model-{args.model_id}.json"
     result_path.write_text(json.dumps(result, indent=2), encoding="utf-8")
+    _write_markdown_report(results_dir)
     print(f"Model {args.model_id}: {result['model_file']}")
     print(f"SHA-256: {result['model_sha256']}")
     print(f"Speakers: {result['speaker_count']}; audio files: {result['dataset_audio_files']}")
@@ -499,6 +546,67 @@ def main() -> int:
     )
     print(f"Saved metrics JSON: {result_path}")
     return 0
+
+
+def _write_markdown_report(results_dir: Path) -> Path:
+    models = []
+    for model_id in ("A", "C"):
+        path = results_dir / f"model-{model_id}.json"
+        if path.is_file():
+            models.append(json.loads(path.read_text(encoding="utf-8")))
+
+    lines = ["# SLR80 Burmese Speaker-Embedding Benchmark Report", ""]
+    for data in models:
+        lat = data.get("latency_2_to_4_seconds", {})
+        lines.extend(
+            [
+                f"## Model {data['model_id']}: `{data['model_file']}`",
+                "",
+                f"- SHA-256: `{data['model_sha256']}`",
+                f"- Speakers: {data['speaker_count']}, Audio files: {data['dataset_audio_files']}",
+                f"- Load time: {data['model_load_seconds']:.3f} s, RSS delta: {data['rss_increase_mb']:.2f} MB",
+                f"- Latency (2–4 s clips, n={lat.get('count', 0)}): "
+                f"p50={lat.get('p50_ms'):.2f} ms, p95={lat.get('p95_ms'):.2f} ms"
+                if lat.get("p50_ms") is not None
+                else "- Latency: N/A",
+                "",
+                "| Condition | EER | FRR@1% FAR | FRR@2% FAR | Genuine | Impostor |",
+                "|---|---:|---:|---:|---:|---:|",
+            ]
+        )
+        for condition, metrics in data.get("condition_metrics", {}).items():
+            eer = f"{metrics['eer'] * 100:.2f}%" if metrics.get("eer") is not None else "N/A"
+            f1 = f"{metrics['frr_far_1'] * 100:.2f}%" if metrics.get("frr_far_1") is not None else "N/A"
+            f2 = f"{metrics['frr_far_2'] * 100:.2f}%" if metrics.get("frr_far_2") is not None else "N/A"
+            lines.append(
+                f"| `{condition}` | {eer} | {f1} | {f2} | "
+                f"{metrics.get('genuine_trials', 0)} | {metrics.get('impostor_trials', 0)} |"
+            )
+        lines.append("")
+
+    subset = next((data.get("subset") for data in models if data.get("subset")), None)
+    if subset:
+        lines.extend(
+            [
+                "## Subset Rule & File List",
+                "",
+                f"- Rule: `{json.dumps(subset.get('rule', {}))}`",
+            ]
+        )
+        if subset.get("primary_url"):
+            lines.append(f"- Primary URL: {subset['primary_url']}")
+        if subset.get("fallback_url"):
+            lines.append(f"- Fallback URL: {subset['fallback_url']}")
+        if subset.get("speaker_counts"):
+            lines.append(f"- Speakers ({subset.get('speaker_count')}): `{json.dumps(subset['speaker_counts'])}`")
+        files = subset.get("files", [])
+        lines.extend(["", f"### Selected Files ({len(files)})", ""])
+        lines.extend(f"- `{name}`" for name in files)
+        lines.append("")
+
+    report_path = results_dir / "burmese_benchmark_report.md"
+    report_path.write_text("\n".join(lines), encoding="utf-8")
+    return report_path
 
 
 if __name__ == "__main__":
