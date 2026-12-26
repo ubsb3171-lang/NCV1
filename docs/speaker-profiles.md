@@ -42,13 +42,13 @@ English files were also downloaded and inspected locally with ONNX Runtime.
 The CAM++ English release download was reset by the host; its metadata is
 therefore marked unverified rather than inferred.
 
-| Candidate                            | Artifact, size, SHA-256                                                                                                                                                                                                                                                                               | Model license and training-data terms                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | Input and output evidence                                                                                                                                                                                                                                                                                                                                                                 | Gate                                                                                                                                      |
-| ------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| 3D-Speaker CAM++ zh/en               | [`3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx`](https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx), 28,281,165 bytes; `53cab20ba8f2eb2f6e2d89ecc18e88ef3222169b61b4419cbc13666744a4574b` | ModelScope card declares Apache-2.0. Its card describes large-scale Chinese-English training; a Hugging Face model-card mirror lists 3D-Speaker, VoxCeleb, and CN-Celeb. CN-Celeb's official terms explicitly say research-only and “No commercial usage is permitted.” Apache attribution/NOTICE obligations do not override those data terms.                                                                                                                                                                        | ONNX Runtime inspection: input `x [N,T,80]`; metadata `sample_rate=16000`, `normalize_samples=1` (normalized audio), `feature_normalize_type=global-mean`, `output_dim=192`, framework `3d-speaker`. sherpa defaults above supply fbank frame parameters.                                                                                                                                 | **REJECT**: includes an explicitly non-commercial training dataset; the exact contribution of each set to this artifact is not disclosed. |
-| 3D-Speaker CAM++ English VoxCeleb    | [`3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx`](https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx), 29,596,979 bytes; `98daf9bcf1c8abf3db374fec4c27a5eda7c58705bb3f180d057b085a72a88bb5`                     | sherpa-onnx release provides the binary but no model-specific license card. 3D-Speaker source is Apache-2.0; this is not sufficient evidence for the weights. VoxCeleb's KAIST page describes research-purpose access under CC-BY-4.0 and says original video copyright remains with its owners; Oxford's page licenses the metadata CC-BY-SA-4.0 and describes speech extracted from YouTube videos. Commercial rights for this trained artifact are not established.                                                 | The candidate file download failed with a connection reset, so ONNX `metadata_props`, exact tensor shape and output dimension were not inspected. The filename indicates 16 kHz English VoxCeleb; this is not treated as verified tensor metadata.                                                                                                                                        | **UNCLEAR / REJECT** pending written model/data rights clarification.                                                                     |
-| 3D-Speaker ERes2Net English VoxCeleb | [`3dspeaker_speech_eres2net_sv_en_voxceleb_16k.onnx`](https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_eres2net_sv_en_voxceleb_16k.onnx), 26,485,264 bytes; `c4947caf150b8502fdd75bbe4089b971ab1ec42e90ee3ba547faca2cde44d9ee`                     | sherpa-onnx release provides the binary without a model-specific license card. The 3D-Speaker repository license is Apache-2.0, but its training recipes use VoxCeleb and the separate VoxCeleb terms leave the artifact's commercial redistribution rights unclear.                                                                                                                                                                                                                                                   | ONNX Runtime inspection: input `x [N,T,80]`; metadata `sample_rate=16000`, `normalize_samples=1`, `feature_normalize_type=global-mean`, `output_dim=192`, framework `3d-speaker`. sherpa defaults above supply frame parameters.                                                                                                                                                          | **UNCLEAR / REJECT** pending written model/data rights clarification.                                                                     |
-| WeSpeaker CAM++ VoxCeleb             | [`wespeaker_en_voxceleb_CAM++.onnx`](https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/wespeaker_en_voxceleb_CAM%2B%2B.onnx), 29,281,675 bytes; `00eddc01af58afef93d870df1138e41711619b4b7c1c505b48106ee003daa833`                                                   | Hugging Face card declares Apache-2.0. WeSpeaker's pretrained-model documentation says model licenses follow the corresponding dataset and identifies VoxCeleb as CC-BY-4.0. The dataset site describes research-purpose access and retains original video copyright; Oxford separately describes its metadata as CC-BY-SA-4.0. The mismatch and underlying source-media rights leave closed-source commercial redistribution unclear. CC-BY attribution would be required if that is the controlling dataset license. | Model card/config: 16 kHz, 80-bin fbank, 25/10 ms train features, CAM++ configured with 512-D embeddings and VoxCeleb2 training data. sherpa's metadata-writing script sets `sample_rate=16000`, `normalize_samples=0` (scale waveform by 32768), `feature_normalize_type=global-mean`, and reads the output dimension from ONNX. The release ONNX was not locally parsed in this review. | **UNCLEAR / REJECT** pending written model/data rights clarification.                                                                     |
-| WeSpeaker ResNet34 VoxCeleb          | Upstream [`voxceleb_resnet34.onnx`](https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34/resolve/main/voxceleb_resnet34.onnx), 26,534,127 bytes; `9fea6516d7ad6bf0a76c7689f5a49b65d330fad6dde96c91bb4435ffbfe056a1`                                                                           | Hugging Face card declares Apache-2.0; upstream WeSpeaker docs tie pretrained model licensing to the VoxCeleb dataset. The same unresolved VoxCeleb rights apply. **Correction:** this ResNet34 file is not an asset in the current sherpa-onnx `speaker-recongition-models` release. sherpa's conversion script can add its runtime metadata; the raw upstream file inspected here has no ONNX metadata props.                                                                                                        | Raw ONNX Runtime inspection: input `feats [B,T,80]`; output `embs [B,256]`; metadata props empty. The WeSpeaker config names VoxCeleb2 training data, 80 bins and 25/10 ms training features. sherpa conversion would add `framework=wespeaker`, sample rate, scaling, normalization and output dimension.                                                                                | **UNCLEAR / REJECT**; additionally not present as a converted ResNet34 asset in the cited release.                                        |
+| Candidate                            | Artifact, size, SHA-256                                                                                                                                                                                                                                                                                                                                                                                 | Model license and training-data terms                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | Input and output evidence                                                                                                                                                                                                                                                                                                                                                                 | Gate                                                                                                                                      |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| 3D-Speaker CAM++ zh/en               | [`3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx`](https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx), 28,281,165 bytes; `53cab20ba8f2eb2f6e2d89ecc18e88ef3222169b61b4419cbc13666744a4574b`                                                                                                   | ModelScope card declares Apache-2.0. Its card describes large-scale Chinese-English training; a Hugging Face model-card mirror lists 3D-Speaker, VoxCeleb, and CN-Celeb. CN-Celeb's official terms explicitly say research-only and “No commercial usage is permitted.” Apache attribution/NOTICE obligations do not override those data terms.                                                                                                                                                                        | ONNX Runtime inspection: input `x [N,T,80]`; metadata `sample_rate=16000`, `normalize_samples=1` (normalized audio), `feature_normalize_type=global-mean`, `output_dim=192`, framework `3d-speaker`. sherpa defaults above supply fbank frame parameters.                                                                                                                                 | **REJECT**: includes an explicitly non-commercial training dataset; the exact contribution of each set to this artifact is not disclosed. |
+| 3D-Speaker CAM++ English VoxCeleb    | [`3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx`](https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx), 29,596,979 bytes; `98daf9bcf1c8abf3db374fec4c27a5eda7c58705bb3f180d057b085a72a88bb5`                                                                                                                       | sherpa-onnx release provides the binary but no model-specific license card. 3D-Speaker source is Apache-2.0; this is not sufficient evidence for the weights. VoxCeleb's KAIST page describes research-purpose access under CC-BY-4.0 and says original video copyright remains with its owners; Oxford's page licenses the metadata CC-BY-SA-4.0 and describes speech extracted from YouTube videos. Commercial rights for this trained artifact are not established.                                                 | The candidate file download failed with a connection reset, so ONNX `metadata_props`, exact tensor shape and output dimension were not inspected. The filename indicates 16 kHz English VoxCeleb; this is not treated as verified tensor metadata.                                                                                                                                        | **UNCLEAR / REJECT** pending written model/data rights clarification.                                                                     |
+| 3D-Speaker ERes2Net English VoxCeleb | [`3dspeaker_speech_eres2net_sv_en_voxceleb_16k.onnx`](https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_eres2net_sv_en_voxceleb_16k.onnx), 26,485,264 bytes; `c4947caf150b8502fdd75bbe4089b971ab1ec42e90ee3ba547faca2cde44d9ee`                                                                                                                       | sherpa-onnx release provides the binary without a model-specific license card. The 3D-Speaker repository license is Apache-2.0, but its training recipes use VoxCeleb and the separate VoxCeleb terms leave the artifact's commercial redistribution rights unclear.                                                                                                                                                                                                                                                   | ONNX Runtime inspection: input `x [N,T,80]`; metadata `sample_rate=16000`, `normalize_samples=1`, `feature_normalize_type=global-mean`, `output_dim=192`, framework `3d-speaker`. sherpa defaults above supply frame parameters.                                                                                                                                                          | **UNCLEAR / REJECT** pending written model/data rights clarification.                                                                     |
+| WeSpeaker CAM++ VoxCeleb             | [`wespeaker_en_voxceleb_CAM++.onnx`](https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/wespeaker_en_voxceleb_CAM%2B%2B.onnx), 29,281,675 bytes; `00eddc01af58afef93d870df1138e41711619b4b7c1c505b48106ee003daa833`. A second reported value is `c46fad10…c54ef`, 29,292,684 bytes. Both hash/size reports are unverified and neither hash is treated as authoritative. | Hugging Face card declares Apache-2.0. WeSpeaker's pretrained-model documentation says model licenses follow the corresponding dataset and identifies VoxCeleb as CC-BY-4.0. The dataset site describes research-purpose access and retains original video copyright; Oxford separately describes its metadata as CC-BY-SA-4.0. The mismatch and underlying source-media rights leave closed-source commercial redistribution unclear. CC-BY attribution would be required if that is the controlling dataset license. | Model card/config: 16 kHz, 80-bin fbank, 25/10 ms train features, CAM++ configured with 512-D embeddings and VoxCeleb2 training data. sherpa's metadata-writing script sets `sample_rate=16000`, `normalize_samples=0` (scale waveform by 32768), `feature_normalize_type=global-mean`, and reads the output dimension from ONNX. The release ONNX was not locally parsed in this review. | **UNCLEAR / REJECT** pending written model/data rights clarification.                                                                     |
+| WeSpeaker ResNet34 VoxCeleb          | Upstream [`voxceleb_resnet34.onnx`](https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34/resolve/main/voxceleb_resnet34.onnx), 26,534,127 bytes; `9fea6516d7ad6bf0a76c7689f5a49b65d330fad6dde96c91bb4435ffbfe056a1`                                                                                                                                                                             | Hugging Face card declares Apache-2.0; upstream WeSpeaker docs tie pretrained model licensing to the VoxCeleb dataset. The same unresolved VoxCeleb rights apply. **Correction:** this ResNet34 file is not an asset in the current sherpa-onnx `speaker-recongition-models` release. sherpa's conversion script can add its runtime metadata; the raw upstream file inspected here has no ONNX metadata props.                                                                                                        | Raw ONNX Runtime inspection: input `feats [B,T,80]`; output `embs [B,256]`; metadata props empty. The WeSpeaker config names VoxCeleb2 training data, 80 bins and 25/10 ms training features. sherpa conversion would add `framework=wespeaker`, sample rate, scaling, normalization and output dimension.                                                                                | **UNCLEAR / REJECT**; additionally not present as a converted ResNet34 asset in the cited release.                                        |
 
 ### License sources
 
@@ -66,6 +66,41 @@ Questions that must be answered by the respective model owners before proceeding
 3. For the zh/en CAM++ artifact, was CN-Celeb used in this checkpoint? If yes, what permission authorizes commercial distribution of the resulting weights despite CN-Celeb's explicit no-commercial-use terms?
 4. For WeSpeaker weights, which license controls—the model card's Apache-2.0 or the WeSpeaker documentation's statement that model terms follow the dataset—and what exact attribution/notices must ship?
 
+### Development priority: Model A
+
+The requested first development candidate is
+`3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx`, SHA-256
+`e6af4d4c444f3dab01d991bb9b7d5af98eb979e329f6c8880a19d5553561ed25`. The
+ModelScope [`iic/speech_campplus_sv_zh-cn_16k-common` card](https://www.modelscope.cn/models/iic/speech_campplus_sv_zh-cn_16k-common/summary)
+declares Apache License 2.0 and describes training on a large Chinese speaker
+dataset of about 200,000 speakers. The card does not identify the exact
+training corpora for this checkpoint; it discusses CN-Celeb as an evaluation
+set and does not provide enough detail to establish the checkpoint's training
+data provenance or commercial redistribution rights. The license gate
+therefore remains closed.
+
+The development priority supplied after the Burmese SLR80 benchmark is:
+
+1. Model A, `3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx`.
+2. `3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx` (English and
+   Chinese evidence; Burmese performance not established).
+3. WeSpeaker CAM++,
+   `wespeaker_en_voxceleb_CAM++.onnx`.
+
+The Model A numbers supplied with the implementation request (owner-provided;
+not rerun in this work) were full EER 0.02%, first-4-second EER 0.00%,
+first-2-second EER 1.17%, noisy-4-second EER 2.05%, p50 73.9 ms, p95 169.0 ms,
+and RSS increase 62 MB. They are benchmark context, not a local verification
+or a Burmese accuracy claim for this implementation.
+
+No Model A ONNX file is installed in this checkout, so its binary
+`metadata_props` have **not** been independently inspected in this work. The
+loader requires `sample_rate`, `normalize_samples`,
+`feature_normalize_type`, and `output_dim` at load time and fails with a
+specific missing-key error. Do not treat metadata reported for a different
+3D-Speaker checkpoint as evidence for Model A. Inspect the exact binary placed
+by the owner before relying on it.
+
 ## Burmese evaluation note
 
 The candidate descriptions and benchmarks reviewed cover Chinese/English or
@@ -75,25 +110,28 @@ quality; owner voice samples must be tested before any later adoption.
 
 ## Model file location and current use
 
-The requested runtime location is
-`src-tauri/resources/models/spk/<approved-model>.onnx`. Model files must remain
-outside Git. At review time, `src-tauri/resources/models/spk` does not exist,
+The planned debug app lookup is `MOE_SPK_MODEL` or
+`app_data_dir()/models/spk/`. A caller using the crate selects a path
+explicitly. If multiple ONNX files are present, the owner selects a filename
+in `selected_model.txt`; otherwise one ONNX file is selected automatically.
+For an unknown development SHA, add an explicit
+`family=3dspeaker-campplus` or `family=wespeaker-campplus` entry.
+Model files must remain outside Git and are never bundled. At review time,
 `src-tauri/src/voice_spk.rs` does not exist, and
 [`tauri.conf.json`](../src-tauri/tauri.conf.json) bundles only `stt`, `tts`, and
 `vad` model resources. Therefore **there is currently no application command
 that loads or uses a speaker model**.
 
-After a model passes the license gate, the owner can download the exact approved
-artifact into that directory, verify its SHA-256 against the approved value,
-and Stage 2 can add the `spk/*` resource glob plus a lazy Rust loader. Do not
-put an unapproved candidate there or commit any `.onnx` file. The current
-decision approves no download for app use.
+The crate's debug loader is lazy at its call site and accepts a development
+model selected by path. Release loading refuses every hash until its SHA-256 is
+explicitly added to the empty `APPROVED_SHIP_MODELS` list. No
+`resources/models/spk` glob is needed or allowed by this implementation.
 
 ## Stage 2 status
 
-The model-loading and inference work remains blocked by the hard license gate.
-The pure-Rust profile engine is implemented independently of any model; it does
-not load audio files or persist per-call profiles.
+The release shipping gate remains closed because the approved SHA list is
+empty. The pure-Rust profile engine is implemented independently of any model;
+it does not load audio files or persist per-call profiles.
 
 ## Profile engine
 
@@ -131,6 +169,7 @@ recordings. They are not measured performance claims.
 | Minimum cosine to original owner centroid after refinement |                  0.90 |
 | Minimum classification level                               |              −90 dBFS |
 | Pitch estimation range                                     |             60–500 Hz |
+| Pitch frame length / hop                                   |         30 ms / 10 ms |
 | Pitch autocorrelation confidence                           |                  0.65 |
 | Pitch frame energy floor                                   |                1×10⁻⁵ |
 | Low-band upper edge / high-band lower edge                 |       130 Hz / 210 Hz |
@@ -142,7 +181,74 @@ confidence thresholds are UNVALIDATED.
 ## Implementation status
 
 Part 1, the deterministic profile engine and synthetic unit tests, is complete.
-The `moe-spk` crate currently contains no inference dependency or model. Parts 2
-and 3 remain pending: no model passed the license gate, no Tauri command or
-benchmark is present, and no model-dependent parity result is claimed. Revisit
-model loading after written license answers identify an artifact that passes.
+Part 2 implements a SHA-keyed Kaldi fbank profile for Model A and a development
+family selection fallback for unknown hashes. The fbank defaults are copied
+from sherpa-onnx
+[`features.h`](https://github.com/k2-fsa/sherpa-onnx/blob/e08581f0079f56b6579d33e36ee4bc92c78fce8f/sherpa-onnx/csrc/features.h)
+and
+[`speaker-embedding-extractor-general-impl.h`](https://github.com/k2-fsa/sherpa-onnx/blob/e08581f0079f56b6579d33e36ee4bc92c78fce8f/sherpa-onnx/csrc/speaker-embedding-extractor-general-impl.h)
+at commit `e08581f0079f56b6579d33e36ee4bc92c78fce8f`. Sample rate and waveform
+scaling come from the model metadata; sherpa's non-metadata fbank defaults
+(25/10 ms frame size/shift, zero dither, `snip_edges=false`, Povey window,
+DC removal, 0.97 pre-emphasis, 20 Hz to Nyquist−400 Hz, and 80 bins) remain
+**UNVERIFIED** against Model A's own training recipe. Inference dither is
+disabled. The model front end performs Kaldi fbank and optional utterance
+global-mean subtraction; it deliberately does not reuse `moe-stt`'s 400-point
+Hann log-mel and CMVN pipeline.
+
+Synthetic-only parity command:
+
+```powershell
+python scripts\spk-parity\gen_ref.py
+```
+
+It compares chirp, harmonic-tone-plus-noise, and synthetic speech features
+against `kaldi-native-fbank` and enforces cosine >= 0.999. The Python script is
+the fixture generator; it creates no recorded-person data. Model-dependent
+embedding parity uses:
+
+```powershell
+$env:MOE_SPK_MODEL = "D:\path\to\approved-or-development-model.onnx"
+python scripts\spk-parity\check_embedding.py
+```
+
+The synthetic fbank comparison was run in this work on all three signals:
+cosines were `0.999999881`, `0.999999881`, and `1.000000000`; maximum absolute
+feature differences were `0.000758171082`, `0.0000581741333`, and
+`0.000325202942` respectively. These are synthetic-reference results, not
+speaker-model accuracy claims.
+
+With `MOE_SPK_MODEL` unset, the Rust parity test prints
+`SKIPPED: model not found`. No model was present for this implementation, so
+embedding parity, end-to-end speaker sanity, and latency/RSS measurements
+remain unverified. For an owner-installed model, run the release benchmark
+from the repository root with:
+
+```powershell
+cargo run --release --manifest-path src-tauri\crates\moe-spk\Cargo.toml --bin bench -- src-tauri\resources\models\spk
+```
+
+The benchmark selects the single ONNX model in the directory or follows the
+filename in `selected_model.txt`; when model family metadata is unavailable for
+a development SHA, that file must also include `family=3dspeaker-campplus` or
+`family=wespeaker-campplus`. No model resource glob has been added.
+
+The `moe-spk` crate includes one-thread ONNX loading, normalized embedding
+output, input bounds, and explicit unload. Model-dependent parity/benchmark
+work remains blocked on the owner's model file and the shipping license
+decision. `APPROVED_SHIP_MODELS` is empty: the embedder rejects every release
+model unless its SHA-256 is later added after the owner has resolved licensing.
+Part 3 remains pending: there are no Tauri commands, owner profile file, or
+runtime integration in this change.
+
+## Ship path options (owner decision, not implemented)
+
+1. Obtain written permission or a suitable legal opinion for a specifically
+   named model and its training data.
+2. Evaluate a commercial SDK with explicit terms. Picovoice Eagle is an example
+   to investigate: it is on-device, but validates an AccessKey over the
+   internet and appears to expose scores per enrolled profile rather than raw
+   embeddings. The auto-numbered `other-N` design would need a different
+   mechanism. This needs a direct read of its current documentation and terms.
+3. Train a small speaker model on data the company owns or licenses.
+4. Ship without speaker identification.

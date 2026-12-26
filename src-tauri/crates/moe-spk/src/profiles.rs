@@ -22,6 +22,8 @@ pub struct ProfileConfig {
     pub min_classify_level_dbfs: f32,
     pub pitch_min_hz: f32,
     pub pitch_max_hz: f32,
+    pub pitch_frame_ms: f32,
+    pub pitch_hop_ms: f32,
     pub pitch_min_correlation: f32,
     pub pitch_min_frame_energy: f32,
     pub pitch_low_max_hz: f32,
@@ -48,6 +50,8 @@ impl Default for ProfileConfig {
             min_classify_level_dbfs: -90.0,
             pitch_min_hz: 60.0,
             pitch_max_hz: 500.0,
+            pitch_frame_ms: 30.0,
+            pitch_hop_ms: 10.0,
             pitch_min_correlation: 0.65,
             pitch_min_frame_energy: 1e-5,
             pitch_low_max_hz: 130.0,
@@ -530,29 +534,35 @@ pub fn pitch_band(samples: &[f32]) -> Option<PitchInfo> {
 }
 
 pub fn pitch_band_with_config(samples: &[f32], config: &ProfileConfig) -> Option<PitchInfo> {
-    const WINDOW: usize = 480;
-    const HOP: usize = 160;
-
-    if samples.len() < WINDOW || samples.iter().any(|sample| !sample.is_finite()) {
+    let window = (SAMPLE_RATE as f32 * config.pitch_frame_ms / 1000.0).round() as usize;
+    let hop = (SAMPLE_RATE as f32 * config.pitch_hop_ms / 1000.0).round() as usize;
+    if window == 0
+        || hop == 0
+        || config.pitch_min_hz <= 0.0
+        || config.pitch_max_hz <= config.pitch_min_hz
+    {
+        return None;
+    }
+    if samples.len() < window || samples.iter().any(|sample| !sample.is_finite()) {
         return None;
     }
     let min_lag = (SAMPLE_RATE as f32 / config.pitch_max_hz).floor() as usize;
     let max_lag = (SAMPLE_RATE as f32 / config.pitch_min_hz).ceil() as usize;
     let mut pitches = Vec::new();
-    for start in (0..=samples.len() - WINDOW).step_by(HOP) {
-        let frame = &samples[start..start + WINDOW];
-        let mean = frame.iter().map(|sample| f64::from(*sample)).sum::<f64>() / WINDOW as f64;
+    for start in (0..=samples.len() - window).step_by(hop) {
+        let frame = &samples[start..start + window];
+        let mean = frame.iter().map(|sample| f64::from(*sample)).sum::<f64>() / window as f64;
         let centered: Vec<f64> = frame
             .iter()
             .map(|sample| f64::from(*sample) - mean)
             .collect();
         let energy = centered.iter().map(|sample| sample * sample).sum::<f64>();
-        if energy / (WINDOW as f64) < f64::from(config.pitch_min_frame_energy) {
+        if energy / (window as f64) < f64::from(config.pitch_min_frame_energy) {
             continue;
         }
         let mut correlations = Vec::with_capacity(max_lag - min_lag + 1);
-        for lag in min_lag..=max_lag.min(WINDOW / 2) {
-            let overlap = WINDOW - lag;
+        for lag in min_lag..=max_lag.min(window / 2) {
+            let overlap = window - lag;
             let mut product = 0.0;
             let mut left_energy = 0.0;
             let mut right_energy = 0.0;

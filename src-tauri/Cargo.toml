@@ -31,6 +31,7 @@ ureq = { version = "3.5", default-features = false, features = ["native-tls", "s
 moe-stt = { path = "crates/moe-stt" }
 moe-tts = { path = "crates/moe-tts" }
 moe-vad = { path = "crates/moe-vad" }
+moe-spk = { path = "crates/moe-spk" }
 cpal = "0.18"
 sonora = "0.3"
 
@@ -40,6 +41,8 @@ opt-level = 3
 [profile.dev.package.moe-tts]
 opt-level = 3
 [profile.dev.package.moe-vad]
+opt-level = 3
+[profile.dev.package.moe-spk]
 opt-level = 3
 [profile.dev.package.rustfft]
 opt-level = 3

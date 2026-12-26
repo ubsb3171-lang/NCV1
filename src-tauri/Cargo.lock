@@ -104,6 +104,7 @@ dependencies = [
  "cpal",
  "keyring",
  "log",
+ "moe-spk",
  "moe-stt",
  "moe-tts",
  "moe-vad",
@@ -2158,6 +2159,15 @@ dependencies = [
  "libc",
  "wasi",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "moe-spk"
+version = "0.1.0"
+dependencies = [
+ "ort",
+ "rustfft",
+ "serde_json",
 ]
 
 [[package]]
