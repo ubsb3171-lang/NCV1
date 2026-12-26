@@ -17,7 +17,8 @@ use crate::{
 
 pub const MIN_INPUT_SAMPLES: usize = 8_000;
 pub const MAX_INPUT_SAMPLES: usize = 320_000;
-pub const APPROVED_SHIP_MODELS: &[&str] = &[];
+pub const APPROVED_SHIP_MODELS: &[&str] =
+    &["e6af4d4c444f3dab01d991bb9b7d5af98eb979e329f6c8880a19d5553561ed25"];
 pub const DEV_MODELS_ENABLED: bool = cfg!(feature = "dev-models");
 
 fn release_build_for(debug_assertions: bool, dev_models_enabled: bool) -> bool {
@@ -365,12 +366,13 @@ mod tests {
     }
 
     #[test]
-    fn release_ship_gate_is_parameterized_and_empty_by_default() {
-        let unapproved = fbank::MODEL_A_SHA256;
-        assert!(APPROVED_SHIP_MODELS.is_empty());
-        assert!(check_model_ship_gate(unapproved, true, APPROVED_SHIP_MODELS).is_err());
-        assert!(check_model_ship_gate(unapproved, false, APPROVED_SHIP_MODELS).is_ok());
-        assert!(check_model_ship_gate(unapproved, true, &[unapproved]).is_ok());
+    fn release_ship_gate_accepts_model_a_only() {
+        let approved = fbank::MODEL_A_SHA256;
+        let other = "0000000000000000000000000000000000000000000000000000000000000000";
+        assert_eq!(APPROVED_SHIP_MODELS, &[approved]);
+        assert!(check_model_ship_gate(approved, true, APPROVED_SHIP_MODELS).is_ok());
+        assert!(check_model_ship_gate(other, true, APPROVED_SHIP_MODELS).is_err());
+        assert!(check_model_ship_gate(other, false, APPROVED_SHIP_MODELS).is_ok());
     }
 
     #[test]
@@ -389,8 +391,8 @@ mod tests {
 
     #[test]
     fn release_ship_gate_stays_closed_but_dev_models_allows_benchmark_loading() {
-        let unapproved = fbank::MODEL_A_SHA256;
-        assert!(APPROVED_SHIP_MODELS.is_empty());
+        let unapproved = "0000000000000000000000000000000000000000000000000000000000000000";
+        assert_eq!(APPROVED_SHIP_MODELS, &[fbank::MODEL_A_SHA256]);
         assert!(release_build_for(false, false));
         assert!(check_model_ship_gate(
             unapproved,
