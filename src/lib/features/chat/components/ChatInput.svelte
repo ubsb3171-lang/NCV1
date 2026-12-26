@@ -14,8 +14,9 @@
   let compactWidthMarker = $state<HTMLSpanElement | null>(null);
   let composerControls = $state<HTMLDivElement | null>(null);
   let footerRight = $state<HTMLDivElement | null>(null);
-  let pastedText = $state('');
-  let isEditingPaste = $state(false);
+  let pastedAttachments = $state<Array<{ id: number; text: string }>>([]);
+  let editingPasteId = $state<number | null>(null);
+  let nextPasteId = 0;
   let isExpanded = $state(false);
   let textareaHeight = $state(24);
   let resizeRequestId = 0;
@@ -26,15 +27,14 @@
   const LARGE_PASTE_MIN_CHARS = 1000;
 
   let isMultiline = $derived(isExpanded);
-  let hasText = $derived(Boolean(inputValue.trim() || pastedText.trim()));
+  let hasText = $derived(Boolean(inputValue.trim() || pastedAttachments.length > 0));
   function getLineCount(value: string) {
     return value.replace(/\r\n?/g, '\n').replace(/\n+$/, '').split('\n').length;
   }
 
-  let pastedLineCount = $derived(getLineCount(pastedText));
-  let pastedPreview = $derived(
-    (pastedText.split(/\r\n?|\n/).find((line) => line.trim()) ?? '').slice(0, 60),
-  );
+  function getPastedPreview(value: string) {
+    return (value.split(/\r\n?|\n/).find((line) => line.trim()) ?? '').slice(0, 60);
+  }
 
   function updateCompactWidth() {
     const marker = compactWidthMarker;
@@ -123,15 +123,16 @@
     }
 
     event.preventDefault();
-    pastedText = pastedText ? `${pastedText}\n${text}` : text;
-    isEditingPaste = false;
+    pastedAttachments = [...pastedAttachments, { id: nextPasteId++, text }];
+    editingPasteId = null;
   }
 
   function handleSend() {
+    const pastedText = pastedAttachments.map((attachment) => attachment.text).join('\n');
     if (!inputValue.trim() && !pastedText.trim()) return;
     onSend(pastedText || null);
-    pastedText = '';
-    isEditingPaste = false;
+    pastedAttachments = [];
+    editingPasteId = null;
   }
 
   // Rough character count for the counter badge
@@ -144,59 +145,65 @@
   class:multiline={isMultiline}
   style="--textarea-height: {textareaHeight}px"
 >
-  {#if pastedText}
-    <div class="pasted-attachment">
-      {#if isEditingPaste}
-        <textarea
-          class="pasted-editor"
-          aria-label="Edit pasted text"
-          bind:value={pastedText}
-          rows="4"
-          spellcheck="false"></textarea>
-      {:else}
-        <div class="pasted-preview" title={pastedText}>{pastedPreview}</div>
-        <div class="pasted-meta">
-          Pasted · {pastedLineCount}
-          {pastedLineCount === 1 ? 'line' : 'lines'}
-        </div>
-      {/if}
+  {#if pastedAttachments.length > 0}
+    <div class="pasted-attachments">
+      {#each pastedAttachments as attachment (attachment.id)}
+        {@const pastedLineCount = getLineCount(attachment.text)}
+        {@const pastedPreview = getPastedPreview(attachment.text)}
+        <div class="pasted-attachment">
+          {#if editingPasteId === attachment.id}
+            <textarea
+              class="pasted-editor"
+              aria-label="Edit pasted text"
+              bind:value={attachment.text}
+              rows="4"
+              spellcheck="false"></textarea>
+          {:else}
+            <div class="pasted-preview" title={attachment.text}>{pastedPreview}</div>
+            <div class="pasted-meta">
+              Pasted · {pastedLineCount}
+              {pastedLineCount === 1 ? 'line' : 'lines'}
+            </div>
+          {/if}
 
-      <div class="paste-actions">
-        {#if isEditingPaste}
-          <button
-            class="paste-action done-editing"
-            type="button"
-            aria-label="Done editing pasted text"
-            onclick={() => (isEditingPaste = false)}>Done</button
-          >
-        {:else}
-          <button
-            class="paste-action gesture-hoverable"
-            type="button"
-            title="Edit pasted text"
-            aria-label="Edit pasted text"
-            onclick={() => (isEditingPaste = true)}
-          >
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <path d="m16 5 3 3M4 20l4-.8L19 8a2.1 2.1 0 0 0-3-3L5 16z" />
-            </svg>
-          </button>
-        {/if}
-        <button
-          class="paste-action gesture-hoverable"
-          type="button"
-          title="Remove pasted text"
-          aria-label="Remove pasted text"
-          onclick={() => {
-            pastedText = '';
-            isEditingPaste = false;
-          }}
-        >
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="m6 6 12 12M18 6 6 18" />
-          </svg>
-        </button>
-      </div>
+          <div class="paste-actions">
+            {#if editingPasteId === attachment.id}
+              <button
+                class="paste-action done-editing"
+                type="button"
+                aria-label="Done editing pasted text"
+                onclick={() => (editingPasteId = null)}>Done</button
+              >
+            {:else}
+              <button
+                class="paste-action gesture-hoverable"
+                type="button"
+                title="Edit pasted text"
+                aria-label="Edit pasted text"
+                onclick={() => (editingPasteId = attachment.id)}
+              >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="m16 5 3 3M4 20l4-.8L19 8a2.1 2.1 0 0 0-3-3L5 16z" />
+                </svg>
+              </button>
+            {/if}
+            <button
+              class="paste-action gesture-hoverable"
+              type="button"
+              title="Remove pasted text"
+              aria-label="Remove pasted text"
+              onclick={() => {
+                pastedAttachments = pastedAttachments.filter((item) => item.id !== attachment.id);
+                if (editingPasteId === attachment.id) editingPasteId = null;
+              }}
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="m6 6 12 12M18 6 6 18" />
+              </svg>
+            </button>
+          </div>
+        </div>
+      {/each}
     </div>
   {/if}
 
@@ -572,12 +579,29 @@
   }
 
   /* ── Pasted attachment ───────────────────────────────────── */
+  .pasted-attachments {
+    display: flex;
+    gap: 10px;
+    max-width: 100%;
+    padding: 8px 10px 0;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: thin;
+  }
+  .pasted-attachments::-webkit-scrollbar {
+    height: 3px;
+  }
+  .pasted-attachments::-webkit-scrollbar-thumb {
+    background: rgba(0, 243, 255, 0.2);
+    border-radius: 2px;
+  }
   .pasted-attachment {
+    flex: 0 0 min(320px, calc(100% - 20px));
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
     align-items: center;
     gap: 6px 10px;
-    margin: 8px 10px 0;
+    margin: 0;
     padding: 8px 10px;
     border: 1px solid rgba(0, 243, 255, 0.22);
     border-radius: 8px;

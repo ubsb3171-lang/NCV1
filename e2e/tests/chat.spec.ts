@@ -140,6 +140,44 @@ test.describe('Chat Feature', () => {
     await expect(sentMessage).toContainText('Updated pasted content');
   });
 
+  test('multiple long pasted attachments expand horizontally', async ({ page }) => {
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Chat' }).click();
+
+    const chatWindow = page.locator('.chat-window-wrapper');
+    const textarea = chatWindow.locator('textarea:not(.compact-mirror)').first();
+    const pastedText = Array.from({ length: 40 }, (_, index) => `Line ${index + 1}`).join('\n');
+
+    for (let index = 0; index < 3; index += 1) {
+      await textarea.evaluate((element, text) => {
+        const clipboardData = new DataTransfer();
+        clipboardData.setData('text/plain', text);
+        element.dispatchEvent(
+          new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }),
+        );
+      }, pastedText);
+    }
+
+    const attachments = chatWindow.locator('.pasted-attachment');
+    await expect(attachments).toHaveCount(3);
+    await expect(chatWindow.getByText('Pasted · 40 lines')).toHaveCount(3);
+
+    const metrics = await chatWindow.locator('.pasted-attachments').evaluate((element) => {
+      const cards = Array.from(element.querySelectorAll<HTMLElement>('.pasted-attachment'));
+      return {
+        clientWidth: element.clientWidth,
+        scrollWidth: element.scrollWidth,
+        cardWidths: cards.map((card) => card.getBoundingClientRect().width),
+        cardPositions: cards.map((card) => card.getBoundingClientRect().left),
+      };
+    });
+
+    expect(metrics.scrollWidth).toBeGreaterThan(metrics.clientWidth);
+    expect(metrics.cardWidths.every((width) => width > 0)).toBe(true);
+    expect(metrics.cardPositions[1]).toBeGreaterThan(metrics.cardPositions[0]);
+    expect(metrics.cardPositions[2]).toBeGreaterThan(metrics.cardPositions[1]);
+  });
+
   test('composer expands after Enter and reveals send beside the microphone', async ({ page }) => {
     await page.goto('/');
     await page.getByRole('button', { name: 'Chat' }).click();
