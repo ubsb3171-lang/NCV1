@@ -106,10 +106,9 @@
   });
 
   function handleKeydown(e: KeyboardEvent) {
-    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
-      e.preventDefault();
-      handleSend();
-    }
+    if (e.key !== 'Enter' || e.isComposing || e.shiftKey) return;
+    e.preventDefault();
+    handleSend();
   }
 
   function handlePaste(event: ClipboardEvent) {

@@ -178,7 +178,7 @@ test.describe('Chat Feature', () => {
     expect(metrics.cardPositions[2]).toBeGreaterThan(metrics.cardPositions[1]);
   });
 
-  test('composer expands after Enter and reveals send beside the microphone', async ({ page }) => {
+  test('plain Enter sends and Shift+Enter expands the composer', async ({ page }) => {
     await page.goto('/');
     await page.getByRole('button', { name: 'Chat' }).click();
 
@@ -199,19 +199,29 @@ test.describe('Chat Feature', () => {
     );
     const micXWhenEmpty = (await mic.boundingBox())!.x;
 
+    const messageCountBeforeEmptyEnter = await chatWindow.locator('.user-msg').count();
+    await textarea.press('Enter');
+    await expect(textarea).toHaveValue('');
+    await expect(chatWindow.locator('.user-msg')).toHaveCount(messageCountBeforeEmptyEnter);
+
     await textarea.fill('First line');
     const sendButton = chatWindow.getByRole('button', { name: 'Send message' });
     await expect(sendButton).toBeVisible();
     expect((await mic.boundingBox())!.x).toBeLessThan(micXWhenEmpty);
 
     await textarea.press('Enter');
-    await expect(textarea).toHaveValue('First line\n');
+    await expect(textarea).toHaveValue('');
+    await expect(chatWindow.locator('.user-msg').last()).toContainText('First line');
+    await expect.poll(async () => (await composer.boundingBox())?.height).toBe(54);
+
+    await textarea.fill('Second line');
+    await textarea.press('Shift+Enter');
+    await expect(textarea).toHaveValue('Second line\n');
     await expect.poll(async () => (await composer.boundingBox())?.height).toBeGreaterThan(54);
     await expect.poll(async () => (await composer.boundingBox())?.height).toBeLessThan(126);
 
-    await textarea.press('Control+Enter');
-    await expect(textarea).toHaveValue('');
-    await expect(chatWindow.locator('.user-msg').last()).toContainText('First line');
+    await textarea.press('Backspace');
+    await expect(textarea).toHaveValue('Second line');
     await expect.poll(async () => (await composer.boundingBox())?.height).toBe(54);
   });
 
