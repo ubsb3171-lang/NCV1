@@ -25,8 +25,21 @@ SAMPLE_RATE = 16_000
 ENROLL_SECONDS = 20.0
 BOOTSTRAP_RESAMPLES = 1000
 SEED = 1729
+NUM_THREADS = 1
 SPEAKER_FILE = re.compile(r"^bur_([^_]+)_[^/]+\.wav$", re.IGNORECASE)
-CONDITIONS = ("full", "first_2s", "first_4s", "noisy_4s")
+CONDITIONS = ("full", "first_1s", "first_2s", "first_4s", "noisy_4s")
+MODEL_IDS = ("A", "B", "C", "D")
+MODELS = {
+    "A": "3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx",
+    "B": "3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx",
+    "C": "nemo_en_titanet_small.onnx",
+    "D": "wespeaker_en_voxceleb_CAM++.onnx",
+}
+SESSION_LIMITATION = (
+    "SLR80 filenames (bur_<speaker>_<hash>.wav) and line_index_female.tsv contain no "
+    "session, date, or device metadata; enrolment and test come from the same session; "
+    "real use will be harder."
+)
 
 
 def scan_audio(audio_dir: Path) -> list[dict]:
@@ -111,6 +124,7 @@ def build_condition_trials(plan: dict) -> dict[str, list[dict]]:
                 }
                 trials["full"].append({**base, "duration_limit": None})
                 for condition, seconds in (
+                    ("first_1s", 1.0),
                     ("first_2s", 2.0),
                     ("first_4s", 4.0),
                     ("noisy_4s", 4.0),
@@ -154,15 +168,22 @@ def _fixed_noise(samples: np.ndarray, identity: str, snr_db: float = 10.0) -> np
     return np.clip(samples + noise, -1.0, 1.0)
 
 
-def _embed(extractor, samples: np.ndarray) -> np.ndarray:
+def _embed_timed(extractor, samples: np.ndarray) -> tuple[np.ndarray, float, float]:
     stream = extractor.create_stream()
+    t0 = time.perf_counter()
     stream.accept_waveform(SAMPLE_RATE, samples)
     stream.input_finished()
+    t1 = time.perf_counter()
     embedding = np.asarray(extractor.compute(stream), dtype=np.float64)
+    t2 = time.perf_counter()
     norm = float(np.linalg.norm(embedding))
     if embedding.ndim != 1 or not embedding.size or not np.isfinite(embedding).all() or norm <= 0:
         raise ValueError("model returned an invalid embedding")
-    return embedding / norm
+    return embedding / norm, (t1 - t0) * 1000.0, (t2 - t1) * 1000.0
+
+
+def _embed(extractor, samples: np.ndarray) -> np.ndarray:
+    return _embed_timed(extractor, samples)[0]
 
 
 def _bootstrap_ci(groups: dict[str, tuple[list[float], list[float]]], seed: int) -> dict:
@@ -216,13 +237,13 @@ def _fast_eer_scores(genuine: Iterable[float], impostor: Iterable[float]) -> tup
     return float((frr[index] + far[index]) / 2), float(thresholds[index])
 
 
-def _fast_frr_at_far(
+def _fast_frr_at_far_with_threshold(
     genuine: Iterable[float], impostor: Iterable[float], far_target: float
-) -> tuple[float, float]:
+) -> tuple[float, float, float]:
     genuine_values = np.asarray(list(genuine), dtype=np.float64)
     impostor_values = np.asarray(list(impostor), dtype=np.float64)
     if not genuine_values.size or not impostor_values.size:
-        return float("nan"), float("nan")
+        return float("nan"), float("nan"), float("nan")
     thresholds = np.unique(np.concatenate([genuine_values, impostor_values]))
     sorted_genuine = np.sort(genuine_values)
     sorted_impostor = np.sort(impostor_values)
@@ -233,9 +254,167 @@ def _fast_frr_at_far(
     ) / impostor_values.size
     valid = np.flatnonzero(far <= far_target)
     if not valid.size:
-        return float(frr[-1]), float(far[-1])
+        return float(frr[-1]), float(far[-1]), float(thresholds[-1])
     index = int(valid[0])
-    return float(frr[index]), float(far[index])
+    return float(frr[index]), float(far[index]), float(thresholds[index])
+
+
+def _fast_frr_at_far(
+    genuine: Iterable[float], impostor: Iterable[float], far_target: float
+) -> tuple[float, float]:
+    frr, far, _ = _fast_frr_at_far_with_threshold(genuine, impostor, far_target)
+    return frr, far
+
+
+def _clip_numeric_id(path: Path) -> int | None:
+    parts = path.stem.split("_")
+    if len(parts) >= 3 and parts[-1].isdigit():
+        return int(parts[-1])
+    return None
+
+
+def _pearson_r(xs: list[float], ys: list[float]) -> float | None:
+    if len(xs) < 3 or len(xs) != len(ys):
+        return None
+    x_arr = np.asarray(xs, dtype=np.float64)
+    y_arr = np.asarray(ys, dtype=np.float64)
+    x_std = float(np.std(x_arr))
+    y_std = float(np.std(y_arr))
+    if x_std <= 0 or y_std <= 0:
+        return None
+    return float(np.corrcoef(x_arr, y_arr)[0, 1])
+
+
+def analyze_cross_clip_gap(plan: dict, scores: dict[tuple[str, Path], float]) -> dict:
+    """Assess whether genuine cosine depends on clip order or filename hash proximity."""
+    rows = []
+    for speaker in sorted(plan):
+        enroll = plan[speaker]["enroll"]
+        test = plan[speaker]["test"]
+        combined = sorted(
+            [*enroll, *test],
+            key=lambda item: (
+                _clip_numeric_id(Path(item["path"])) or 0,
+                Path(item["path"]).name,
+            ),
+        )
+        rank_map = {Path(item["path"]): idx for idx, item in enumerate(combined)}
+        enroll_paths = [Path(item["path"]) for item in enroll]
+        enroll_ids = [_clip_numeric_id(p) for p in enroll_paths]
+        have_ids = all(cid is not None for cid in enroll_ids)
+
+        for record in test:
+            path = Path(record["path"])
+            key = (speaker, path)
+            if key not in scores:
+                continue
+            score = float(scores[key])
+            order_gap = min(abs(rank_map[path] - rank_map[ep]) for ep in enroll_paths)
+            test_id = _clip_numeric_id(path)
+            hash_gap = (
+                min(abs(test_id - eid) for eid in enroll_ids if eid is not None)
+                if have_ids and test_id is not None
+                else None
+            )
+            rows.append(
+                {
+                    "speaker": speaker,
+                    "path": path.name,
+                    "score": score,
+                    "order_gap": order_gap,
+                    "hash_gap": hash_gap,
+                }
+            )
+
+    scores_list = [r["score"] for r in rows]
+    order_gaps = [float(r["order_gap"]) for r in rows]
+    hash_rows = [r for r in rows if r["hash_gap"] is not None]
+    hash_gaps = [float(r["hash_gap"]) for r in hash_rows]
+    hash_scores = [r["score"] for r in hash_rows]
+
+    def _split_halves(items: list[dict], key_name: str) -> tuple[float | None, float | None]:
+        if len(items) < 2:
+            return None, None
+        ordered = sorted(items, key=lambda r: (r[key_name], r["speaker"], r["path"]))
+        mid = len(ordered) // 2
+        return (
+            statistics.fmean(r["score"] for r in ordered[:mid]),
+            statistics.fmean(r["score"] for r in ordered[mid:]),
+        )
+
+    near_order, far_order = _split_halves(rows, "order_gap")
+    near_hash, far_hash = _split_halves(hash_rows, "hash_gap")
+    return {
+        "has_session_metadata": False,
+        "limitation": SESSION_LIMITATION,
+        "trial_count": len(rows),
+        "mean_genuine_cosine": statistics.fmean(scores_list) if scores_list else None,
+        "order_gap_pearson_r": _pearson_r(order_gaps, scores_list),
+        "hash_gap_pearson_r": _pearson_r(hash_gaps, hash_scores),
+        "near_order_half_mean_cosine": near_order,
+        "far_order_half_mean_cosine": far_order,
+        "near_hash_half_mean_cosine": near_hash,
+        "far_hash_half_mean_cosine": far_hash,
+    }
+
+
+def analyze_speakers(
+    trials: list[dict],
+    scores: dict[tuple[str, Path], float],
+    threshold_eer: float,
+    threshold_far_1: float,
+) -> dict:
+    """Summarize per-speaker genuine score quality and false-reject concentration."""
+    by_speaker: dict[str, list[float]] = {}
+    for trial in trials:
+        if not trial["same_speaker"]:
+            continue
+        key = (trial["target"], trial["path"])
+        if key not in scores:
+            continue
+        by_speaker.setdefault(trial["target"], []).append(float(scores[key]))
+
+    rows = []
+    for speaker in sorted(by_speaker):
+        vals = by_speaker[speaker]
+        fn_eer = sum(1 for v in vals if v < threshold_eer)
+        fn_far_1 = sum(1 for v in vals if v < threshold_far_1)
+        rows.append(
+            {
+                "speaker": speaker,
+                "genuine_trials": len(vals),
+                "mean_genuine": statistics.fmean(vals),
+                "min_genuine": min(vals),
+                "p10_genuine": float(np.percentile(vals, 10)),
+                "fn_at_eer": fn_eer,
+                "fn_at_far_1": fn_far_1,
+                "frr_at_far_1": fn_far_1 / len(vals),
+            }
+        )
+
+    worst_speakers = sorted(
+        rows,
+        key=lambda r: (-r["fn_at_far_1"], -r["fn_at_eer"], r["mean_genuine"], r["speaker"]),
+    )
+    worst_by_mean = sorted(
+        rows,
+        key=lambda r: (r["mean_genuine"], r["min_genuine"], r["speaker"]),
+    )
+    total_fn_far_1 = sum(r["fn_at_far_1"] for r in rows)
+    total_fn_eer = sum(r["fn_at_eer"] for r in rows)
+    top3_far_1 = sum(r["fn_at_far_1"] for r in sorted(rows, key=lambda r: (-r["fn_at_far_1"], r["speaker"]))[:3])
+    top3_eer = sum(r["fn_at_eer"] for r in sorted(rows, key=lambda r: (-r["fn_at_eer"], r["speaker"]))[:3])
+    return {
+        "speaker_count": len(rows),
+        "threshold_eer": threshold_eer,
+        "threshold_far_1": threshold_far_1,
+        "total_fn_at_eer": total_fn_eer,
+        "total_fn_at_far_1": total_fn_far_1,
+        "top3_fn_share_at_eer": (top3_eer / total_fn_eer) if total_fn_eer > 0 else 0.0,
+        "top3_fn_share_at_far_1": (top3_far_1 / total_fn_far_1) if total_fn_far_1 > 0 else 0.0,
+        "worst_speakers": worst_speakers,
+        "worst_by_mean_genuine": worst_by_mean,
+    }
 
 
 def _metrics(genuine: list[float], impostor: list[float]) -> tuple[float, float, float]:

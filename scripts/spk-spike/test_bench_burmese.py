@@ -1,3 +1,4 @@
+import json
 import subprocess
 import sys
 import tempfile
@@ -5,7 +6,16 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from bench_burmese import build_condition_trials, make_split_plan
+from bench_burmese import (
+    CONDITIONS,
+    MODELS,
+    NUM_THREADS,
+    analyze_cross_clip_gap,
+    analyze_speakers,
+    build_condition_trials,
+    make_split_plan,
+    _write_markdown_report,
+)
 from fetch_slr80_subset import fetch_subset, select_subset
 
 
@@ -68,6 +78,8 @@ class BurmeseBenchmarkPlanTests(unittest.TestCase):
             self.assertEqual(
                 sum(not trial["same_speaker"] for trial in target_trials), expected_diff[target]
             )
+        self.assertIn("first_1s", CONDITIONS)
+        self.assertEqual(len(trials["first_1s"]), 12)
         self.assertEqual(len(trials["first_2s"]), 9)
         self.assertEqual(len(trials["first_4s"]), 9)
         self.assertEqual(len(trials["noisy_4s"]), 9)
@@ -85,6 +97,159 @@ class BurmeseBenchmarkPlanTests(unittest.TestCase):
         ]
         with self.assertRaisesRegex(ValueError, "at least one test clip"):
             make_split_plan(records, enrollment_seconds=20.0, seed=1729)
+
+    def test_cross_clip_gap_and_speaker_error_concentration(self):
+        plan = {
+            "0366": {
+                "enroll": [{"path": Path("bur_0366_0000000100.wav"), "speaker": "0366", "duration": 10.0}],
+                "test": [
+                    {"path": Path("bur_0366_0000000200.wav"), "speaker": "0366", "duration": 5.0},
+                    {"path": Path("bur_0366_0000000900.wav"), "speaker": "0366", "duration": 5.0},
+                ],
+            },
+            "0644": {
+                "enroll": [{"path": Path("bur_0644_0000000100.wav"), "speaker": "0644", "duration": 10.0}],
+                "test": [
+                    {"path": Path("bur_0644_0000000300.wav"), "speaker": "0644", "duration": 5.0},
+                    {"path": Path("bur_0644_0000000700.wav"), "speaker": "0644", "duration": 5.0},
+                ],
+            },
+        }
+        scores = {
+            ("0366", Path("bur_0366_0000000200.wav")): 0.90,
+            ("0366", Path("bur_0366_0000000900.wav")): 0.80,
+            ("0644", Path("bur_0644_0000000300.wav")): 0.40,
+            ("0644", Path("bur_0644_0000000700.wav")): 0.50,
+            ("0366", Path("bur_0644_0000000300.wav")): 0.10,
+            ("0366", Path("bur_0644_0000000700.wav")): 0.10,
+            ("0644", Path("bur_0366_0000000200.wav")): 0.10,
+            ("0644", Path("bur_0366_0000000900.wav")): 0.10,
+        }
+        gap = analyze_cross_clip_gap(plan, scores)
+        self.assertFalse(gap["has_session_metadata"])
+        self.assertIn("same session", gap["limitation"])
+        self.assertEqual(gap["trial_count"], 4)
+
+        trials = build_condition_trials(plan)["full"]
+        spk_summary = analyze_speakers(trials, scores, threshold_eer=0.60, threshold_far_1=0.60)
+        self.assertEqual(spk_summary["worst_speakers"][0]["speaker"], "0644")
+        self.assertEqual(spk_summary["worst_speakers"][0]["fn_at_far_1"], 2)
+        self.assertEqual(spk_summary["total_fn_at_far_1"], 2)
+        self.assertAlmostEqual(spk_summary["top3_fn_share_at_far_1"], 1.0)
+
+    def test_models_include_b_and_d_and_report_revision_preserves_first_run(self):
+        self.assertEqual(
+            MODELS["B"], "3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx"
+        )
+        self.assertEqual(MODELS["D"], "wespeaker_en_voxceleb_CAM++.onnx")
+        self.assertEqual(NUM_THREADS, 1)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            results_dir = Path(tmp)
+            original_report = results_dir / "burmese_benchmark_report.md"
+            original_report.write_text("# First Run Report\n", encoding="utf-8")
+            original_json = results_dir / "model-A.json"
+            original_json.write_text('{"first_run": true}\n', encoding="utf-8")
+
+            sample_payload = {
+                "model_id": "B",
+                "model_file": MODELS["B"],
+                "model_bytes": 123,
+                "model_sha256": "53cab20b" + "0" * 56,
+                "model_load_seconds": 0.5,
+                "num_threads": 1,
+                "rss_before_mb": 50.0,
+                "rss_after_load_mb": 100.0,
+                "rss_increase_mb": 50.0,
+                "rss_after_runs_mb": 120.0,
+                "speaker_count": 2,
+                "dataset_audio_files": 4,
+                "latency_2_to_4_seconds": {
+                    "count": 4,
+                    "num_threads": 1,
+                    "includes_fbank_in_total": True,
+                    "feature_p50_ms": 5.0,
+                    "feature_p95_ms": 8.0,
+                    "model_p50_ms": 40.0,
+                    "model_p95_ms": 60.0,
+                    "total_p50_ms": 45.0,
+                    "total_p95_ms": 68.0,
+                    "p50_ms": 45.0,
+                    "p95_ms": 68.0,
+                },
+                "cross_clip_gap": {
+                    "has_session_metadata": False,
+                    "limitation": "enrolment and test come from the same session; real use will be harder.",
+                    "trial_count": 2,
+                    "mean_genuine_cosine": 0.85,
+                    "order_gap_pearson_r": 0.01,
+                    "hash_gap_pearson_r": -0.02,
+                    "near_order_half_mean_cosine": 0.85,
+                    "far_order_half_mean_cosine": 0.85,
+                    "near_hash_half_mean_cosine": 0.85,
+                    "far_hash_half_mean_cosine": 0.85,
+                },
+                "condition_metrics": {
+                    "full": {
+                        "speakers": 2,
+                        "genuine_trials": 2,
+                        "impostor_trials": 2,
+                        "eer": 0.05,
+                        "frr_far_1": 0.1,
+                        "frr_far_2": 0.05,
+                        "bootstrap": {
+                            "eer_95_ci": [0.01, 0.09],
+                            "frr_far_1_95_ci": [0.02, 0.18],
+                            "frr_far_2_95_ci": [0.01, 0.10],
+                            "speaker_resamples": 1000,
+                        },
+                        "speaker_analysis": {
+                            "total_fn_at_eer": 1,
+                            "total_fn_at_far_1": 1,
+                            "top3_fn_share_at_eer": 1.0,
+                            "top3_fn_share_at_far_1": 1.0,
+                            "worst_speakers": [
+                                {
+                                    "speaker": "0644",
+                                    "genuine_trials": 1,
+                                    "mean_genuine": 0.42,
+                                    "min_genuine": 0.42,
+                                    "p10_genuine": 0.42,
+                                    "fn_at_eer": 1,
+                                    "fn_at_far_1": 1,
+                                    "frr_at_far_1": 1.0,
+                                }
+                            ],
+                            "worst_by_mean_genuine": [
+                                {
+                                    "speaker": "0644",
+                                    "genuine_trials": 1,
+                                    "mean_genuine": 0.42,
+                                    "min_genuine": 0.42,
+                                    "p10_genuine": 0.42,
+                                    "fn_at_eer": 1,
+                                    "fn_at_far_1": 1,
+                                    "frr_at_far_1": 1.0,
+                                }
+                            ],
+                        },
+                    }
+                },
+            }
+            (results_dir / "model-B-r2.json").write_text(
+                json.dumps(sample_payload), encoding="utf-8"
+            )
+            revision_path = _write_markdown_report(results_dir, revision="r2")
+
+            self.assertEqual(revision_path.name, "burmese_benchmark_report_r2.md")
+            self.assertEqual(original_report.read_text(encoding="utf-8"), "# First Run Report\n")
+            self.assertEqual(original_json.read_text(encoding="utf-8"), '{"first_run": true}\n')
+            report_text = revision_path.read_text(encoding="utf-8")
+            self.assertIn("95% CI", report_text)
+            self.assertIn("num_threads=1", report_text)
+            self.assertIn("fbank", report_text)
+            self.assertIn("same session", report_text)
+            self.assertIn("0644", report_text)
 
 
 class SubsetSelectionTests(unittest.TestCase):
