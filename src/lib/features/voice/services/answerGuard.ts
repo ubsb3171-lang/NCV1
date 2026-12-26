@@ -1,6 +1,26 @@
 const MAX_TAG_LENGTH = 80;
 const CLOSERS: Record<string, string> = { '[': ']', '(': ')', '<': '>' };
 const LEADING_ARTIFACTS = /^[\s,.;:!?၊။၊!?…]+/u;
+const EXACT_MARKERS = new Set([
+  'interrupted',
+  'interrupted by user',
+  'interrupted by the user',
+  'cut off',
+  'cut_off',
+]);
+const SHORT_NOISE_WORDS = new Set([
+  'noise',
+  'music',
+  'silence',
+  'inaudible',
+  'laughs',
+  'laugh',
+  'laughter',
+  'applause',
+]);
+const SOUND_OF_NOISE = /^sounds?\s+of\s+([a-z]+)$/u;
+const OVERHEARD_MARKER = /^overheard(?:\s*[,:\-\u2013\u2014].*)?$/u;
+const ROLE_PREFIX_MARKER = /^(?:system|user|assistant|nova)\s*:.+/u;
 
 export interface AnswerGuard {
   push(chunk: string): string;
@@ -15,29 +35,29 @@ export function createAnswerGuard(): AnswerGuard {
   let lastOutputChar = '';
   let finished = false;
 
+  function normalizeSegment(segment: string): string {
+    return segment
+      .trim()
+      .toLowerCase()
+      .replace(/\s+/gu, ' ')
+      .replace(/[.!?…]+$/u, '')
+      .trim();
+  }
+
   function isDenied(segment: string): boolean {
-    const normalized = segment.trim().toLowerCase();
-    if (
-      normalized === 'interrupted' ||
-      normalized === 'interrupted by user' ||
-      normalized === 'interrupted by the user' ||
-      normalized === 'cut off' ||
-      normalized === 'cut_off' ||
-      normalized === 'noise' ||
-      normalized === 'music' ||
-      normalized === 'silence' ||
-      normalized === 'inaudible' ||
-      normalized === 'laughs' ||
-      normalized === 'laugh' ||
-      normalized === 'laughter' ||
-      normalized === 'applause'
-    ) {
+    const normalized = normalizeSegment(segment);
+    if (!normalized) return false;
+    if (EXACT_MARKERS.has(normalized) || SHORT_NOISE_WORDS.has(normalized)) {
       return true;
     }
-    if (normalized === 'overheard' || /^overheard\s*,.+$/u.test(normalized)) {
+    const soundMatch = SOUND_OF_NOISE.exec(normalized);
+    if (soundMatch && SHORT_NOISE_WORDS.has(soundMatch[1])) {
       return true;
     }
-    return /^(?:system|user|assistant|nova)\s*:.+/u.test(normalized);
+    if (OVERHEARD_MARKER.test(normalized)) {
+      return true;
+    }
+    return ROLE_PREFIX_MARKER.test(normalized);
   }
 
   function emit(text: string, output: string[]): void {

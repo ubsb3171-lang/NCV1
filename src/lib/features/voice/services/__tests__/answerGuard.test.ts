@@ -30,10 +30,17 @@ describe('answerGuard', () => {
 
   it.each([
     ['[interrupted]', 'interrupted'],
+    ['[Interrupted by the user.]', 'interrupted with trailing period'],
+    ['[interrupted  by   the   user!]', 'interrupted with extra spaces and bang'],
+    ['[interrupted by the user…]', 'interrupted with ellipsis'],
     ['[interrupted by the user]', 'interrupted by the user'],
     ['(cut off)', 'cut off'],
     ['[cut_off]', 'cut_off'],
     ['<overheard, not addressed to you>', 'overheard'],
+    ['[overheard — not addressed to you]', 'overheard em dash'],
+    ['[overheard – not addressed to you]', 'overheard en dash'],
+    ['[overheard - not addressed to you]', 'overheard hyphen'],
+    ['[overheard: not addressed to you]', 'overheard colon'],
     ['[noise]', 'noise'],
     ['(music)', 'music'],
     ['<silence>', 'silence'],
@@ -41,6 +48,9 @@ describe('answerGuard', () => {
     ['[laughs]', 'laughs'],
     ['[laughter]', 'laughter'],
     ['(applause)', 'applause'],
+    ['[sound of laughter]', 'sound of laughter'],
+    ['[sounds of applause!]', 'sounds of applause'],
+    ['(sound of music)', 'sound of music'],
     ['[system: no access]', 'system: no access'],
     ['(user: please confirm)', 'user: please confirm'],
     ['<assistant: final answer>', 'assistant: final answer'],
@@ -49,11 +59,24 @@ describe('answerGuard', () => {
     expect(run([`Before ${segment} after`])).toBe('Before after');
   });
 
+  it('matches the K1 reviewer probes and multi-chunk splits', () => {
+    expect(run(['Hello [Interrupted by the user.] world'])).toBe('Hello world');
+    expect(run(['Hello [Inter', 'rupted by ', 'the user.]', ' world'])).toBe('Hello world');
+    expect(run(['[overheard — not addressed to you] hi'])).toBe('hi');
+    expect(run(['[over', 'heard — not', ' addressed to you] ', 'hi'])).toBe('hi');
+    expect(run(['[overheard: not addressed to you] hi'])).toBe('hi');
+    expect(run(['[overheard:', ' not addressed', ' to you] hi'])).toBe('hi');
+    expect(run(['Sure [sound of laughter] OK'])).toBe('Sure OK');
+    expect(run(['Sure [sound ', 'of ', 'laughter] OK'])).toBe('Sure OK');
+  });
+
   it.each([
     'Open Settings (operating system level) and restart.',
     'Use the [user] field to log in.',
     'Call Nova (assistant) now',
     'လက်ရှိ (system) သုံးပါ',
+    'Read array[0] and call f(x) next.',
+    'The [sound of rain] and [sounds of traffic] stay.',
   ])('preserves legitimate words in bracketed segments: %s', (answer) => {
     expect(run([answer])).toBe(answer);
   });
