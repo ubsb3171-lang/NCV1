@@ -1,3 +1,5 @@
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -155,6 +157,26 @@ class SubsetSelectionTests(unittest.TestCase):
             self.assertEqual(FakeRemoteZip.read_calls.get("bur_1111_a.wav"), None)
             self.assertEqual(FakeRemoteZip.read_calls.get("bur_1111_b.wav"), 2)
             self.assertEqual((audio_dir / "bur_1111_b.wav").read_bytes(), b"WAV!!")
+
+    def test_import_and_help_succeed_without_remotezip_or_requests(self):
+        script_dir = Path(__file__).resolve().parent
+        probe = (
+            "import sys; "
+            "sys.modules['remotezip'] = None; "
+            "sys.modules['requests'] = None; "
+            "import bench_burmese, fetch_slr80_subset; "
+            "sys.argv = ['bench_burmese.py', '--help']; "
+            "bench_burmese.main()"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-c", probe],
+            cwd=str(script_dir),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+        self.assertIn("--model-id", proc.stdout)
 
 
 if __name__ == "__main__":

@@ -14,10 +14,11 @@ import time
 import zipfile
 import zlib
 from pathlib import Path
-from typing import BinaryIO, Iterable
+from typing import TYPE_CHECKING, BinaryIO, Iterable
 
-import requests
-from remotezip import RemoteZip
+if TYPE_CHECKING:
+    import requests
+    from remotezip import RemoteZip
 
 PRIMARY_URL = "https://openslr.elda.org/resources/80/my_mm_female.zip"
 FALLBACK_URL = "https://openslr.trmal.net/resources/80/my_mm_female.zip"
@@ -128,8 +129,10 @@ def _read_from_partial_zip(stream: BinaryIO, part_size: int, info: zipfile.ZipIn
 
 
 def _open_remote_zip(
-    url: str, timeout: float, session: requests.Session | None = None
-) -> RemoteZip:
+    url: str, timeout: float, session: "requests.Session | None" = None
+) -> "RemoteZip":
+    from remotezip import RemoteZip
+
     if session is None:
         return RemoteZip(url, timeout=timeout)
     return RemoteZip(url, session=session, timeout=timeout)
@@ -229,6 +232,8 @@ def fetch_subset(
             part_stream.close()
 
     if pending:
+        import requests
+
         start_mirror_index = urls.index(active_url) if active_url in urls else 0
         lock = threading.Lock()
         thread_local = threading.local()

@@ -32,6 +32,8 @@ python scripts/replay/replay_flight_recorder.py --recording-dir /path/to/recordi
 
 The owner must provide Burmese/English/mixed recordings. No public English dataset is used for the verdict.
 
+`remotezip` (listed in `scripts/spk-spike/requirements.txt`) is a **dev-only** requirement used solely by `fetch_slr80_subset.py` when downloading the SLR80 subset; unit tests (`test_bench_burmese.py`) and `bench_burmese.py --help` do not require it at import time.
+
 Development recordings are grouped into date folders using UTC, not the computer's local time zone.
 
 ## Manifest and roles
