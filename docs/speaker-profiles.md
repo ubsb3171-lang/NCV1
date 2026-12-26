@@ -179,7 +179,8 @@ recordings. They are not measured performance claims.
 | Other recognition cosine                                   |                  0.80 |
 | Candidate promotion cosine                                 |                  0.84 |
 | Owner refinement cosine                                    |                  0.86 |
-| Grey-zone lower cosine                                     |                  0.65 |
+| Other grey-zone lower cosine                               |                  0.65 |
+| Owner grey-zone lower cosine                               |                  0.60 |
 | Minimum classification voiced time                         |                500 ms |
 | Minimum enrollment voiced time                             |             15,000 ms |
 | Minimum enrollment clips                                   |                     3 |

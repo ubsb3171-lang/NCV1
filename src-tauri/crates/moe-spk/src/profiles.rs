@@ -10,6 +10,7 @@ pub struct ProfileConfig {
     pub candidate_match: f32,
     pub refine_match: f32,
     pub grey_zone_floor: f32,
+    pub owner_grey_zone_floor: f32,
     pub min_classify_voiced_ms: u32,
     pub min_owner_voiced_ms: u32,
     pub min_owner_clips: usize,
@@ -38,6 +39,7 @@ impl Default for ProfileConfig {
             candidate_match: 0.84,
             refine_match: 0.86,
             grey_zone_floor: 0.65,
+            owner_grey_zone_floor: 0.60,
             min_classify_voiced_ms: 500,
             min_owner_voiced_ms: 15_000,
             min_owner_clips: 3,
@@ -407,7 +409,7 @@ impl Profiles {
             if similarity >= self.config.owner_match {
                 return ProfileLabel::Owner { similarity };
             }
-            if similarity >= self.config.grey_zone_floor {
+            if similarity >= self.config.owner_grey_zone_floor {
                 return ProfileLabel::Unknown {
                     reason: UnknownReason::GreyZone,
                 };
@@ -798,6 +800,27 @@ mod tests {
         let result = candidate(&mut profiles, &[angle, (1.0 - angle * angle).sqrt()]);
         assert_eq!(
             result,
+            ProfileLabel::Unknown {
+                reason: UnknownReason::GreyZone
+            }
+        );
+        assert_eq!(profiles.candidate_count(), 0);
+        assert_eq!(profiles.other_count(), 0);
+    }
+
+    #[test]
+    fn owner_vector_does_not_become_a_phantom_other() {
+        let mut profiles = enrolled(ProfileConfig::default());
+        let cosine = 0.64f32;
+        let vector = [cosine, (1.0 - cosine * cosine).sqrt()];
+        assert_eq!(
+            candidate(&mut profiles, &vector),
+            ProfileLabel::Unknown {
+                reason: UnknownReason::GreyZone
+            }
+        );
+        assert_eq!(
+            candidate(&mut profiles, &vector),
             ProfileLabel::Unknown {
                 reason: UnknownReason::GreyZone
             }
