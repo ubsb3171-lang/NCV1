@@ -32,6 +32,15 @@ pub struct SpeakerState {
     model_override: Option<PathBuf>,
     owner_path: PathBuf,
     inner: Arc<Mutex<SpeakerInner>>,
+    model_hash_cache: Arc<Mutex<Option<ModelHashCache>>>,
+}
+
+#[derive(Clone, Debug)]
+struct ModelHashCache {
+    path: PathBuf,
+    size: u64,
+    modified: SystemTime,
+    hash: String,
 }
 
 struct SpeakerInner {
@@ -114,6 +123,7 @@ pub fn init<R: Runtime>(app: &tauri::App<R>) -> Result<(), Box<dyn std::error::E
             profiles,
             owner_record,
         })),
+        model_hash_cache: Arc::default(),
     });
     Ok(())
 }
@@ -165,31 +175,22 @@ impl SpeakerState {
                 None
             }
         };
-        let mut inner = self
-            .inner
-            .lock()
-            .map_err(|_| "speaker state is unavailable".to_owned())?;
-        let mut hash = model_path
+        let hash = model_path
             .as_deref()
-            .and_then(|path| match model_sha256(path) {
+            .and_then(|path| match self.cached_model_hash(path) {
                 Ok(hash) => Some(hash),
                 Err(error) => {
                     log::error!("Could not inspect speaker model: {error}");
                     None
                 }
             });
-        let model_installed = match self.ensure_embedder(&mut inner, model_path.as_deref()) {
-            Ok(embedder) => {
-                hash = Some(embedder.model_sha256().to_owned());
-                true
-            }
-            Err(error) => {
-                if model_path.is_some() {
-                    log::error!("Speaker model is unavailable: {error}");
-                }
-                false
-            }
-        };
+        let model_installed = hash
+            .as_deref()
+            .is_some_and(|hash| model_is_installed(hash, !cfg!(debug_assertions)));
+        let inner = self
+            .inner
+            .lock()
+            .map_err(|_| "speaker state is unavailable".to_owned())?;
         let owner_record = inner.owner_record.as_ref();
         let needs_reenroll =
             owner_record.is_some_and(|owner| owner_needs_reenroll(owner, hash.as_deref()));
@@ -200,6 +201,73 @@ impl SpeakerState {
             owner_name: owner_record.map(|owner| owner.name.clone()),
             needs_reenroll,
         })
+    }
+
+    fn cached_model_hash(&self, path: &Path) -> Result<String, String> {
+        let metadata = fs::metadata(path).map_err(|error| {
+            format!(
+                "could not inspect speaker model {}: {error}",
+                path.display()
+            )
+        })?;
+        if !metadata.is_file() {
+            return Err(format!(
+                "speaker model path is not a file: {}",
+                path.display()
+            ));
+        }
+        let modified = metadata
+            .modified()
+            .map_err(|error| format!("could not read speaker model timestamp: {error}"))?;
+        let size = metadata.len();
+        let mut cache = self
+            .model_hash_cache
+            .lock()
+            .map_err(|_| "speaker model hash cache is unavailable".to_owned())?;
+        cached_model_hash(&mut cache, path, size, modified, || model_sha256(path))
+    }
+
+    fn delete_owner_sync(&self) -> Result<(), String> {
+        self.delete_owner_sync_with(|path| fs::remove_file(path))
+    }
+
+    fn delete_owner_sync_with(
+        &self,
+        remove_file: impl FnOnce(&Path) -> std::io::Result<()>,
+    ) -> Result<(), String> {
+        let mut inner = self
+            .inner
+            .lock()
+            .map_err(|_| "speaker state is unavailable".to_owned())?;
+        match remove_file(&self.owner_path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("could not delete owner profile: {error}")),
+        }
+        inner.profiles = Profiles::with_defaults();
+        inner.owner_record = None;
+        inner.embedder = None;
+        inner.loaded_model_path = None;
+        Ok(())
+    }
+
+    fn reset_call_sync(&self) -> Result<(), String> {
+        self.inner
+            .lock()
+            .map_err(|_| "speaker state is unavailable".to_owned())?
+            .profiles
+            .reset_call();
+        Ok(())
+    }
+
+    fn unload_sync(&self) -> Result<(), String> {
+        let mut inner = self
+            .inner
+            .lock()
+            .map_err(|_| "speaker state is unavailable".to_owned())?;
+        inner.embedder = None;
+        inner.loaded_model_path = None;
+        Ok(())
     }
 
     fn enroll_sync(
@@ -398,59 +466,25 @@ pub async fn spk_classify(
 #[tauri::command]
 pub async fn spk_reset_call(state: State<'_, SpeakerState>) -> Result<(), String> {
     let state = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let model_path = state.resolve_model_path()?;
-        let mut inner = state
-            .inner
-            .lock()
-            .map_err(|_| "speaker state is unavailable".to_owned())?;
-        state.ensure_embedder(&mut inner, model_path.as_deref())?;
-        inner.profiles.reset_call();
-        Ok(())
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    tauri::async_runtime::spawn_blocking(move || state.reset_call_sync())
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
 pub async fn spk_delete_owner(state: State<'_, SpeakerState>) -> Result<(), String> {
     let state = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let mut inner = state
-            .inner
-            .lock()
-            .map_err(|_| "speaker state is unavailable".to_owned())?;
-        let model_path = state.resolve_model_path()?;
-        state.ensure_embedder(&mut inner, model_path.as_deref())?;
-        match fs::remove_file(&state.owner_path) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(format!("could not delete owner profile: {error}")),
-        }
-        inner.profiles = Profiles::with_defaults();
-        inner.owner_record = None;
-        Ok(())
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    tauri::async_runtime::spawn_blocking(move || state.delete_owner_sync())
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
 pub async fn spk_unload(state: State<'_, SpeakerState>) -> Result<(), String> {
     let state = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let mut inner = state
-            .inner
-            .lock()
-            .map_err(|_| "speaker state is unavailable".to_owned())?;
-        let model_path = state.resolve_model_path()?;
-        state.ensure_embedder(&mut inner, model_path.as_deref())?;
-        inner.embedder = None;
-        inner.loaded_model_path = None;
-        Ok(())
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    tauri::async_runtime::spawn_blocking(move || state.unload_sync())
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 fn required_header<'a>(request: &'a Request<'_>, name: &str) -> Result<&'a str, String> {
@@ -619,6 +653,37 @@ fn owner_needs_reenroll(record: &OwnerProfileRecord, current_model_sha256: Optio
     current_model_sha256.is_some_and(|sha256| record.model_sha256 != sha256)
 }
 
+fn model_is_installed(model_sha256: &str, release_build: bool) -> bool {
+    moe_spk::embedder::check_model_ship_gate(
+        model_sha256,
+        release_build,
+        moe_spk::embedder::APPROVED_SHIP_MODELS,
+    )
+    .is_ok()
+}
+
+fn cached_model_hash(
+    cache: &mut Option<ModelHashCache>,
+    path: &Path,
+    size: u64,
+    modified: SystemTime,
+    read_hash: impl FnOnce() -> Result<String, String>,
+) -> Result<String, String> {
+    if let Some(entry) = cache.as_ref() {
+        if entry.path == path && entry.size == size && entry.modified == modified {
+            return Ok(entry.hash.clone());
+        }
+    }
+    let hash = read_hash()?;
+    *cache = Some(ModelHashCache {
+        path: path.to_owned(),
+        size,
+        modified,
+        hash: hash.clone(),
+    });
+    Ok(hash)
+}
+
 fn require_owner_model_match(
     record: &OwnerProfileRecord,
     current_model_sha256: &str,
@@ -721,6 +786,164 @@ mod tests {
         }
     }
 
+    fn test_state(directory: &Path, model_path: Option<PathBuf>) -> SpeakerState {
+        let owner_path = directory.join(OWNER_DIRECTORY).join(OWNER_FILE);
+        let record = test_record(&"a".repeat(64));
+        write_owner_record(&owner_path, &record).unwrap();
+        let mut profiles = Profiles::with_defaults();
+        profiles
+            .restore_owner(&record.name, record.centroid.clone())
+            .unwrap();
+        SpeakerState {
+            model_directory: directory.join(MODEL_DIRECTORY),
+            model_override: model_path,
+            owner_path,
+            inner: Arc::new(Mutex::new(SpeakerInner {
+                embedder: None,
+                loaded_model_path: None,
+                profiles,
+                owner_record: Some(record),
+            })),
+            model_hash_cache: Arc::default(),
+        }
+    }
+
+    #[test]
+    fn owner_can_be_deleted_without_a_model() {
+        let directory = temporary_directory();
+        let state = test_state(&directory, None);
+        state.delete_owner_sync().unwrap();
+        assert!(!state.owner_path.exists());
+        let inner = state.inner.lock().unwrap();
+        assert!(inner.owner_record.is_none());
+        assert!(!inner.profiles.owner_enrolled());
+        assert!(inner.embedder.is_none());
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn owner_can_be_deleted_when_the_installed_model_is_release_refused() {
+        let directory = temporary_directory();
+        let model_path = directory.join("not-approved.onnx");
+        fs::write(&model_path, b"not an approved model").unwrap();
+        let hash = moe_spk::embedder::model_sha256(&model_path).unwrap();
+        assert!(moe_spk::embedder::check_model_ship_gate(
+            &hash,
+            true,
+            moe_spk::embedder::APPROVED_SHIP_MODELS
+        )
+        .is_err());
+        let state = test_state(&directory, Some(model_path));
+        state.delete_owner_sync().unwrap();
+        assert!(!state.owner_path.exists());
+        assert!(state.inner.lock().unwrap().owner_record.is_none());
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn deleting_an_already_absent_owner_is_ok() {
+        let directory = temporary_directory();
+        let state = test_state(&directory, None);
+        fs::remove_file(&state.owner_path).unwrap();
+        state.delete_owner_sync().unwrap();
+        assert!(state.inner.lock().unwrap().owner_record.is_none());
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn reset_and_unload_succeed_without_a_model_or_loading_one() {
+        let directory = temporary_directory();
+        let state = test_state(&directory, None);
+        state.reset_call_sync().unwrap();
+        state.unload_sync().unwrap();
+        let inner = state.inner.lock().unwrap();
+        assert!(inner.embedder.is_none());
+        assert_eq!(inner.profiles.owner_name(), Some("owner-parker"));
+        assert!(inner.owner_record.is_some());
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn status_reports_an_existing_gate_eligible_file_without_loading_onnx() {
+        let directory = temporary_directory();
+        let model_path = directory.join("model.onnx");
+        fs::write(&model_path, b"test file; status checks path and gate only").unwrap();
+        let state = test_state(&directory, Some(model_path.clone()));
+        let status = state.status_sync().unwrap();
+        let hash = moe_spk::embedder::model_sha256(&model_path).unwrap();
+        let expected_installed = moe_spk::embedder::check_model_ship_gate(
+            &hash,
+            !cfg!(debug_assertions),
+            moe_spk::embedder::APPROVED_SHIP_MODELS,
+        )
+        .is_ok();
+        assert_eq!(status.model_installed, expected_installed);
+        assert_eq!(status.model_sha256.as_deref(), Some(hash.as_str()));
+        assert!(status.owner_enrolled);
+        assert_eq!(status.owner_name.as_deref(), Some("owner-parker"));
+        assert!(state.inner.lock().unwrap().embedder.is_none());
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn status_keeps_owner_details_without_a_model_and_does_not_load() {
+        let directory = temporary_directory();
+        let state = test_state(&directory, None);
+        let status = state.status_sync().unwrap();
+        assert!(!status.model_installed);
+        assert!(status.model_sha256.is_none());
+        assert!(status.owner_enrolled);
+        assert_eq!(status.owner_name.as_deref(), Some("owner-parker"));
+        assert!(!status.needs_reenroll);
+        assert!(state.inner.lock().unwrap().embedder.is_none());
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn status_hash_cache_reads_file_once_for_unchanged_metadata() {
+        let mut cache = None;
+        let path = Path::new("cached-model.onnx");
+        let modified = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(123);
+        let reads = std::cell::Cell::new(0);
+        let first = cached_model_hash(&mut cache, path, 42, modified, || {
+            reads.set(reads.get() + 1);
+            Ok("hash-a".into())
+        })
+        .unwrap();
+        let second = cached_model_hash(&mut cache, path, 42, modified, || {
+            reads.set(reads.get() + 1);
+            Ok("hash-b".into())
+        })
+        .unwrap();
+        assert_eq!(first, "hash-a");
+        assert_eq!(second, "hash-a");
+        assert_eq!(reads.get(), 1);
+    }
+
+    #[test]
+    fn status_marks_an_unapproved_model_uninstalled_in_release_kind() {
+        assert!(!model_is_installed("unapproved-sha256", true));
+    }
+
+    #[test]
+    fn failed_owner_file_removal_keeps_in_memory_profile_consistent() {
+        let directory = temporary_directory();
+        let state = test_state(&directory, None);
+        let expected = state.owner_path.clone();
+        let error = std::io::Error::new(std::io::ErrorKind::PermissionDenied, "test denial");
+        assert!(state
+            .delete_owner_sync_with(|path| {
+                assert_eq!(path, expected);
+                Err(error)
+            })
+            .is_err());
+        assert!(state.owner_path.exists());
+        let inner = state.inner.lock().unwrap();
+        assert!(inner.owner_record.is_some());
+        assert_eq!(inner.profiles.owner_name(), Some("owner-parker"));
+        fs::remove_dir_all(directory).unwrap();
+    }
+
     #[test]
     fn owner_profile_round_trips_and_model_hash_mismatch_is_detected() {
         let directory = temporary_directory();
@@ -781,6 +1004,7 @@ mod tests {
                 profiles: Profiles::with_defaults(),
                 owner_record: None,
             })),
+            model_hash_cache: Arc::default(),
         };
         let status = state.status_sync().unwrap();
         assert!(!status.model_installed);
