@@ -1,15 +1,16 @@
 # Speaker model decision
 
-## Stage 1 decision
+## Model A approval
 
-**No model selected; Stage 2 is blocked by the license gate.** None of the
-candidate artifacts has sufficiently clear, model-specific permission for
-commercial redistribution of the weights together with the training-data
-terms. No model file is installed or committed.
+Model A,
+`3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx`, SHA-256
+`e6af4d4c444f3dab01d991bb9b7d5af98eb979e329f6c8880a19d5553561ed25`, is
+approved by the owner for the release gate: **licence cleared per owner after
+legal consultation, 2026-12-26**. The 200k-speaker training data provenance
+is not disclosed. No model file is committed or bundled.
 
-The review is limited to the five candidates named in the request. A model
-card's code or repository license is not treated as proof that the weights and
-training data may be redistributed in a closed-source installer.
+Source:
+https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx
 
 ## Feature compatibility claim
 
@@ -143,17 +144,9 @@ other-speaker candidates/profiles but retains the owner; `spk_delete_owner`
 removes the persisted owner.
 
 The crate's debug loader is lazy at its call site and accepts a development
-model selected by path. Release loading refuses every hash until its SHA-256 is
-explicitly added to the empty `APPROVED_SHIP_MODELS` list. No
+model selected by path. Release loading accepts only Model A's SHA-256 in
+`APPROVED_SHIP_MODELS`; every other hash is rejected. No
 `resources/models/spk` glob is needed or allowed by this implementation.
-
-## Implementation status
-
-The pure-Rust profile engine, `moe-spk` crate and Tauri backend are implemented.
-The release shipping gate remains closed because the approved SHA list is
-empty. The backend does not load models at startup, and per-call other-speaker
-profiles remain in memory only. No UI, frontend wiring or bundled speaker
-model is included.
 
 ## Profile engine
 
@@ -258,10 +251,21 @@ p95, and prints load time plus RSS before load, after load, after runs and after
 unload. The locally installed Model A was measured on 2026-12-26; the
 2-thread total p95 maxima were 57.31 ms for 2 s, 86.76 ms for 4 s and
 162.41 ms for 8 s. The 8 s p95 exceeded the 150 ms target in two of three
-runs, so a 4 s embedded-audio cap is proposed for later measurement, but the
-default remains unchanged. On the 20-speaker SLR80 run, full audio EER was
-0.000204 and first-4-second EER was 0.0, so the proposed cap did not degrade
-accuracy in that data; the 4 s condition is the measured accuracy comparison.
+runs, so classification audio is capped at 4 s. On the 20-speaker SLR80 run,
+full audio EER was 0.000204 and first-4-second EER was 0.0, so the 4 s cap
+did not degrade accuracy in that data; the 4 s condition is the measured
+accuracy comparison.
+
+One-thread measurements on the current Windows machine were:
+
+| Audio | Run 1 p50/p95      | Run 2 p50/p95      | Run 3 p50/p95      | Median p50/p95     |
+| ----- | ------------------ | ------------------ | ------------------ | ------------------ |
+| 2 s   | 32.07 / 45.73 ms   | 33.41 / 42.81 ms   | 31.24 / 34.45 ms   | 32.07 / 42.81 ms   |
+| 4 s   | 273.39 / 508.05 ms | 60.43 / 75.44 ms   | 57.35 / 75.98 ms   | 60.43 / 75.98 ms   |
+| 8 s   | 614.53 / 926.28 ms | 117.73 / 138.68 ms | 138.10 / 193.73 ms | 138.10 / 193.73 ms |
+
+The 8 s p95 exceeds 150 ms, so classification audio is capped at 4 s. The
+enrollment path remains at 20 s.
 
 The reproducible profile evaluator accepts injected embedding rows from stdin
 or an input JSON file and writes the report to stdout or an output JSON file:
@@ -273,8 +277,9 @@ cargo run --release --features dev-models --manifest-path src-tauri\crates\moe-s
 Each row has `speaker`, `role`, `source`, `split`, `durationS`, and
 `embedding`. The report uses speaker-disjoint two-fold calibration, keeps
 length buckets for 2 s, 4 s and full clips, reports Wilson intervals and EER,
-and records one `owner-recorder` row without exposing embeddings. A processed
-owner-recorder manifest can be generated with:
+and records one `owner-recorder` row without exposing embeddings. Set
+`currentThreshold` in the input to evaluate the current threshold; it defaults
+to `0.80`. A processed owner-recorder manifest can be generated with:
 
 ```powershell
 python scripts\replay\make_silero_manifest.py --recording-dir "C:\path\to\recording-day" --output silero_manifest.json
@@ -288,28 +293,43 @@ a development SHA, that file must also include `family=3dspeaker-campplus` or
 The `moe-spk` crate includes one-thread ONNX loading, normalized embedding
 output, input bounds, and explicit unload. Synthetic embedding parity,
 SLR80 profile evaluation, and latency/RSS measurements were run against the
-locally installed model. `APPROVED_SHIP_MODELS` remains empty: the embedder
-rejects every release model unless its SHA-256 is later added after the owner
-has resolved licensing.
+locally installed model. `APPROVED_SHIP_MODELS` contains only Model A's
+SHA-256. Other hashes are rejected by release builds.
+
+The real Model A SLR80 profile_eval run used the current owner threshold
+`0.80`. Scores below are mean / p50 / p95; FRR and FAR are at the current
+threshold. Proposed thresholds are based on a 1% FAR target and are not applied.
+
+| Clip | Same-speaker score       | Different-speaker score  | Current FRR / FAR | Proposed threshold | Proposed FRR / FAR |
+| ---- | ------------------------ | ------------------------ | ----------------- | ------------------ | ------------------ |
+| 2 s  | 0.7180 / 0.7277 / 0.8250 | 0.3043 / 0.3027 / 0.4626 | 0.84170 / 0.00000 | 0.52921            | 0.00772 / 0.00987  |
+| 4 s  | 0.8302 / 0.8362 / 0.8930 | 0.3307 / 0.3250 / 0.4898 | 0.24215 / 0.00000 | 0.54451            | 0.00000 / 0.00997  |
+| Full | 0.8566 / 0.8649 / 0.9144 | 0.3454 / 0.3400 / 0.5020 | 0.10039 / 0.00000 | 0.55324            | 0.00000 / 0.00987  |
+
+The 2 s proposal is only a measured candidate; no threshold change is made
+until the owner approves it.
 
 ## M5 verification record
 
-The local `feat/moe-spk` branch contains M0 through M4 at commits
-`b47e69a`, `b030da1`, `2257100`, `8c06db2`, and `5f06c9e`. No model hash has
-been added to `APPROVED_SHIP_MODELS`, and no push was performed.
+The local `feat/moe-spk` branch contains the M0-M5 work and has not been
+pushed.
 
-| Check                       | Command                                                           | Result                              |
-| --------------------------- | ----------------------------------------------------------------- | ----------------------------------- |
-| Frontend tests              | `pnpm vitest run`                                                 | 61 files / 668 tests passed         |
-| Svelte diagnostics          | `pnpm svelte-check`                                               | 0 errors / 0 warnings               |
-| Tauri Rust tests            | `cargo test`                                                      | 37 tests passed                     |
-| Tauri Rust lint             | `cargo clippy --all-targets -- -D warnings`                       | clean                               |
-| Speaker-spike Python        | `python -m unittest` in `scripts/spk-spike`                       | 21 tests passed                     |
-| Replay Python               | `python -m unittest` in `scripts/replay`                          | 5 tests passed                      |
-| `moe-spk` tests             | `cargo test --features dev-models --all-targets`                  | 33 tests passed                     |
-| `moe-spk` lint              | `cargo clippy --features dev-models --all-targets -- -D warnings` | clean                               |
-| App feature gate            | `pnpm check:ship-gate`                                            | `dev-models` absent from app graph  |
-| Real-model embedding parity | `python scripts/spk-parity/check_embedding.py`                    | cosine `1.000000000`, dimension 192 |
+| Check                       | Command                                                                                   | Result                              |
+| --------------------------- | ----------------------------------------------------------------------------------------- | ----------------------------------- |
+| Frontend tests              | `pnpm vitest run`                                                                         | 61 files / 668 tests passed         |
+| Svelte diagnostics          | `pnpm svelte-check`                                                                       | 0 errors / 0 warnings               |
+| Tauri Rust tests            | `cargo test`                                                                              | 39 tests passed                     |
+| Tauri Rust lint             | `cargo clippy --all-targets -- -D warnings`                                               | clean                               |
+| Speaker-spike Python        | `python -m unittest` in `scripts/spk-spike`                                               | 21 tests passed                     |
+| Replay Python               | `python -m unittest` in `scripts/replay`                                                  | 5 tests passed                      |
+| `moe-spk` tests             | `cargo test --features dev-models --all-targets`                                          | 34 tests passed                     |
+| `moe-spk` lint              | `cargo clippy --features dev-models --all-targets -- -D warnings`                         | clean                               |
+| App feature gate            | `pnpm check:ship-gate`                                                                    | `dev-models` absent from app graph  |
+| Real-model embedding parity | `python scripts/spk-parity/check_embedding.py`                                            | cosine `1.000000000`, dimension 192 |
+| Model-independent lifecycle | `cargo test model_independent_commands_work_without_a_model_and_with_an_unapproved_model` | 1 test passed                       |
+| Classification 4 s cap      | `cargo test classification_audio_is_capped_at_four_seconds_but_enrollment_is_not`         | 1 test passed                       |
+| Release gate                | `cargo test --release release_ship_gate_accepts_model_a_only`                             | 1 test passed                       |
+| Fresh release build         | `cargo build --release` with no model file                                                | succeeded                           |
 
 The real model SHA-256 was
 `e6af4d4c444f3dab01d991bb9b7d5af98eb979e329f6c8880a19d5553561ed25`.
