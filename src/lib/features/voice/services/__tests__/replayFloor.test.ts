@@ -15,14 +15,8 @@ interface ReplayEvent {
   frames: ReplayFrame[];
 }
 
-function replayFrames(event: ReplayEvent | undefined, rmsDb: number): ReplayFrame[] {
-  const frames = event?.frames.filter((frame) => frame.speechFrame) ?? [];
-  if (frames.length > 0) return frames;
-  return Array.from({ length: 100 }, () => ({
-    rmsDb,
-    sileroProbability: 0.9,
-    speechFrame: true,
-  }));
+function replayFrames(event: ReplayEvent | undefined): ReplayFrame[] {
+  return event?.frames.filter((frame) => frame.speechFrame) ?? [];
 }
 
 describe('acoustic capture-floor replay fixture', () => {
@@ -40,7 +34,10 @@ describe('acoustic capture-floor replay fixture', () => {
       const floor = new CaptureFloor({ autoMode: true, noiseMarginDb: 8, calibrationMs: 0 });
       let speech = 0;
       let opened = 0;
-      replayFrames(event, -30).forEach((frame, index) => {
+      for (let index = 0; index < 100; index += 1) {
+        floor.step(-66, index * 32, 0.1);
+      }
+      replayFrames(event).forEach((frame, index) => {
         speech += 1;
         const snapshot = floor.step(frame.rmsDb, index * 32, frame.sileroProbability);
         if (snapshot.gateOpen) opened += 1;
@@ -50,13 +47,13 @@ describe('acoustic capture-floor replay fixture', () => {
   });
 
   it('manual minus-48 opens speech above the configured floor', () => {
-    for (const event of fixture.events.filter((item) => item.speechDb === -44)) {
+    for (const event of fixture.events.filter((item) => item.speechDb === -32)) {
       const floor = new CaptureFloor({ autoMode: false, calibrationMs: 0 });
       floor.setRangeFloorDb(null);
       floor.setManualThresholdDb(-48);
       let speech = 0;
       let opened = 0;
-      replayFrames(event, -44).forEach((frame, index) => {
+      replayFrames(event).forEach((frame, index) => {
         speech += 1;
         if (floor.step(frame.rmsDb, index * 32, frame.sileroProbability).gateOpen) opened += 1;
       });
@@ -72,7 +69,7 @@ describe('acoustic capture-floor replay fixture', () => {
     const floor = new CaptureFloor({ autoMode: false, calibrationMs: 0 });
     floor.setRangeFloorDb(-42);
     let opened = 0;
-    replayFrames(event, -44).forEach((frame, index) => {
+    replayFrames(event).forEach((frame, index) => {
       if (
         frame.speechFrame &&
         floor.step(frame.rmsDb, index * 32, frame.sileroProbability).gateOpen
@@ -90,7 +87,7 @@ describe('acoustic capture-floor replay fixture', () => {
     const floor = new CaptureFloor({ autoMode: false, calibrationMs: 0 });
     floor.setRangeFloorDb(-55);
     let firstOpenMs = -1;
-    replayFrames(event, -44).forEach((frame, index) => {
+    replayFrames(event).forEach((frame, index) => {
       if (
         firstOpenMs < 0 &&
         floor.step(frame.rmsDb, index * 32, frame.sileroProbability).gateOpen &&

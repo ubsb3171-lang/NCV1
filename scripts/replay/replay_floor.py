@@ -140,10 +140,11 @@ def main() -> int:
             for index, probability in enumerate(probabilities):
                 start = index * FRAME_SIZE
                 frame = mixed[start:start + FRAME_SIZE]
+                speech_rms = rms_db(scaled_speech[start:start + FRAME_SIZE])
                 frames.append({
                     "rmsDb": round(rms_db(frame), 3),
                     "sileroProbability": round(probability, 6),
-                    "speechFrame": probability >= 0.5,
+                    "speechFrame": speech_rms >= -60.0,
                 })
             fixture["events"].append({
                 "speechDb": speech_db,
