@@ -203,6 +203,7 @@
   let lastRecordedPhase: CallPhase = 'idle';
   let previousOnSentence: typeof tts.onSentence = null;
   let previousTtsLifecycle: typeof tts.onLifecycle = null;
+  const TTS_FLUSH_FALLBACK_MS = 5_000;
   let lifecycleHooked = false;
   /** Quiet time the VAD waited before the last utterance ended (dev latency metrics only). */
   let lastQuietMs = 0;
@@ -812,6 +813,20 @@
     );
   }
 
+  async function flushTtsWithFallback(): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    try {
+      await Promise.race([
+        tts.flush(),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, TTS_FLUSH_FALLBACK_MS);
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
   async function flushNextPendingAnswer(generation: number): Promise<void> {
     if (!isCurrentCall(generation) || pendingAnswerUtterances.size === 0) return;
     if (smartV2.hasPendingTurns()) return;
@@ -1336,7 +1351,7 @@
     }
     if (!live()) return;
     showAnswer(answerGuard.flush());
-    await tts.flush();
+    await flushTtsWithFallback();
     if (!live()) return;
     lastTtsEndedAt = performance.now();
     answerInProgress = false;
@@ -1792,7 +1807,7 @@
         return;
       }
 
-      await tts.flush();
+      await flushTtsWithFallback();
       lastTtsEndedAt = performance.now();
       if (shadowLiveStream) count('shadow_cut_short');
       if (!isLive()) return;

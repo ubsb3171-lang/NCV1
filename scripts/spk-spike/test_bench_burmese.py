@@ -54,16 +54,16 @@ class BurmeseBenchmarkPlanTests(unittest.TestCase):
         full = trials["full"]
         for target in plan:
             target_trials = [trial for trial in full if trial["target"] == target]
-            self.assertEqual(len(target_trials), 3)
+            self.assertEqual(len(target_trials), 4)
             self.assertEqual(
                 sum(trial["same_speaker"] for trial in target_trials), 1
             )
             self.assertEqual(
                 sum(not trial["same_speaker"] for trial in target_trials), 2
             )
-        self.assertEqual(len(trials["first_2s"]), 6)
-        self.assertEqual(len(trials["first_4s"]), 6)
-        self.assertEqual(len(trials["noisy_4s"]), 6)
+        self.assertEqual(len(trials["first_2s"]), 9)
+        self.assertEqual(len(trials["first_4s"]), 9)
+        self.assertEqual(len(trials["noisy_4s"]), 9)
         self.assertTrue(
             all(
                 trial["path"].name != "b-test-short.wav"

@@ -1,0 +1,505 @@
+#!/usr/bin/env python3
+"""Offline, single-model-at-a-time speaker embedding benchmark for SLR80."""
+
+import argparse
+import hashlib
+import json
+import math
+import platform
+import random
+import re
+import statistics
+import subprocess
+import sys
+import time
+import zipfile
+from pathlib import Path
+from typing import Iterable
+
+import numpy as np
+
+from run_spike import cosine, eer_scores, frr_at_far
+
+SAMPLE_RATE = 16_000
+ENROLL_SECONDS = 20.0
+BOOTSTRAP_RESAMPLES = 1000
+SEED = 1729
+SPEAKER_FILE = re.compile(r"^bur_([^_]+)_[^/]+\.wav$", re.IGNORECASE)
+CONDITIONS = ("full", "first_2s", "first_4s", "noisy_4s")
+
+
+def scan_audio(audio_dir: Path) -> list[dict]:
+    records = []
+    for path in sorted(audio_dir.rglob("bur_*.wav")):
+        match = SPEAKER_FILE.match(path.name)
+        if match is None:
+            continue
+        records.append({"path": path.resolve(), "speaker": match.group(1)})
+    if not records:
+        raise ValueError(f"no SLR80 `bur_<speaker>_<hash>.wav` files under {audio_dir}")
+    return records
+
+
+def make_split_plan(
+    records: Iterable[dict], enrollment_seconds: float = ENROLL_SECONDS, seed: int = SEED
+) -> dict[str, dict[str, list[dict]]]:
+    import soundfile as sf
+
+    if enrollment_seconds <= 0:
+        raise ValueError("enrollment_seconds must be positive")
+    by_speaker: dict[str, list[dict]] = {}
+    for record in records:
+        path = Path(record["path"]).resolve()
+        speaker = str(record["speaker"])
+        if not speaker:
+            raise ValueError(f"empty speaker id for {path.name}")
+        info = sf.info(path)
+        duration = info.frames / info.samplerate
+        if not math.isfinite(duration) or duration <= 0:
+            continue
+        by_speaker.setdefault(speaker, []).append(
+            {"path": path, "speaker": speaker, "duration": duration}
+        )
+
+    rng = random.Random(seed)
+    plan = {}
+    for speaker in sorted(by_speaker):
+        clips = sorted(by_speaker[speaker], key=lambda item: str(item["path"]))
+        rng.shuffle(clips)
+        enroll = []
+        test = []
+        enrolled_seconds = 0.0
+        for clip in clips:
+            if enrolled_seconds < enrollment_seconds:
+                enroll.append(clip)
+                enrolled_seconds += clip["duration"]
+            else:
+                test.append(clip)
+        if not test:
+            raise ValueError(
+                f"speaker {speaker} needs at least one test clip after "
+                f"{enrollment_seconds:.1f}s enrollment"
+            )
+        if not enroll:
+            raise ValueError(f"speaker {speaker} has no enrollment audio")
+        enroll_paths = {clip["path"] for clip in enroll}
+        test_paths = {clip["path"] for clip in test}
+        if enroll_paths & test_paths:
+            raise ValueError(f"speaker {speaker} has enrollment/test file overlap")
+        plan[speaker] = {"enroll": enroll, "test": test}
+    if len(plan) < 2:
+        raise ValueError("at least two speakers with enrollment and test audio are required")
+    return plan
+
+
+def build_condition_trials(plan: dict) -> dict[str, list[dict]]:
+    trials = {condition: [] for condition in CONDITIONS}
+    for target in sorted(plan):
+        for source in sorted(plan):
+            same_speaker = target == source
+            for record in plan[source]["test"]:
+                base = {
+                    "target": target,
+                    "source_speaker": source,
+                    "path": Path(record["path"]),
+                    "same_speaker": same_speaker,
+                }
+                trials["full"].append({**base, "duration_limit": None})
+                for condition, seconds in (
+                    ("first_2s", 2.0),
+                    ("first_4s", 4.0),
+                    ("noisy_4s", 4.0),
+                ):
+                    if record["duration"] >= seconds:
+                        trials[condition].append(
+                            {
+                                **base,
+                                "duration_limit": seconds,
+                                "noisy": condition == "noisy_4s",
+                            }
+                        )
+    return trials
+
+
+def _read_audio(path: Path) -> np.ndarray:
+    import soundfile as sf
+    from scipy.signal import resample_poly
+
+    samples, sample_rate = sf.read(path, dtype="float32", always_2d=True)
+    mono = np.mean(samples, axis=1, dtype=np.float64).astype(np.float32)
+    if sample_rate != SAMPLE_RATE:
+        divisor = math.gcd(int(sample_rate), SAMPLE_RATE)
+        mono = resample_poly(
+            mono, SAMPLE_RATE // divisor, int(sample_rate) // divisor
+        ).astype(np.float32)
+    if mono.size == 0 or not np.isfinite(mono).all():
+        raise ValueError(f"invalid or empty audio: {path.name}")
+    return np.clip(mono, -1.0, 1.0)
+
+
+def _fixed_noise(samples: np.ndarray, identity: str, snr_db: float = 10.0) -> np.ndarray:
+    seed = int.from_bytes(hashlib.sha256(identity.encode("utf-8")).digest()[:8], "little")
+    rng = np.random.default_rng(seed)
+    noise = rng.standard_normal(samples.size, dtype=np.float32)
+    signal_power = float(np.mean(np.square(samples, dtype=np.float64)))
+    noise_power = float(np.mean(np.square(noise, dtype=np.float64)))
+    if signal_power <= 0 or noise_power <= 0:
+        raise ValueError("cannot add SNR noise to silent audio")
+    noise *= math.sqrt(signal_power / (10 ** (snr_db / 10) * noise_power))
+    return np.clip(samples + noise, -1.0, 1.0)
+
+
+def _embed(extractor, samples: np.ndarray) -> np.ndarray:
+    stream = extractor.create_stream()
+    stream.accept_waveform(SAMPLE_RATE, samples)
+    stream.input_finished()
+    embedding = np.asarray(extractor.compute(stream), dtype=np.float64)
+    norm = float(np.linalg.norm(embedding))
+    if embedding.ndim != 1 or not embedding.size or not np.isfinite(embedding).all() or norm <= 0:
+        raise ValueError("model returned an invalid embedding")
+    return embedding / norm
+
+
+def _bootstrap_ci(groups: dict[str, tuple[list[float], list[float]]], seed: int) -> dict:
+    speakers = sorted(groups)
+    rng = np.random.default_rng(seed)
+    eer_values = []
+    frr_1_values = []
+    frr_2_values = []
+    for _ in range(BOOTSTRAP_RESAMPLES):
+        selected = rng.choice(speakers, size=len(speakers), replace=True)
+        genuine = []
+        impostor = []
+        for speaker in selected:
+            group_genuine, group_impostor = groups[str(speaker)]
+            genuine.extend(group_genuine)
+            impostor.extend(group_impostor)
+        if not genuine or not impostor:
+            continue
+        eer_values.append(_fast_eer_scores(genuine, impostor)[0])
+        frr_1_values.append(_fast_frr_at_far(genuine, impostor, 0.01)[0])
+        frr_2_values.append(_fast_frr_at_far(genuine, impostor, 0.02)[0])
+
+    def interval(values: list[float]) -> list[float] | None:
+        finite = [value for value in values if math.isfinite(value)]
+        if not finite:
+            return None
+        return [float(np.percentile(finite, 2.5)), float(np.percentile(finite, 97.5))]
+
+    return {
+        "eer_95_ci": interval(eer_values),
+        "frr_far_1_95_ci": interval(frr_1_values),
+        "frr_far_2_95_ci": interval(frr_2_values),
+        "speaker_resamples": BOOTSTRAP_RESAMPLES,
+    }
+
+
+def _fast_eer_scores(genuine: Iterable[float], impostor: Iterable[float]) -> tuple[float, float]:
+    genuine_values = np.asarray(list(genuine), dtype=np.float64)
+    impostor_values = np.asarray(list(impostor), dtype=np.float64)
+    if not genuine_values.size or not impostor_values.size:
+        return float("nan"), float("nan")
+    thresholds = np.unique(np.concatenate([genuine_values, impostor_values]))
+    sorted_genuine = np.sort(genuine_values)
+    sorted_impostor = np.sort(impostor_values)
+    frr = np.searchsorted(sorted_genuine, thresholds, side="left") / genuine_values.size
+    far = (
+        impostor_values.size
+        - np.searchsorted(sorted_impostor, thresholds, side="left")
+    ) / impostor_values.size
+    index = int(np.argmin(np.abs(frr - far)))
+    return float((frr[index] + far[index]) / 2), float(thresholds[index])
+
+
+def _fast_frr_at_far(
+    genuine: Iterable[float], impostor: Iterable[float], far_target: float
+) -> tuple[float, float]:
+    genuine_values = np.asarray(list(genuine), dtype=np.float64)
+    impostor_values = np.asarray(list(impostor), dtype=np.float64)
+    if not genuine_values.size or not impostor_values.size:
+        return float("nan"), float("nan")
+    thresholds = np.unique(np.concatenate([genuine_values, impostor_values]))
+    sorted_genuine = np.sort(genuine_values)
+    sorted_impostor = np.sort(impostor_values)
+    frr = np.searchsorted(sorted_genuine, thresholds, side="left") / genuine_values.size
+    far = (
+        impostor_values.size
+        - np.searchsorted(sorted_impostor, thresholds, side="left")
+    ) / impostor_values.size
+    valid = np.flatnonzero(far <= far_target)
+    if not valid.size:
+        return float(frr[-1]), float(far[-1])
+    index = int(valid[0])
+    return float(frr[index]), float(far[index])
+
+
+def _metrics(genuine: list[float], impostor: list[float]) -> tuple[float, float, float]:
+    if len(genuine) + len(impostor) <= 512:
+        eer = eer_scores(genuine, impostor)[0]
+        frr_1 = frr_at_far(genuine, impostor, 0.01)[0]
+        frr_2 = frr_at_far(genuine, impostor, 0.02)[0]
+    else:
+        eer = _fast_eer_scores(genuine, impostor)[0]
+        frr_1 = _fast_frr_at_far(genuine, impostor, 0.01)[0]
+        frr_2 = _fast_frr_at_far(genuine, impostor, 0.02)[0]
+    return eer, frr_1, frr_2
+
+
+def _metric_report(trials: list[dict], scores: dict[tuple[str, Path], float]) -> dict:
+    groups: dict[str, tuple[list[float], list[float]]] = {}
+    for target in sorted({trial["target"] for trial in trials}):
+        target_trials = [trial for trial in trials if trial["target"] == target]
+        genuine = [
+            scores[(target, trial["path"])]
+            for trial in target_trials
+            if trial["same_speaker"]
+        ]
+        impostor = [
+            scores[(target, trial["path"])]
+            for trial in target_trials
+            if not trial["same_speaker"]
+        ]
+        if genuine and impostor:
+            groups[target] = (genuine, impostor)
+    genuine = [score for same, different in groups.values() for score in same]
+    impostor = [score for same, different in groups.values() for score in different]
+    if not genuine or not impostor:
+        return {
+            "speakers": len(groups),
+            "genuine_trials": len(genuine),
+            "impostor_trials": len(impostor),
+            "eer": None,
+            "frr_far_1": None,
+            "frr_far_2": None,
+            "bootstrap": None,
+        }
+    eer, frr_1, frr_2 = _metrics(genuine, impostor)
+    return {
+        "speakers": len(groups),
+        "genuine_trials": len(genuine),
+        "impostor_trials": len(impostor),
+        "eer": eer,
+        "frr_far_1": frr_1,
+        "frr_far_2": frr_2,
+        "mean_same_speaker": statistics.fmean(genuine),
+        "mean_different_speaker": statistics.fmean(impostor),
+        "bootstrap": _bootstrap_ci(groups, SEED),
+    }
+
+
+def evaluate_model(model_path: Path, plan: dict, model_id: str) -> dict:
+    import psutil
+    import sherpa_onnx
+
+    process = psutil.Process()
+    rss_before = process.memory_info().rss / (1024 * 1024)
+    model_bytes = model_path.stat().st_size
+    start = time.perf_counter()
+    extractor = sherpa_onnx.SpeakerEmbeddingExtractor(
+        sherpa_onnx.SpeakerEmbeddingExtractorConfig(
+            model=str(model_path), num_threads=1, provider="cpu"
+        )
+    )
+    load_seconds = time.perf_counter() - start
+    rss_after_load = process.memory_info().rss / (1024 * 1024)
+
+    all_paths = {
+        record["path"]
+        for speaker in plan.values()
+        for split in ("enroll", "test")
+        for record in speaker[split]
+    }
+    audio = {path: _read_audio(path) for path in sorted(all_paths)}
+    embeddings: dict[tuple[Path, str], np.ndarray] = {}
+    latencies_by_duration: list[tuple[float, float]] = []
+    for path in sorted(all_paths):
+        original = audio[path]
+        variants = [("full", original)]
+        for condition, seconds in (("first_2s", 2.0), ("first_4s", 4.0)):
+            count = int(seconds * SAMPLE_RATE)
+            if original.size >= count:
+                variants.append((condition, original[:count]))
+        four_seconds = int(4.0 * SAMPLE_RATE)
+        if original.size >= four_seconds:
+            clean = original[:four_seconds]
+            variants.append(("noisy_4s", _fixed_noise(clean, path.name)))
+        for condition, samples in variants:
+            start = time.perf_counter()
+            embedding = _embed(extractor, samples)
+            elapsed_ms = (time.perf_counter() - start) * 1000
+            embeddings[(path, condition)] = embedding
+            duration = len(samples) / SAMPLE_RATE
+            if 2.0 <= duration <= 4.0:
+                latencies_by_duration.append((duration, elapsed_ms))
+
+    centroids = {}
+    for speaker in sorted(plan):
+        enrolled = [
+            embeddings[(record["path"], "full")]
+            for record in plan[speaker]["enroll"]
+        ]
+        centroid = np.mean(np.stack(enrolled), axis=0)
+        norm = float(np.linalg.norm(centroid))
+        if not math.isfinite(norm) or norm <= 0:
+            raise ValueError(f"invalid enrollment centroid for {speaker}")
+        centroids[speaker] = centroid / norm
+
+    trial_plan = build_condition_trials(plan)
+    condition_reports = {}
+    for condition, trials in trial_plan.items():
+        scores: dict[tuple[str, Path], float] = {}
+        filtered = []
+        for trial in trials:
+            path = trial["path"]
+            if (path, condition) not in embeddings:
+                continue
+            filtered.append(trial)
+            key = (trial["target"], path)
+            scores[key] = cosine(centroids[trial["target"]], embeddings[(path, condition)])
+        report = _metric_report(filtered, scores)
+        if condition == "full":
+            self_scores = [
+                cosine(embeddings[(path, "full")], embeddings[(path, "full")])
+                for path in sorted(all_paths)
+            ]
+            report["self_score_min"] = min(self_scores)
+        if report["genuine_trials"] and report["impostor_trials"]:
+            if report["mean_same_speaker"] <= report["mean_different_speaker"]:
+                raise ValueError(
+                    f"sanity check failed for {condition}: same-speaker mean "
+                    f"{report['mean_same_speaker']:.6f} <= different-speaker mean "
+                    f"{report['mean_different_speaker']:.6f}"
+                )
+        condition_reports[condition] = report
+
+    durations = [item[0] for item in latencies_by_duration]
+    latencies = [item[1] for item in latencies_by_duration]
+    rss_after_runs = process.memory_info().rss / (1024 * 1024)
+    result = {
+        "model_id": model_id,
+        "model_file": model_path.name,
+        "model_bytes": model_bytes,
+        "model_sha256": _sha256(model_path),
+        "model_load_seconds": load_seconds,
+        "rss_before_mb": rss_before,
+        "rss_after_load_mb": rss_after_load,
+        "rss_increase_mb": rss_after_load - rss_before,
+        "rss_after_runs_mb": rss_after_runs,
+        "latency_2_to_4_seconds": {
+            "count": len(latencies),
+            "p50_ms": float(np.percentile(latencies, 50)) if latencies else None,
+            "p95_ms": float(np.percentile(latencies, 95)) if latencies else None,
+        },
+        "condition_metrics": condition_reports,
+    }
+    return result
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _extract_archive(archive: Path, audio_dir: Path) -> int:
+    audio_dir.mkdir(parents=True, exist_ok=True)
+    count = 0
+    with zipfile.ZipFile(archive) as source:
+        for item in source.infolist():
+            name = Path(item.filename).name
+            if item.is_dir() or SPEAKER_FILE.match(name) is None:
+                continue
+            destination = audio_dir / name
+            if destination.exists():
+                raise ValueError(f"duplicate SLR80 audio basename: {name}")
+            with source.open(item) as incoming, destination.open("wb") as outgoing:
+                while True:
+                    chunk = incoming.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    outgoing.write(chunk)
+            count += 1
+    return count
+
+
+def _run_isolated(model_id: str, script: Path, args: list[str]) -> int:
+    command = [sys.executable, str(script), "--model-id", model_id, *args]
+    return subprocess.run(command, check=False).returncode
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--model-id", choices=("A", "C"))
+    parser.add_argument("--model", type=Path)
+    parser.add_argument("--data-dir", type=Path, default=Path(__file__).with_name("data"))
+    parser.add_argument("--audio-dir", type=Path)
+    parser.add_argument("--results", type=Path, default=Path(__file__).with_name("results"))
+    parser.add_argument("--all", action="store_true", help="Run A then C in separate processes")
+    args = parser.parse_args()
+    script = Path(__file__).resolve()
+    if args.all:
+        for model_id in ("A", "C"):
+            print(f"\n=== Starting model {model_id} in a fresh process ===", flush=True)
+            status = _run_isolated(
+                model_id,
+                script,
+                ["--data-dir", str(args.data_dir), "--results", str(args.results)],
+            )
+            if status:
+                print(f"Model {model_id} failed with exit code {status}; continuing.", flush=True)
+        return 0
+    if not args.model_id or args.model is not None:
+        parser.error("provide --model-id A|C; models are run separately")
+
+    data_dir = args.data_dir.resolve()
+    audio_dir = (args.audio_dir or data_dir / "audio").resolve()
+    archive = data_dir / "my_mm_female.zip"
+    if not audio_dir.is_dir():
+        if not archive.is_file():
+            parser.error(f"SLR80 archive not found: {archive}")
+        count = _extract_archive(archive, audio_dir)
+        print(f"Extracted audio files: {count}")
+    records = scan_audio(audio_dir)
+    plan = make_split_plan(records)
+    model_path = Path(__file__).with_name("models") / {
+        "A": "3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx",
+        "C": "nemo_en_titanet_small.onnx",
+    }[args.model_id]
+    if not model_path.is_file():
+        parser.error(f"model file not found: {model_path}")
+    result = evaluate_model(model_path, plan, args.model_id)
+    result["seed"] = SEED
+    result["speaker_count"] = len(plan)
+    result["dataset_audio_files"] = len(records)
+    result["cpu"] = platform.processor() or platform.machine()
+    result["python"] = sys.version.split()[0]
+    result["numpy"] = np.__version__
+    results_dir = args.results.resolve()
+    results_dir.mkdir(parents=True, exist_ok=True)
+    result_path = results_dir / f"model-{args.model_id}.json"
+    result_path.write_text(json.dumps(result, indent=2), encoding="utf-8")
+    print(f"Model {args.model_id}: {result['model_file']}")
+    print(f"SHA-256: {result['model_sha256']}")
+    print(f"Speakers: {result['speaker_count']}; audio files: {result['dataset_audio_files']}")
+    for condition, metrics in result["condition_metrics"].items():
+        print(
+            f"{condition}: EER={metrics['eer']} FRR@1%={metrics['frr_far_1']} "
+            f"FRR@2%={metrics['frr_far_2']} "
+            f"speakers={metrics['speakers']} genuine={metrics['genuine_trials']} "
+            f"impostor={metrics['impostor_trials']}"
+        )
+    latency = result["latency_2_to_4_seconds"]
+    print(
+        f"load_s={result['model_load_seconds']:.3f}, "
+        f"latency_2_to_4_p50_ms={latency['p50_ms']}, "
+        f"latency_2_to_4_p95_ms={latency['p95_ms']}, "
+        f"RSS_delta_mb={result['rss_increase_mb']:.2f}"
+    )
+    print(f"Saved metrics JSON: {result_path}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

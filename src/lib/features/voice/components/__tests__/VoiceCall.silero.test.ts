@@ -324,6 +324,17 @@ describe('VoiceCall with Silero VAD', () => {
     expect(captureFloorLive.inCall).toBe(false);
   });
 
+  it('leaves speaking within the flush fallback when a lost worklet end leaves TTS idle', async () => {
+    h.ttsMock.flush.mockImplementation(() => new Promise<void>(() => {}));
+    h.ttsMock.isSpeaking = false;
+    await startCall();
+    await feed([...quiet(4), ...speech(12), ...quiet(30)]);
+    await settle();
+    await waitFor(() => expect(document.querySelector('.waveform.listening')).not.toBeNull(), {
+      timeout: 6_500,
+    });
+  }, 7_000);
+
   it('loads the worklet and turns detected speech into a Gemini request with the phone prompt', async () => {
     await startCall();
     expect(addModule).toHaveBeenCalledWith('/worklets/capture.js');
