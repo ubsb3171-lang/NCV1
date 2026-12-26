@@ -317,8 +317,8 @@ The real model SHA-256 was
 `git grep -n "models/spk" src-tauri/tauri.conf.json` produced no output.
 Git push settings were inspected without pushing: `push.default=origin`,
 the `feat/moe-spk` branch remote is `origin`, and the VS Code merge base is
-`origin/main`. The local branch is ahead of `origin/feat/moe-spk` by the five
-M0-M4 commits and has not been pushed.
+`origin/main`. The local branch is ahead of `origin/feat/moe-spk` by the six
+M0-M5 commits and has not been pushed.
 
 Needs Windows verification: run `pnpm tauri dev` on the owner's machine and
 repeat the real-model bench with the owner's files. The current Windows
