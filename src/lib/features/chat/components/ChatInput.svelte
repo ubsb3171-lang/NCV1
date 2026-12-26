@@ -1,5 +1,7 @@
 <!-- src/lib/components/chat/ChatInput.svelte -->
 <script lang="ts">
+  import { tick } from 'svelte';
+
   let { inputValue, isLoading, onSend, onInputChange } = $props<{
     inputValue: string;
     isLoading: boolean;
@@ -8,15 +10,22 @@
   }>();
 
   let textarea = $state<HTMLTextAreaElement | null>(null);
+  let compactMirror = $state<HTMLTextAreaElement | null>(null);
+  let compactWidthMarker = $state<HTMLSpanElement | null>(null);
+  let composerControls = $state<HTMLDivElement | null>(null);
+  let footerRight = $state<HTMLDivElement | null>(null);
   let pastedText = $state('');
   let isEditingPaste = $state(false);
+  let isExpanded = $state(false);
+  let textareaHeight = $state(24);
+  let resizeRequestId = 0;
 
   const MAX_H = 78;
   const SINGLE_LINE_H = 24;
   const LARGE_PASTE_MIN_LINES = 5;
   const LARGE_PASTE_MIN_CHARS = 1000;
 
-  let isMultiline = $derived(inputValue.includes('\n'));
+  let isMultiline = $derived(isExpanded);
   let hasText = $derived(Boolean(inputValue.trim() || pastedText.trim()));
   function getLineCount(value: string) {
     return value.replace(/\r\n?/g, '\n').replace(/\n+$/, '').split('\n').length;
@@ -27,17 +36,73 @@
     (pastedText.split(/\r\n?|\n/).find((line) => line.trim()) ?? '').slice(0, 60),
   );
 
-  function resize(value: string) {
-    if (!textarea) return;
-    textarea.style.height = 'auto';
-    const height = value.includes('\n') ? MAX_H : Math.max(textarea.scrollHeight, SINGLE_LINE_H);
-    textarea.style.height = Math.min(height, MAX_H) + 'px';
+  function updateCompactWidth() {
+    const marker = compactWidthMarker;
+    const mirror = compactMirror;
+    if (!marker || !mirror) return;
+    const width = marker.getBoundingClientRect().width;
+    if (width > 0) mirror.style.width = `${width}px`;
+  }
+
+  function shouldExpand(value: string) {
+    const mirror = compactMirror;
+    if (!mirror) return value.includes('\n');
+    updateCompactWidth();
+    mirror.value = value;
+    mirror.style.height = 'auto';
+    const contentHeight = mirror.scrollHeight;
+    const style = getComputedStyle(mirror);
+    const lineHeight = parseFloat(style.lineHeight);
+    const verticalPadding = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
+    const singleLineHeight = Math.max(SINGLE_LINE_H, lineHeight + verticalPadding + 1);
+    return value.includes('\n') || contentHeight > singleLineHeight;
+  }
+
+  function updateTextareaHeight() {
+    const element = textarea;
+    if (!element) return;
+    if (!isExpanded) {
+      textareaHeight = SINGLE_LINE_H;
+      element.style.height = `${SINGLE_LINE_H}px`;
+      element.style.minHeight = '';
+      return;
+    }
+
+    element.style.height = 'auto';
+    element.style.minHeight = '0';
+    const height = Math.min(Math.max(element.scrollHeight, SINGLE_LINE_H), MAX_H);
+    textareaHeight = height;
+    element.style.height = `${height}px`;
+    element.style.minHeight = '';
+  }
+
+  async function recheckExpansion(value: string) {
+    const requestId = ++resizeRequestId;
+    const nextExpanded = shouldExpand(value);
+    if (isExpanded !== nextExpanded) isExpanded = nextExpanded;
+    await tick();
+    if (requestId !== resizeRequestId) return;
+    updateTextareaHeight();
   }
 
   $effect(() => {
-    if (inputValue === '' && textarea) {
-      textarea.style.height = `${SINGLE_LINE_H}px`;
-    }
+    const value = inputValue;
+    if (textarea && compactMirror && compactWidthMarker) void recheckExpansion(value);
+  });
+
+  $effect(() => {
+    if (typeof ResizeObserver === 'undefined') return;
+    const controls = composerControls;
+    const right = footerRight;
+    if (!controls || !right) return;
+
+    const observer = new ResizeObserver(() => {
+      updateCompactWidth();
+      void recheckExpansion(inputValue);
+    });
+    observer.observe(controls);
+    observer.observe(right);
+    return () => observer.disconnect();
   });
 
   function handleKeydown(e: KeyboardEvent) {
@@ -73,7 +138,12 @@
   let charCount = $derived(inputValue.length);
 </script>
 
-<div class="composer" class:active={!isLoading} class:multiline={isMultiline}>
+<div
+  class="composer"
+  class:active={!isLoading}
+  class:multiline={isMultiline}
+  style="--textarea-height: {textareaHeight}px"
+>
   {#if pastedText}
     <div class="pasted-attachment">
       {#if isEditingPaste}
@@ -130,18 +200,25 @@
     </div>
   {/if}
 
-  <div class="composer-controls">
+  <div bind:this={composerControls} class="composer-controls">
+    <span bind:this={compactWidthMarker} class="compact-width-marker" aria-hidden="true"></span>
+    <textarea
+      bind:this={compactMirror}
+      class="compact-mirror"
+      aria-hidden="true"
+      tabindex="-1"
+      readonly
+      rows="1"
+      wrap="soft"
+      value={inputValue}
+      spellcheck="false"></textarea>
     <textarea
       bind:this={textarea}
       rows="1"
-      wrap={isMultiline ? 'soft' : 'off'}
+      wrap="soft"
       placeholder={isLoading ? 'Processing…' : 'Write a message...'}
       value={inputValue}
-      oninput={(e) => {
-        const value = e.currentTarget.value;
-        onInputChange(value);
-        resize(value);
-      }}
+      oninput={(e) => onInputChange(e.currentTarget.value)}
       onpaste={handlePaste}
       onkeydown={handleKeydown}
       disabled={isLoading}
@@ -170,7 +247,7 @@
         </button>
       </div>
 
-      <div class="footer-right">
+      <div bind:this={footerRight} class="footer-right">
         {#if charCount > 80}
           <span class="char-count" class:warn={charCount > 900} aria-live="polite">
             {charCount}
@@ -245,10 +322,13 @@
     position: relative;
     display: flex;
     flex-direction: column;
+    width: 100%;
     min-width: 0;
-    background: rgba(1, 8, 16, 0.75);
+    max-width: 100%;
+    box-sizing: border-box;
     border: 1px solid rgba(0, 243, 255, 0.2);
-    border-radius: 18px;
+    border-radius: 10px;
+    background: rgba(1, 8, 16, 0.75);
     transition: border-color 0.2s;
     overflow: visible;
   }
@@ -267,11 +347,22 @@
     align-items: center;
     gap: 0 8px;
     min-width: 0;
+    width: 100%;
+    max-width: 100%;
+    overflow: hidden;
     padding: 0 8px;
   }
+  .compact-width-marker {
+    grid-column: 2;
+    grid-row: 1;
+    width: 100%;
+    height: 0;
+    visibility: hidden;
+    pointer-events: none;
+  }
   .composer.multiline .composer-controls {
-    grid-template-rows: minmax(78px, 1fr) 30px;
-    min-height: 124px;
+    grid-template-rows: var(--textarea-height) 30px;
+    min-height: 0;
     gap: 0 8px;
     padding: 8px 10px 6px;
   }
@@ -281,6 +372,8 @@
     grid-row: 1;
     box-sizing: border-box;
     width: 100%;
+    min-width: 0;
+    max-width: 100%;
     height: 24px;
     min-height: 24px;
     max-height: 78px;
@@ -295,9 +388,9 @@
     font-size: 0.9rem;
     line-height: 1.45;
     letter-spacing: 0;
-    overflow-x: auto;
-    overflow-y: hidden;
-    white-space: pre;
+    overflow-x: hidden;
+    overflow-y: auto;
+    white-space: pre-wrap;
     user-select: text;
     -webkit-user-select: text;
     touch-action: pan-y;
@@ -305,11 +398,35 @@
   .composer.multiline .composer-controls > textarea {
     grid-column: 1 / -1;
     align-self: stretch;
-    height: 78px;
-    min-height: 78px;
+    height: var(--textarea-height);
+    min-height: var(--textarea-height);
     padding: 4px;
     overflow-y: auto;
     white-space: pre-wrap;
+  }
+  .composer-controls > textarea.compact-mirror,
+  .composer.multiline .composer-controls > textarea.compact-mirror {
+    position: fixed;
+    top: 0;
+    left: -10000px;
+    grid-column: auto;
+    grid-row: auto;
+    width: 0;
+    height: auto;
+    min-height: 0;
+    max-height: none;
+    padding: 0 6px;
+    box-sizing: border-box;
+    border: 0;
+    overflow: hidden;
+    resize: none;
+    visibility: hidden;
+    pointer-events: none;
+    white-space: pre-wrap;
+    overflow-wrap: break-word;
+    font-family: inherit;
+    font-size: 0.9rem;
+    line-height: 1.45;
   }
   .composer-controls > textarea::placeholder {
     color: rgba(0, 243, 255, 0.28);
@@ -454,66 +571,47 @@
     background: rgba(0, 243, 255, 0.07);
   }
 
-  .stop-btn {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    background: rgba(255, 60, 60, 0.08);
-    border: 1px solid rgba(255, 80, 80, 0.3);
-    border-radius: 4px;
-    color: rgba(255, 120, 120, 0.9);
-    font-family: inherit;
-    font-size: 0.68rem;
-    font-weight: 600;
-    letter-spacing: 1px;
-    text-transform: uppercase;
-    padding: 4px 12px 4px 9px;
-    cursor: pointer;
-    transition:
-      background 0.15s,
-      box-shadow 0.15s;
-    user-select: none;
-    -webkit-user-select: none;
-  }
-  .stop-btn svg {
-    width: 10px;
-    height: 10px;
-    flex-shrink: 0;
-  }
-  :global(html:not([data-pointer-source='gesture'])) .stop-btn:hover,
-  .stop-btn:global([data-gesture-hover]) {
-    background: rgba(255, 60, 60, 0.18);
-    box-shadow: 0 0 8px rgba(255, 60, 60, 0.25);
-  }
-
+  /* ── Pasted attachment ───────────────────────────────────── */
   .pasted-attachment {
-    position: relative;
-    align-self: flex-start;
-    box-sizing: border-box;
-    width: min(320px, calc(100% - 20px));
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 6px 10px;
     margin: 8px 10px 0;
-    padding: 10px 42px 10px 12px;
-    overflow: visible;
-    border-radius: 14px;
-    background: rgba(255, 255, 255, 0.1);
-    color: #e8e8e8;
+    padding: 8px 10px;
+    border: 1px solid rgba(0, 243, 255, 0.22);
+    border-radius: 8px;
+    background: rgba(0, 243, 255, 0.035);
   }
   .pasted-preview {
+    min-width: 0;
     overflow: hidden;
-    color: rgba(255, 255, 255, 0.9);
-    font-size: 0.78rem;
     text-overflow: ellipsis;
     white-space: nowrap;
+    color: rgba(0, 243, 255, 0.75);
+    font-size: 0.78rem;
   }
   .pasted-meta {
     margin-top: 3px;
-    color: rgba(255, 255, 255, 0.55);
-    font-size: 0.7rem;
+    color: rgba(0, 243, 255, 0.35);
+    font-size: 0.65rem;
+  }
+  .pasted-editor {
+    grid-column: 1 / -1;
+    width: 100%;
+    min-height: 84px;
+    padding: 6px;
+    box-sizing: border-box;
+    resize: vertical;
+    background: rgba(1, 8, 16, 0.75);
+    border: 1px solid rgba(0, 243, 255, 0.25);
+    color: #c8eeff;
+    font-family: inherit;
+    font-size: 0.78rem;
   }
   .paste-actions {
-    position: absolute;
-    top: -9px;
-    right: -7px;
+    grid-column: 2;
+    grid-row: 1 / span 2;
     display: flex;
     align-items: center;
     gap: 4px;
@@ -522,45 +620,41 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 22px;
-    height: 22px;
+    width: 24px;
+    height: 24px;
     padding: 0;
     border: 0;
     border-radius: 50%;
-    background: #14191f;
-    color: #d7e3ed;
+    background: transparent;
+    color: rgba(0, 243, 255, 0.75);
     cursor: pointer;
   }
   .paste-action svg {
-    width: 13px;
-    height: 13px;
+    width: 15px;
+    height: 15px;
   }
-  .paste-action:hover {
-    color: #ffffff;
-    background: #25313b;
-  }
-  .done-editing {
+  .paste-action.done-editing {
     width: auto;
-    padding: 0 7px;
-    border-radius: 11px;
-    font: inherit;
+    padding: 0 8px;
+    border-radius: 4px;
+    font-family: inherit;
     font-size: 0.65rem;
   }
-  .pasted-editor {
-    box-sizing: border-box;
-    width: 100%;
-    min-height: 72px;
-    max-height: 180px;
-    padding: 0;
-    border: 0;
-    outline: none;
-    background: transparent;
-    color: inherit;
-    font: inherit;
-    font-size: 0.75rem;
-    line-height: 1.45;
-    resize: vertical;
-    user-select: text;
-    -webkit-user-select: text;
+  .paste-action:hover {
+    background: rgba(0, 243, 255, 0.08);
+    color: #00f3ff;
+  }
+  .stop-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 8px;
+    border: 1px solid rgba(0, 243, 255, 0.35);
+    border-radius: 4px;
+    background: rgba(0, 243, 255, 0.06);
+    color: #00f3ff;
+    font-family: inherit;
+    font-size: 0.65rem;
+    cursor: pointer;
   }
 </style>

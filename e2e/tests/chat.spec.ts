@@ -32,7 +32,7 @@ test.describe('Chat Feature', () => {
     await expect(chatWindow).toBeVisible();
 
     // Type a message into the chat textarea
-    const textarea = chatWindow.locator('textarea');
+    const textarea = chatWindow.locator('textarea:not(.compact-mirror)');
     await expect(textarea).toBeVisible();
     await textarea.fill('Hello Nova');
 
@@ -92,7 +92,7 @@ test.describe('Chat Feature', () => {
     await page.getByRole('button', { name: 'Chat' }).click();
 
     const chatWindow = page.locator('.chat-window-wrapper');
-    const textarea = chatWindow.locator('textarea').first();
+    const textarea = chatWindow.locator('textarea:not(.compact-mirror)').first();
     const pastedText = Array.from({ length: 8 }, (_, index) => `Line ${index + 1}`).join('\n');
 
     const shortPasteWasPrevented = await textarea.evaluate((element) => {
@@ -146,7 +146,7 @@ test.describe('Chat Feature', () => {
 
     const chatWindow = page.locator('.chat-window-wrapper');
     const composer = chatWindow.locator('.composer');
-    const textarea = chatWindow.locator('.composer-controls > textarea');
+    const textarea = chatWindow.locator('.composer-controls > textarea:not(.compact-mirror)');
     const mic = chatWindow.getByRole('button', { name: 'Voice input (coming soon)' });
 
     expect((await composer.boundingBox())?.height).toBe(54);
@@ -168,6 +168,95 @@ test.describe('Chat Feature', () => {
 
     await textarea.press('Enter');
     await expect(textarea).toHaveValue('First line\n');
-    await expect.poll(async () => (await composer.boundingBox())?.height).toBe(126);
+    await expect.poll(async () => (await composer.boundingBox())?.height).toBeGreaterThan(54);
+    await expect.poll(async () => (await composer.boundingBox())?.height).toBeLessThan(126);
+
+    await textarea.press('Control+Enter');
+    await expect(textarea).toHaveValue('');
+    await expect(chatWindow.locator('.user-msg').last()).toContainText('First line');
+    await expect.poll(async () => (await composer.boundingBox())?.height).toBe(54);
+  });
+
+  test('composer expands once and never collapses while typing past both edges', async ({
+    page,
+  }) => {
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Chat' }).click();
+
+    const chatWindow = page.locator('.chat-window-wrapper');
+    const composer = chatWindow.locator('.composer');
+    const textarea = chatWindow.locator('.composer-controls > textarea:not(.compact-mirror)');
+
+    await textarea.fill('');
+    const compactWidth = (await textarea.boundingBox())!.width;
+    let expanded = false;
+    let expandCount = 0;
+    let previousHeight = (await composer.boundingBox())!.height;
+    let expandedWidth = 0;
+
+    for (let i = 0; i < 80; i += 1) {
+      await textarea.pressSequentially('W');
+      const observation = await composer.evaluate((element) => {
+        const input = element.querySelector<HTMLTextAreaElement>(
+          '.composer-controls > textarea:not(.compact-mirror)',
+        );
+        return {
+          expanded: element.classList.contains('multiline'),
+          height: element.getBoundingClientRect().height,
+          inputWidth: input?.getBoundingClientRect().width ?? 0,
+        };
+      });
+
+      if (observation.expanded && !expanded) {
+        expandCount += 1;
+        expandedWidth = observation.inputWidth;
+      }
+      expanded = observation.expanded;
+      expect(observation.height).toBeGreaterThanOrEqual(previousHeight);
+      previousHeight = observation.height;
+    }
+
+    expect(expandCount).toBe(1);
+    expect(expanded).toBe(true);
+    expect(expandedWidth).toBeGreaterThan(compactWidth);
+
+    await textarea.fill('s');
+    await expect.poll(async () => (await composer.boundingBox())?.height).toBe(54);
+    await expect(composer).not.toHaveClass(/multiline/);
+  });
+
+  test('long unbroken text stays inside the composer and scrolls vertically', async ({ page }) => {
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Chat' }).click();
+
+    const chatWindow = page.locator('.chat-window-wrapper');
+    const composer = chatWindow.locator('.composer');
+    const textarea = chatWindow.locator('.composer-controls > textarea:not(.compact-mirror)');
+    const longText = 'r'.repeat(300);
+
+    await textarea.fill(longText);
+    await expect(textarea).toHaveValue(longText);
+
+    const widths = await composer.evaluate((element) => {
+      const input = element.querySelector<HTMLTextAreaElement>(
+        '.composer-controls > textarea:not(.compact-mirror)',
+      );
+      const windowElement = element.closest<HTMLElement>('.chat-window-wrapper');
+      return {
+        composer: element.getBoundingClientRect().width,
+        input: input?.getBoundingClientRect().width ?? 0,
+        window: windowElement?.getBoundingClientRect().width ?? 0,
+        scrollHeight: input?.scrollHeight ?? 0,
+        clientHeight: input?.clientHeight ?? 0,
+        inputHeight: input?.getBoundingClientRect().height ?? 0,
+        overflowY: input ? getComputedStyle(input).overflowY : '',
+      };
+    });
+
+    expect(widths.composer).toBeLessThanOrEqual(widths.window);
+    expect(widths.input).toBeLessThan(widths.composer);
+    expect(widths.scrollHeight).toBeGreaterThan(widths.clientHeight);
+    expect(widths.overflowY).toBe('auto');
+    expect(widths.inputHeight).toBeLessThanOrEqual(78);
   });
 });
