@@ -21,6 +21,7 @@ from run_spike import (
     load_manifest,
     underpowered,
     apply_criteria,
+    build_recorder_trials,
 )
 
 
@@ -112,6 +113,80 @@ class MetricsTests(unittest.TestCase):
                 })
             with self.assertRaises(ValueError):
                 load_manifest(manifest, root)
+
+    def test_recorder_builder_excludes_enrollment_and_dropped_routes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            owner_times = [
+                ("2026-12-26T10:00:00Z", 12000),
+                ("2026-12-26T10:00:01Z", 8000),
+                ("2026-12-26T10:00:02Z", 2000),
+                ("2026-12-26T10:00:03Z", 2000),
+            ]
+            for index, (timestamp, voiced_ms) in enumerate(owner_times):
+                wav = root / f"utt-owner-{index}.wav"
+                wav.touch()
+                wav.with_suffix(".json").write_text(json.dumps({
+                    "tag": "Owner",
+                    "route": "processed",
+                    "voicedMs": voiced_ms,
+                    "timestamp": timestamp,
+                    "language": "burmese",
+                    "ttsOverlap": False,
+                }), encoding="utf-8")
+            dropped = root / "utt-dropped.wav"
+            dropped.touch()
+            dropped.with_suffix(".json").write_text(json.dumps({
+                "tag": "Owner",
+                "route": "echo_suppressed",
+                "voicedMs": 5000,
+                "timestamp": "2026-12-26T10:00:04Z",
+            }), encoding="utf-8")
+            other = root / "utt-other.wav"
+            other.touch()
+            other.with_suffix(".json").write_text(json.dumps({
+                "tag": "Other person",
+                "route": "processed",
+                "voicedMs": 2000,
+                "timestamp": "2026-12-26T10:00:05Z",
+            }), encoding="utf-8")
+
+            trials = build_recorder_trials(root, enroll_seconds=20)
+            enroll = [trial for trial in trials if trial["split"] == "enroll"]
+            test_owner = [
+                trial for trial in trials
+                if trial["split"] == "test" and trial["role"] == "owner"
+            ]
+
+            self.assertEqual(len(enroll), 2)
+            self.assertTrue(all(trial["path"].name.startswith("utt-owner-") for trial in enroll))
+            self.assertFalse(any(trial["path"].name == "utt-dropped.wav" for trial in trials))
+            self.assertFalse(any(trial["path"].name == "utt-owner-0.wav" for trial in trials if trial["split"] == "test"))
+            self.assertIn("utt-other.wav", {trial["path"].name for trial in trials})
+            self.assertEqual(test_owner[0]["condition"], "burmese")
+
+    def test_verdict_is_capped_inconclusive_without_both_impostor_kinds(self):
+        root = Path("/virtual/data")
+        trials = [
+            {"path": root / "e.wav", "split": "enroll", "speaker": "owner", "role": "owner",
+             "condition": "mixed", "voiced_seconds": 2.0},
+            {"path": root / "g.wav", "split": "test", "speaker": "owner", "role": "owner",
+             "condition": "mixed", "voiced_seconds": 2.0},
+            {"path": root / "h.wav", "split": "dev", "speaker": "household", "role": "other",
+             "condition": "mixed", "voiced_seconds": 2.0},
+        ]
+        embeddings = [np.asarray([1.0, 0.0]), np.asarray([0.9, 0.1]), np.asarray([0.0, 1.0])]
+        embeddings = [value / np.linalg.norm(value) for value in embeddings]
+        stats = {"durations_s": [2.0] * 3, "latencies_ms": [50.0] * 3,
+                 "rss_delta_mb": 10.0}
+        trials.insert(1, {"path": root / "d.wav", "split": "dev", "speaker": "owner",
+                          "role": "owner", "condition": "mixed", "voiced_seconds": 2.0})
+        embeddings.insert(1, np.asarray([1.0, 0.0], dtype=np.float64))
+        stats["durations_s"].insert(1, 2.0)
+        stats["latencies_ms"].insert(1, 50.0)
+
+        result = evaluate_model(Path("candidate.onnx"), trials, embeddings, stats, CRITERIA)
+        self.assertEqual(result["verdict"], "INCONCLUSIVE")
 
     def test_manifest_accepts_arbitrary_speaker_ids_and_optional_roles(self):
         with tempfile.TemporaryDirectory() as directory:

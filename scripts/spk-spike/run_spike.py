@@ -1,8 +1,10 @@
 import argparse
 import csv
 import json
+from datetime import datetime
 import os
 import time
+import tempfile
 from pathlib import Path
 from typing import Iterable
 
@@ -280,6 +282,161 @@ def latency_buckets(durations: list[float], latencies: list[float]) -> dict:
     return report
 
 
+def _sidecar_time(path: Path, metadata: dict) -> tuple[float, str]:
+    raw = metadata.get("timestamp")
+    if isinstance(raw, str):
+        try:
+            parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            return parsed.timestamp(), raw
+        except ValueError:
+            pass
+    return path.stat().st_mtime, str(raw or "")
+
+
+def build_recorder_trials(
+    recorder_dir: Path,
+    enroll_seconds: float = 20.0,
+    impostor_dir: Path | None = None,
+) -> list[dict]:
+    recorder_dir = recorder_dir.resolve()
+    if not recorder_dir.is_dir():
+        raise ValueError(f"recorder directory does not exist: {recorder_dir}")
+
+    owner_clips: list[dict] = []
+    household_clips: list[dict] = []
+    for wav in sorted(recorder_dir.rglob("utt-*.wav")):
+        sidecar = wav.with_suffix(".json")
+        if not sidecar.is_file():
+            continue
+        try:
+            metadata = json.loads(sidecar.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if not isinstance(metadata, dict):
+            continue
+        if metadata.get("route") != "processed":
+            continue
+        try:
+            voiced_ms = float(metadata.get("voicedMs"))
+        except (TypeError, ValueError):
+            continue
+        if not np.isfinite(voiced_ms) or voiced_ms < 0:
+            continue
+        time_key, timestamp = _sidecar_time(wav, metadata)
+        tag = str(metadata.get("tag") or "").strip().casefold()
+        language = str(metadata.get("language") or "unknown").strip().casefold()
+        folder_text = " ".join(wav.parts).casefold()
+        if "6ft" in folder_text or str(metadata.get("distance") or "").casefold() == "6ft":
+            condition = "6ft"
+        elif "tv" in folder_text or str(metadata.get("tv") or "").casefold() == "true":
+            condition = "tv"
+        elif bool(metadata.get("ttsOverlap")) or bool(metadata.get("nova")):
+            condition = "nova"
+        elif voiced_ms < 1200:
+            condition = "short"
+        else:
+            condition = language
+        trial = {
+            "path": wav.resolve(),
+            "speaker": "Owner" if tag == "owner" else "Other person",
+            "role": "owner" if tag == "owner" else "other",
+            "condition": condition,
+            "voiced_seconds": voiced_ms / 1000,
+            "_time": time_key,
+            "_timestamp": timestamp,
+        }
+        if tag == "owner":
+            owner_clips.append(trial)
+        elif tag == "other person":
+            household_clips.append(trial)
+
+    owner_clips.sort(key=lambda trial: (trial["_time"], str(trial["path"])))
+    household_clips.sort(key=lambda trial: (trial["_time"], str(trial["path"])))
+
+    enrolled: set[Path] = set()
+    voiced = 0.0
+    for trial in owner_clips:
+        if voiced >= enroll_seconds:
+            break
+        enrolled.add(trial["path"])
+        voiced += trial["voiced_seconds"]
+
+    trials: list[dict] = []
+    for trial in owner_clips:
+        public = dict(trial)
+        public.pop("_time", None)
+        public.pop("_timestamp", None)
+        if trial["path"] in enrolled:
+            public["split"] = "enroll"
+        elif trial["voiced_seconds"] >= 1.5:
+            public["split"] = "test"
+        else:
+            continue
+        trials.append(public)
+
+    genuine_test = [trial for trial in trials if trial["split"] == "test"]
+    for index, trial in enumerate(genuine_test):
+        trial["split"] = "dev" if index < len(genuine_test) // 2 else "test"
+
+    household_test = [
+        dict(trial) for trial in household_clips
+        if trial["voiced_seconds"] >= 0
+    ]
+    household_test.sort(key=lambda trial: trial["_time"])
+    for index, trial in enumerate(household_test):
+        trial.pop("_time", None)
+        trial.pop("_timestamp", None)
+        trial["split"] = "dev" if index < len(household_test) // 2 else "test"
+        trials.append(trial)
+
+    if impostor_dir is not None and impostor_dir.is_dir():
+        public = sorted(impostor_dir.rglob("*.wav"))
+        owner_noise = [trial["path"] for trial in owner_clips]
+        mixed_dir = Path(tempfile.mkdtemp(prefix="recorder-public-"))
+        for index, wav in enumerate(public):
+            mixed_path = wav.resolve()
+            if owner_noise:
+                try:
+                    import random
+                    import soundfile as sf
+
+                    voice, voice_rate = sf.read(wav, dtype="float32")
+                    if voice.ndim > 1:
+                        voice = np.mean(voice, axis=1)
+                    noise_source = random.Random(1729 + index).choice(owner_noise)
+                    noise, noise_rate = sf.read(noise_source, dtype="float32")
+                    if noise.ndim > 1:
+                        noise = np.mean(noise, axis=1)
+                    if voice_rate != noise_rate:
+                        import scipy.signal
+                        noise = scipy.signal.resample_poly(noise, voice_rate, noise_rate).astype(np.float32)
+                    length = len(voice)
+                    rng = random.Random(1729 + index)
+                    if len(noise) > length:
+                        start = rng.randint(0, len(noise) - length)
+                        noise = noise[start:start + length]
+                    elif len(noise) < length:
+                        repeats = int(np.ceil(length / len(noise)))
+                        noise = np.resize(noise, repeats * len(noise))[:length]
+                    voice_rms = float(np.sqrt(np.mean(np.square(voice))) or 1.0)
+                    noise_rms = float(np.sqrt(np.mean(np.square(noise))) or 1.0)
+                    mixed = voice + noise * (voice_rms / max(noise_rms, 1e-6)) * 0.25
+                    mixed_path = mixed_dir / f"{index:04d}-{wav.name}"
+                    sf.write(mixed_path, mixed, voice_rate)
+                except (OSError, ImportError, ValueError, TypeError):
+                    mixed_path = wav.resolve()
+            trials.append({
+                "path": mixed_path,
+                "split": "dev" if index < len(public) // 2 else "test",
+                "speaker": "public",
+                "role": "media",
+                "condition": "public",
+                "voiced_seconds": 1.0,
+                "_noise_source_count": len(owner_noise),
+            })
+    return trials
+
+
 def evaluate_model(
     model: Path, trials: list[dict], embeddings: list[np.ndarray], stats: dict, criteria: dict
 ) -> dict:
@@ -418,8 +575,10 @@ def evaluate_model(
         float(latency_p95) if latency_p95 is not None else float("nan"),
         stats["rss_delta_mb"],
         criteria,
-        any(underpowered_cells.values()),
-        reasons,
+        any(underpowered_cells.values()) or not other_trials or not media_trials,
+        reasons
+        + ([] if other_trials else ["household impostors missing"])
+        + ([] if media_trials else ["public impostors missing"]),
     )
     return {
         "model": model.name,
@@ -470,10 +629,13 @@ def evaluate_model(
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--data", type=Path, required=True)
+    parser.add_argument("--data", type=Path)
     parser.add_argument("--manifest", type=Path)
     parser.add_argument("--results", type=Path, required=True)
     parser.add_argument("--criteria", type=Path, default=Path(__file__).with_name("criteria.json"))
+    parser.add_argument("--from-recorder", type=Path)
+    parser.add_argument("--enroll-seconds", type=float, default=20.0)
+    parser.add_argument("--impostor-dir", type=Path)
     args = parser.parse_args()
     args.results.mkdir(parents=True, exist_ok=True)
     report_path = args.results / "report.md"
@@ -485,23 +647,20 @@ def main() -> int:
         report_path.write_text(f"# Speaker-ID Spike Report\n\nINCONCLUSIVE: criteria error: {exc}\n",
                               encoding="utf-8")
         return 2
-    manifest_path = args.manifest or (args.data / "manifest.csv")
-    if not manifest_path.is_file():
-        if not args.data.exists() or not list(args.data.rglob("*.wav")):
-            print("PENDING (needs owner recordings and manifest).")
-            report_path.write_text(
-                "# Speaker-ID Spike Report\n\nPENDING (needs owner recordings and manifest)\n",
-                encoding="utf-8",
+    try:
+        if args.from_recorder:
+            trials = build_recorder_trials(
+                args.from_recorder,
+                enroll_seconds=args.enroll_seconds,
+                impostor_dir=args.impostor_dir,
             )
         else:
-            print("INCONCLUSIVE: a manifest is required to define enrollment, dev, and test.")
-            report_path.write_text(
-                "# Speaker-ID Spike Report\n\nINCONCLUSIVE: recording manifest missing\n",
-                encoding="utf-8",
-            )
-        return 2
-    try:
-        trials = load_manifest(manifest_path, args.data)
+            if args.data is None:
+                raise ValueError("--data or --from-recorder is required")
+            manifest_path = args.manifest or (args.data / "manifest.csv")
+            if not manifest_path.is_file():
+                raise ValueError("recording manifest missing")
+            trials = load_manifest(manifest_path, args.data)
         guard_dev_test_split(
             [t["path"] for t in trials if t["split"] == "enroll"],
             [t["path"] for t in trials if t["split"] == "dev"],
@@ -511,14 +670,26 @@ def main() -> int:
             [t["path"] for t in trials if t["split"] == "test"],
         )
     except (OSError, ValueError, csv.Error) as exc:
-        print(f"INCONCLUSIVE: invalid manifest: {exc}")
+        if args.data is not None and args.from_recorder is None:
+            if not args.data.exists() or not list(args.data.rglob("*.wav")):
+                print("PENDING (needs owner recordings and manifest).")
+                report_path.write_text(
+                    "# Speaker-ID Spike Report\n\nPENDING (needs owner recordings and manifest)\n",
+                    encoding="utf-8",
+                )
+                return 2
+        print(f"INCONCLUSIVE: invalid recorder/manifest input: {exc}")
         report_path.write_text(
-            f"# Speaker-ID Spike Report\n\nINCONCLUSIVE: invalid manifest: {exc}\n",
+            f"# Speaker-ID Spike Report\n\nINCONCLUSIVE: invalid recorder/manifest input: {exc}\n",
             encoding="utf-8",
         )
         return 2
     if not trials:
         print("PENDING (needs owner recordings).")
+        report_path.write_text(
+            "# Speaker-ID Spike Report\n\nPENDING (needs owner recordings)\n", encoding="utf-8"
+        )
+        return 2
         report_path.write_text(
             "# Speaker-ID Spike Report\n\nPENDING (needs owner recordings)\n", encoding="utf-8"
         )
