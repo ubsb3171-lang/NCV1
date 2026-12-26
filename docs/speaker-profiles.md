@@ -251,6 +251,23 @@ cargo run --release --features dev-models --manifest-path src-tauri\crates\moe-s
 The `dev-models` feature bypasses the release allowlist for local evaluation;
 a build with `dev-models` must never be shipped.
 
+The reproducible profile evaluator accepts injected embedding rows from stdin
+or an input JSON file and writes the report to stdout or an output JSON file:
+
+```powershell
+cargo run --release --features dev-models --manifest-path src-tauri\crates\moe-spk\Cargo.toml --bin profile_eval -- input.json output.json
+```
+
+Each row has `speaker`, `role`, `source`, `split`, `durationS`, and
+`embedding`. The report uses speaker-disjoint two-fold calibration, keeps
+length buckets for 2 s, 4 s and full clips, reports Wilson intervals and EER,
+and records one `owner-recorder` row without exposing embeddings. A processed
+owner-recorder manifest can be generated with:
+
+```powershell
+python scripts\replay\make_silero_manifest.py --recording-dir "C:\path\to\recording-day" --output silero_manifest.json
+```
+
 The benchmark selects the single ONNX model in the directory or follows the
 filename in `selected_model.txt`; when model family metadata is unavailable for
 a development SHA, that file must also include `family=3dspeaker-campplus` or

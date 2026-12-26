@@ -35,3 +35,8 @@ required-features = ["dev-models"]
 name = "fbank_dump"
 path = "src/bin/fbank_dump.rs"
 required-features = ["dev-models"]
+
+[[bin]]
+name = "profile_eval"
+path = "src/bin/profile_eval.rs"
+required-features = ["dev-models"]
