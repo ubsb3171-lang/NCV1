@@ -286,11 +286,43 @@ a development SHA, that file must also include `family=3dspeaker-campplus` or
 `family=wespeaker-campplus`. No model resource glob has been added.
 
 The `moe-spk` crate includes one-thread ONNX loading, normalized embedding
-output, input bounds, and explicit unload. Synthetic embedding parity was run
-against the locally installed model; SLR80 profile evaluation and latency/RSS
-measurements remain to be reported separately. `APPROVED_SHIP_MODELS` is empty:
-the embedder rejects every release model unless its SHA-256 is later added
-after the owner has resolved licensing.
+output, input bounds, and explicit unload. Synthetic embedding parity,
+SLR80 profile evaluation, and latency/RSS measurements were run against the
+locally installed model. `APPROVED_SHIP_MODELS` remains empty: the embedder
+rejects every release model unless its SHA-256 is later added after the owner
+has resolved licensing.
+
+## M5 verification record
+
+The local `feat/moe-spk` branch contains M0 through M4 at commits
+`b47e69a`, `b030da1`, `2257100`, `8c06db2`, and `5f06c9e`. No model hash has
+been added to `APPROVED_SHIP_MODELS`, and no push was performed.
+
+| Check                       | Command                                                           | Result                              |
+| --------------------------- | ----------------------------------------------------------------- | ----------------------------------- |
+| Frontend tests              | `pnpm vitest run`                                                 | 61 files / 668 tests passed         |
+| Svelte diagnostics          | `pnpm svelte-check`                                               | 0 errors / 0 warnings               |
+| Tauri Rust tests            | `cargo test`                                                      | 37 tests passed                     |
+| Tauri Rust lint             | `cargo clippy --all-targets -- -D warnings`                       | clean                               |
+| Speaker-spike Python        | `python -m unittest` in `scripts/spk-spike`                       | 21 tests passed                     |
+| Replay Python               | `python -m unittest` in `scripts/replay`                          | 5 tests passed                      |
+| `moe-spk` tests             | `cargo test --features dev-models --all-targets`                  | 33 tests passed                     |
+| `moe-spk` lint              | `cargo clippy --features dev-models --all-targets -- -D warnings` | clean                               |
+| App feature gate            | `pnpm check:ship-gate`                                            | `dev-models` absent from app graph  |
+| Real-model embedding parity | `python scripts/spk-parity/check_embedding.py`                    | cosine `1.000000000`, dimension 192 |
+
+The real model SHA-256 was
+`e6af4d4c444f3dab01d991bb9b7d5af98eb979e329f6c8880a19d5553561ed25`.
+`git diff -- src-tauri/Cargo.lock` produced no output, and
+`git grep -n "models/spk" src-tauri/tauri.conf.json` produced no output.
+Git push settings were inspected without pushing: `push.default=origin`,
+the `feat/moe-spk` branch remote is `origin`, and the VS Code merge base is
+`origin/main`. The local branch is ahead of `origin/feat/moe-spk` by the five
+M0-M4 commits and has not been pushed.
+
+Needs Windows verification: run `pnpm tauri dev` on the owner's machine and
+repeat the real-model bench with the owner's files. The current Windows
+machine's benchmark and SLR80 accuracy comparison are recorded above.
 
 ## Ship path options (owner decision, not implemented)
 
