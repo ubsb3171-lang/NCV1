@@ -216,7 +216,11 @@ describe('VoiceCall with Silero VAD', () => {
     h.sendMessageStream.mockImplementation(async (_t: string, onChunk: (c: string) => void) => {
       onChunk('Hi there. ');
     });
-    h.ttsMock.flush.mockResolvedValue(undefined);
+    h.ttsMock.flush.mockImplementation(async () => {
+      h.ttsMock.isSpeaking = false;
+      h.ttsMock.isQueueIdle = true;
+      h.ttsMock.isSynthesizing = false;
+    });
     h.ttsMock.onSentence = null;
     h.ttsMock.isSpeaking = true;
     h.ttsMock.isQueueIdle = false;
@@ -292,6 +296,7 @@ describe('VoiceCall with Silero VAD', () => {
     await feed(quiet(4));
     h.ttsMock.isSpeaking = false;
     await feed([...speech(12), ...quiet(30)]);
+    await settle();
 
     expect(saveUtterance).toHaveBeenCalled();
     expect(saveUtterance.mock.calls.at(-1)?.[1].ttsOverlap).toBe(false);
