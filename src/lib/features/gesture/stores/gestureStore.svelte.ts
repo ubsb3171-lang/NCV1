@@ -843,7 +843,9 @@ function beginFistGrab(side: HandSide) {
   const originalRect = hit.target.getBoundingClientRect();
   const width = hit.target.offsetWidth || originalRect.width;
   const height = hit.target.offsetHeight || originalRect.height;
-  const shouldShrink = !hit.target.hasAttribute('data-no-fist-shrink');
+  const optOut = hit.hit.closest<HTMLElement>('[data-no-fist-shrink]');
+  const shouldShrink =
+    !hit.target.hasAttribute('data-no-fist-shrink') && !(optOut && hit.target.contains(optOut));
   if (shouldShrink) {
     hit.target.dataset.fistGrabbed = 'true';
     hit.target.style.width = `${Math.max(1, Math.round(width * 0.55))}px`;

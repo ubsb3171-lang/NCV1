@@ -831,6 +831,46 @@ describe('gesture store mouse activity tracking', () => {
     }
   });
 
+  it('does not resize a nested star when a descendant opts out of fist shrinking', () => {
+    const surface = document.createElement('div');
+    surface.dataset.draggable = '';
+    surface.style.width = '500px';
+    surface.style.height = '60px';
+    surface.style.transform = 'translate(0px, 0px)';
+    vi.spyOn(surface, 'getBoundingClientRect').mockReturnValue(new DOMRect(100, 500, 500, 60));
+    const star = document.createElement('div');
+    star.dataset.noFistShrink = '';
+    star.append(document.createElement('button'));
+    const hit = star.querySelector('button')!;
+    surface.append(star);
+    document.body.append(surface);
+
+    const originalDescriptor = Object.getOwnPropertyDescriptor(document, 'elementFromPoint');
+    Object.defineProperty(document, 'elementFromPoint', {
+      configurable: true,
+      value: () => hit,
+    });
+
+    try {
+      const worker = startMockGesture();
+      const now = vi.spyOn(performance, 'now');
+      now.mockReturnValue(1000);
+      sendLandmarks(worker, [createFistLandmarks()]);
+
+      expect(surface.style.width).toBe('500px');
+      expect(surface.style.height).toBe('60px');
+      expect(surface.style.transform).toBe('translate(0px, 0px)');
+    } finally {
+      gestureStore.stopGesture();
+      if (originalDescriptor) {
+        Object.defineProperty(document, 'elementFromPoint', originalDescriptor);
+      } else {
+        Reflect.deleteProperty(document, 'elementFromPoint');
+      }
+      surface.remove();
+    }
+  });
+
   it('does not resize a draggable surface that opts out of fist shrinking', () => {
     const surface = document.createElement('div');
     surface.dataset.draggable = '';
