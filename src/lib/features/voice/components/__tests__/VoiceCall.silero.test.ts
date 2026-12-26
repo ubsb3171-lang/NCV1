@@ -15,6 +15,8 @@ const h = vi.hoisted(() => {
     sessionId: 1,
     currentOutputDb: -120,
     isSpeaking: true,
+    isQueueIdle: true,
+    isSynthesizing: false,
   };
   return {
     ttsMock,
@@ -217,6 +219,8 @@ describe('VoiceCall with Silero VAD', () => {
     h.ttsMock.flush.mockResolvedValue(undefined);
     h.ttsMock.onSentence = null;
     h.ttsMock.isSpeaking = true;
+    h.ttsMock.isQueueIdle = false;
+    h.ttsMock.isSynthesizing = false;
     h.ttsMock.currentGain = 1.15;
     h.ttsMock.sessionId = 1;
     h.ttsMock.currentOutputDb = -120;
@@ -324,16 +328,56 @@ describe('VoiceCall with Silero VAD', () => {
     expect(captureFloorLive.inCall).toBe(false);
   });
 
-  it('leaves speaking within the flush fallback when a lost worklet end leaves TTS idle', async () => {
+  it('lost worklet end leaves speaking within the bound', async () => {
     h.ttsMock.flush.mockImplementation(() => new Promise<void>(() => {}));
     h.ttsMock.isSpeaking = false;
+    h.ttsMock.isQueueIdle = true;
+    h.ttsMock.isSynthesizing = false;
     await startCall();
     await feed([...quiet(4), ...speech(12), ...quiet(30)]);
     await settle();
+    await waitFor(() => expect(h.ttsMock.flush).toHaveBeenCalledOnce());
+    expect(h.ttsMock.onSentence).toBeTypeOf('function');
+    h.ttsMock.onSentence?.({ type: 'start', index: 0, text: 'Hi there. ' });
+    await settle();
+    expect(document.querySelector('.waveform.speaking')).not.toBeNull();
     await waitFor(() => expect(document.querySelector('.waveform.listening')).not.toBeNull(), {
-      timeout: 6_500,
+      timeout: 4_500,
     });
-  }, 7_000);
+  }, 6_000);
+
+  it('keeps speaking at 6.5 seconds while audio plays for 9 seconds', async () => {
+    let resolveFlush: () => void = () => {};
+    h.ttsMock.flush.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveFlush = resolve;
+        }),
+    );
+    h.ttsMock.isSpeaking = true;
+    h.ttsMock.isQueueIdle = false;
+    h.ttsMock.isSynthesizing = false;
+    await startCall();
+    await feed([...quiet(4), ...speech(12), ...quiet(30)]);
+    await waitFor(() => expect(h.ttsMock.flush).toHaveBeenCalledOnce());
+    expect(h.ttsMock.onSentence).toBeTypeOf('function');
+    h.ttsMock.onSentence?.({ type: 'start', index: 0, text: 'Hi there. ' });
+    await settle();
+    expect(document.querySelector('.waveform.speaking')).not.toBeNull();
+    await new Promise((resolve) => setTimeout(resolve, 6_500));
+    expect(document.querySelector('.waveform.speaking')).not.toBeNull();
+
+    await new Promise((resolve) => setTimeout(resolve, 2_500));
+    resolveFlush();
+    await settle();
+    expect(document.querySelector('.waveform.speaking')).not.toBeNull();
+
+    h.ttsMock.isSpeaking = false;
+    h.ttsMock.isQueueIdle = true;
+    await waitFor(() => expect(document.querySelector('.waveform.listening')).not.toBeNull(), {
+      timeout: 4_500,
+    });
+  }, 16_000);
 
   it('loads the worklet and turns detected speech into a Gemini request with the phone prompt', async () => {
     await startCall();

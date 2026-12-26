@@ -203,7 +203,8 @@
   let lastRecordedPhase: CallPhase = 'idle';
   let previousOnSentence: typeof tts.onSentence = null;
   let previousTtsLifecycle: typeof tts.onLifecycle = null;
-  const TTS_FLUSH_FALLBACK_MS = 5_000;
+  const TTS_IDLE_STABLE_MS = 3_000;
+  const TTS_IDLE_POLL_MS = 100;
   let lifecycleHooked = false;
   /** Quiet time the VAD waited before the last utterance ended (dev latency metrics only). */
   let lastQuietMs = 0;
@@ -813,18 +814,52 @@
     );
   }
 
-  async function flushTtsWithFallback(): Promise<void> {
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    try {
-      await Promise.race([
-        tts.flush(),
-        new Promise<void>((resolve) => {
-          timer = setTimeout(resolve, TTS_FLUSH_FALLBACK_MS);
-        }),
-      ]);
-    } finally {
-      if (timer) clearTimeout(timer);
-    }
+  async function waitForTtsCompletion(generation: number): Promise<void> {
+    await new Promise<void>((resolve, reject) => {
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      let idleSince: number | null = null;
+      let settled = false;
+      const isTtsIdle = () => !tts.isSpeaking && tts.isQueueIdle && !tts.isSynthesizing;
+      const finish = (callback: () => void) => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        callback();
+      };
+      const checkIdle = () => {
+        if (settled) return;
+        if (!isCurrentCall(generation)) {
+          finish(resolve);
+          return;
+        }
+        const now = performance.now();
+        if (isTtsIdle()) {
+          if (idleSince === null) idleSince = now;
+          if (now - idleSince >= TTS_IDLE_STABLE_MS) {
+            finish(resolve);
+            return;
+          }
+        } else {
+          idleSince = null;
+        }
+        timer = setTimeout(checkIdle, TTS_IDLE_POLL_MS);
+      };
+
+      let flush: Promise<void>;
+      try {
+        flush = tts.flush();
+      } catch (error) {
+        finish(() => reject(error));
+        return;
+      }
+      flush.then(
+        () => {
+          if (!isCurrentCall(generation) || isTtsIdle()) finish(resolve);
+        },
+        (error: unknown) => finish(() => reject(error)),
+      );
+      checkIdle();
+    });
   }
 
   async function flushNextPendingAnswer(generation: number): Promise<void> {
@@ -1351,7 +1386,7 @@
     }
     if (!live()) return;
     showAnswer(answerGuard.flush());
-    await flushTtsWithFallback();
+    await waitForTtsCompletion(generation);
     if (!live()) return;
     lastTtsEndedAt = performance.now();
     answerInProgress = false;
@@ -1807,7 +1842,7 @@
         return;
       }
 
-      await flushTtsWithFallback();
+      await waitForTtsCompletion(generation);
       lastTtsEndedAt = performance.now();
       if (shadowLiveStream) count('shadow_cut_short');
       if (!isLive()) return;

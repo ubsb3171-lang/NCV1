@@ -94,6 +94,7 @@ class TtsService {
   private timers = new Set<ReturnType<typeof setTimeout>>();
   private idleWaiters: Array<() => void> = [];
   private synthesisByTurn = new Map<number, number>();
+  private queuedSynthesisByTurn = new Map<number, number>();
   private queue: Promise<void> = Promise.resolve();
   private readonly sessionPrefix = Math.random().toString(36).slice(2, 8);
   private turn = 0;
@@ -113,7 +114,12 @@ class TtsService {
   }
 
   get isQueueIdle(): boolean {
-    return !this.isSynthesizing && !this.pending.trim() && !this.isSpeaking;
+    return (
+      (this.queuedSynthesisByTurn.get(this.turn) ?? 0) === 0 &&
+      !this.isSynthesizing &&
+      !this.pending.trim() &&
+      !this.isSpeaking
+    );
   }
 
   get currentGain(): number {
@@ -310,52 +316,59 @@ class TtsService {
     }
     const turn = this.turn;
     const turnKey = this.turnKeyFor(turn);
+    this.queuedSynthesisByTurn.set(turn, (this.queuedSynthesisByTurn.get(turn) ?? 0) + 1);
     this.queue = this.queue.then(async () => {
-      if (turn !== this.turn) return;
-      const startedAt = performance.now();
-      const index = this.sentenceIndex;
-      this.synthesisByTurn.set(turn, (this.synthesisByTurn.get(turn) ?? 0) + 1);
-      this.onLifecycle?.({ type: 'synth_start', index, chars: sentence.length });
-      let timeout: ReturnType<typeof setTimeout> | undefined;
       try {
-        const invoke =
-          this.tauriInvoke ?? (this.tauriInvoke = (await import('@tauri-apps/api/core')).invoke);
-        markOnce('tts_synth_start');
-        const data = await Promise.race([
-          invoke<ArrayBuffer>('tts_synthesize', { text: sentence, turnKey }),
-          new Promise<never>((_, reject) => {
-            timeout = setTimeout(
-              () => reject(new Error('TTS synthesis timed out')),
-              TTS_SYNTHESIS_TIMEOUT_MS,
-            );
-          }),
-        ]);
-        if (timeout !== undefined) clearTimeout(timeout);
-        markOnce('tts_synth_done');
-        this.onLifecycle?.({
-          type: 'synth_done',
-          index,
-          chars: sentence.length,
-          durationMs: Math.round(performance.now() - startedAt),
-        });
-        if (turn === this.turn) await this.play(data, turn, sentence);
-      } catch (error) {
-        if (timeout !== undefined) clearTimeout(timeout);
-        if (turn === this.turn) {
-          const timedOut = error instanceof Error && error.message === 'TTS synthesis timed out';
+        if (turn !== this.turn) return;
+        const startedAt = performance.now();
+        const index = this.sentenceIndex;
+        this.synthesisByTurn.set(turn, (this.synthesisByTurn.get(turn) ?? 0) + 1);
+        this.onLifecycle?.({ type: 'synth_start', index, chars: sentence.length });
+        let timeout: ReturnType<typeof setTimeout> | undefined;
+        try {
+          const invoke =
+            this.tauriInvoke ?? (this.tauriInvoke = (await import('@tauri-apps/api/core')).invoke);
+          markOnce('tts_synth_start');
+          const data = await Promise.race([
+            invoke<ArrayBuffer>('tts_synthesize', { text: sentence, turnKey }),
+            new Promise<never>((_, reject) => {
+              timeout = setTimeout(
+                () => reject(new Error('TTS synthesis timed out')),
+                TTS_SYNTHESIS_TIMEOUT_MS,
+              );
+            }),
+          ]);
+          if (timeout !== undefined) clearTimeout(timeout);
+          markOnce('tts_synth_done');
           this.onLifecycle?.({
-            type: timedOut ? 'synth_timeout' : 'synth_error',
+            type: 'synth_done',
             index,
             chars: sentence.length,
             durationMs: Math.round(performance.now() - startedAt),
           });
-          this.onError(error);
+          if (turn === this.turn) await this.play(data, turn, sentence);
+        } catch (error) {
+          if (timeout !== undefined) clearTimeout(timeout);
+          if (turn === this.turn) {
+            const timedOut = error instanceof Error && error.message === 'TTS synthesis timed out';
+            this.onLifecycle?.({
+              type: timedOut ? 'synth_timeout' : 'synth_error',
+              index,
+              chars: sentence.length,
+              durationMs: Math.round(performance.now() - startedAt),
+            });
+            this.onError(error);
+          }
+        } finally {
+          if (timeout !== undefined) clearTimeout(timeout);
+          const remaining = (this.synthesisByTurn.get(turn) ?? 1) - 1;
+          if (remaining > 0) this.synthesisByTurn.set(turn, remaining);
+          else this.synthesisByTurn.delete(turn);
         }
       } finally {
-        if (timeout !== undefined) clearTimeout(timeout);
-        const remaining = (this.synthesisByTurn.get(turn) ?? 1) - 1;
-        if (remaining > 0) this.synthesisByTurn.set(turn, remaining);
-        else this.synthesisByTurn.delete(turn);
+        const remaining = (this.queuedSynthesisByTurn.get(turn) ?? 1) - 1;
+        if (remaining > 0) this.queuedSynthesisByTurn.set(turn, remaining);
+        else this.queuedSynthesisByTurn.delete(turn);
       }
     });
   }

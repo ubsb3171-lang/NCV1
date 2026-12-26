@@ -116,6 +116,14 @@ describe('ttsService', () => {
     tts.stop();
   });
 
+  it('counts queued synthesis work as non-idle before synthesis starts', async () => {
+    const tts = await loadTts();
+    tts.push('One. Two.');
+    expect(tts.isQueueIdle).toBe(false);
+    tts.stop();
+    expect(tts.isQueueIdle).toBe(true);
+  });
+
   it('flush resolves only after the last scheduled sentence ends', async () => {
     const tts = await loadTts();
     tts.push('One. Two.');
