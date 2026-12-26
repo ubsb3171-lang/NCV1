@@ -241,14 +241,15 @@ feature differences were `0.000758171082`, `0.0000581741333`, and
 speaker-model accuracy claims.
 
 With `MOE_SPK_MODEL` unset, the Rust parity test prints
-`SKIPPED: model not found`. No model was present for this implementation, so
-embedding parity, end-to-end speaker sanity, and latency/RSS measurements
-remain unverified. For an owner-installed model, run the release benchmark
-from the repository root with:
+`SKIPPED: model not found`. For an owner-installed model, run the release
+benchmark from the repository root with:
 
 ```powershell
-cargo run --release --manifest-path src-tauri\crates\moe-spk\Cargo.toml --bin bench -- src-tauri\resources\models\spk
+cargo run --release --features dev-models --manifest-path src-tauri\crates\moe-spk\Cargo.toml --bin bench -- <model dir>
 ```
+
+The `dev-models` feature bypasses the release allowlist for local evaluation;
+a build with `dev-models` must never be shipped.
 
 The benchmark selects the single ONNX model in the directory or follows the
 filename in `selected_model.txt`; when model family metadata is unavailable for
@@ -256,10 +257,11 @@ a development SHA, that file must also include `family=3dspeaker-campplus` or
 `family=wespeaker-campplus`. No model resource glob has been added.
 
 The `moe-spk` crate includes one-thread ONNX loading, normalized embedding
-output, input bounds, and explicit unload. Model-dependent parity/benchmark work remains blocked on the owner's model
-file and the shipping license decision. `APPROVED_SHIP_MODELS` is empty: the
-embedder rejects every release model unless its SHA-256 is later added after
-the owner has resolved licensing.
+output, input bounds, and explicit unload. Synthetic embedding parity was run
+against the locally installed model; SLR80 profile evaluation and latency/RSS
+measurements remain to be reported separately. `APPROVED_SHIP_MODELS` is empty:
+the embedder rejects every release model unless its SHA-256 is later added
+after the owner has resolved licensing.
 
 ## Ship path options (owner decision, not implemented)
 

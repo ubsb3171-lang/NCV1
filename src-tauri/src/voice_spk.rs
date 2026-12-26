@@ -766,6 +766,11 @@ fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn release_gate_feature_is_off() {
+        assert!(!std::hint::black_box(moe_spk::DEV_MODELS_ENABLED));
+    }
+
     fn temporary_directory() -> PathBuf {
         let path = env::temp_dir().join(format!(
             "moe-spk-state-{}-{}",

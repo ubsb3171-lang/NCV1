@@ -85,6 +85,8 @@ def build_rust() -> Path:
         "cargo",
         "build",
         "--release",
+        "--features",
+        "dev-models",
         "--manifest-path",
         str(ROOT / "src-tauri" / "crates" / "moe-spk" / "Cargo.toml"),
         "--bin",

@@ -72,11 +72,18 @@ def reference_features(samples: np.ndarray, model: ort.InferenceSession) -> np.n
 def build_rust_binary() -> Path:
     environment = os.environ.copy()
     environment["CARGO_TARGET_DIR"] = str(TARGET)
+    print(
+        "Building Rust embed_dump: cargo build --release --features dev-models "
+        "--manifest-path src-tauri/crates/moe-spk/Cargo.toml --bin embed_dump",
+        flush=True,
+    )
     subprocess.run(
         [
             "cargo",
             "build",
             "--release",
+            "--features",
+            "dev-models",
             "--manifest-path",
             str(ROOT / "src-tauri" / "crates" / "moe-spk" / "Cargo.toml"),
             "--bin",

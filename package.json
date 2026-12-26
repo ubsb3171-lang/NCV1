@@ -18,6 +18,7 @@
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
     "test:e2e": "playwright test",
+    "check:ship-gate": "node scripts/check-ship-gate.mjs",
     "prepare": "husky",
     "generate-icon": "node scripts/generate-icon.js"
   },

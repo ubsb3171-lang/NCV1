@@ -17,6 +17,11 @@ use crate::{
 pub const MIN_INPUT_SAMPLES: usize = 8_000;
 pub const MAX_INPUT_SAMPLES: usize = 320_000;
 pub const APPROVED_SHIP_MODELS: &[&str] = &[];
+pub const DEV_MODELS_ENABLED: bool = cfg!(feature = "dev-models");
+
+fn release_build_for(debug_assertions: bool, dev_models_enabled: bool) -> bool {
+    !debug_assertions && !dev_models_enabled
+}
 
 pub fn model_sha256(path: &Path) -> Result<String, String> {
     let contents = fs::read(path)
@@ -49,7 +54,8 @@ impl SpeakerEmbedder {
                 ))
             }
         };
-        Self::load_with_build_kind(path, family.as_deref(), !cfg!(debug_assertions))
+        let release_build = release_build_for(cfg!(debug_assertions), DEV_MODELS_ENABLED);
+        Self::load_with_build_kind(path, family.as_deref(), release_build)
     }
 
     fn load_with_build_kind(
@@ -326,6 +332,27 @@ mod tests {
         assert!(check_model_ship_gate(unapproved, true, APPROVED_SHIP_MODELS).is_err());
         assert!(check_model_ship_gate(unapproved, false, APPROVED_SHIP_MODELS).is_ok());
         assert!(check_model_ship_gate(unapproved, true, &[unapproved]).is_ok());
+    }
+
+    #[test]
+    fn release_ship_gate_stays_closed_but_dev_models_allows_benchmark_loading() {
+        let unapproved = fbank::MODEL_A_SHA256;
+        assert!(APPROVED_SHIP_MODELS.is_empty());
+        assert!(release_build_for(false, false));
+        assert!(check_model_ship_gate(
+            unapproved,
+            release_build_for(false, false),
+            APPROVED_SHIP_MODELS
+        )
+        .is_err());
+        assert!(!release_build_for(false, true));
+        assert!(check_model_ship_gate(
+            unapproved,
+            release_build_for(false, true),
+            APPROVED_SHIP_MODELS
+        )
+        .is_ok());
+        assert_eq!(DEV_MODELS_ENABLED, cfg!(feature = "dev-models"));
     }
 
     #[test]
