@@ -4,7 +4,13 @@ use std::{
     time::Instant,
 };
 
-use moe_spk::embedder::{selected_model_path, SpeakerEmbedder};
+use moe_spk::embedder::{selected_model_path, EmbeddingTiming, SpeakerEmbedder};
+
+const RUNS: usize = 3;
+const WARMUPS: usize = 5;
+const MEASUREMENTS: usize = 50;
+const THREAD_COUNTS: [usize; 2] = [1, 2];
+const LENGTH_SECONDS: [usize; 3] = [2, 4, 8];
 
 fn main() {
     if let Err(error) = run() {
@@ -20,32 +26,80 @@ fn run() -> Result<(), String> {
         .ok_or("provide a model file or directory, or set MOE_SPK_MODEL")?;
     let model_path = resolve_model_path(&model_path)?;
 
-    println!("RSS before load: {}", format_rss(process_rss_bytes()));
-    let mut embedder = SpeakerEmbedder::load(&model_path)?;
-    println!("RSS after load: {}", format_rss(process_rss_bytes()));
-    println!("model SHA-256: {}", embedder.model_sha256());
-    println!("input | p50 ms | p95 ms");
+    println!(
+        "model SHA-256: {}",
+        moe_spk::embedder::model_sha256(&model_path)?
+    );
+    println!(
+        "runs={RUNS}, warmups={WARMUPS}, measurements={MEASUREMENTS}, threads={THREAD_COUNTS:?}"
+    );
+    println!("threads | run | load ms | rss before | rss after load | rss increase | rss after runs | rss after unload");
 
-    let mut last_rss = None;
-    for seconds in [1usize, 2, 3, 5, 8] {
-        let samples = voiced_samples(seconds);
-        for _ in 0..5 {
-            embedder.embed(&samples)?;
+    for threads in THREAD_COUNTS {
+        for run_index in 1..=RUNS {
+            let rss_before = process_rss_bytes();
+            let load_started = Instant::now();
+            let mut embedder = SpeakerEmbedder::load_with_threads(&model_path, threads)?;
+            let load_ms = load_started.elapsed().as_secs_f64() * 1000.0;
+            let rss_after_load = process_rss_bytes();
+            println!(
+                "{threads} | {run_index} | {load_ms:.2} | {} | {} | {} | -- | --",
+                format_rss(rss_before),
+                format_rss(rss_after_load),
+                format_rss_delta(rss_before, rss_after_load),
+            );
+
+            println!("seconds | fbank p50/p95 ms | inference p50/p95 ms | total p50/p95 ms");
+            for seconds in LENGTH_SECONDS {
+                let samples = voiced_samples(seconds);
+                for _ in 0..WARMUPS {
+                    embedder.embed_timed(&samples)?;
+                }
+                let mut timings = Vec::with_capacity(MEASUREMENTS);
+                for _ in 0..MEASUREMENTS {
+                    timings.push(embedder.embed_timed(&samples)?.timing);
+                }
+                print_latency(seconds, &timings);
+            }
+
+            let rss_after_runs = process_rss_bytes();
+            embedder.unload();
+            let rss_after_unload = process_rss_bytes();
+            println!(
+                "{threads} | {run_index} | -- | -- | -- | -- | {} | {}",
+                format_rss(rss_after_runs),
+                format_rss(rss_after_unload),
+            );
         }
-        let mut durations_ms = Vec::with_capacity(50);
-        for _ in 0..50 {
-            let started = Instant::now();
-            embedder.embed(&samples)?;
-            durations_ms.push(started.elapsed().as_secs_f64() * 1000.0);
-        }
-        durations_ms.sort_by(f64::total_cmp);
-        let p50 = percentile(&durations_ms, 0.50);
-        let p95 = percentile(&durations_ms, 0.95);
-        println!("{seconds}s | {p50:.2} | {p95:.2}");
-        last_rss = process_rss_bytes();
     }
-    println!("RSS after runs: {}", format_rss(last_rss));
     Ok(())
+}
+
+fn print_latency(seconds: usize, timings: &[EmbeddingTiming]) {
+    let mut fbank = timings
+        .iter()
+        .map(|timing| timing.fbank_ms)
+        .collect::<Vec<_>>();
+    let mut inference = timings
+        .iter()
+        .map(|timing| timing.inference_ms)
+        .collect::<Vec<_>>();
+    let mut total = timings
+        .iter()
+        .map(|timing| timing.total_ms)
+        .collect::<Vec<_>>();
+    fbank.sort_by(f64::total_cmp);
+    inference.sort_by(f64::total_cmp);
+    total.sort_by(f64::total_cmp);
+    println!(
+        "{seconds}s | {:.2}/{:.2} | {:.2}/{:.2} | {:.2}/{:.2}",
+        percentile(&fbank, 0.50),
+        percentile(&fbank, 0.95),
+        percentile(&inference, 0.50),
+        percentile(&inference, 0.95),
+        percentile(&total, 0.50),
+        percentile(&total, 0.95),
+    );
 }
 
 fn resolve_model_path(path: &Path) -> Result<PathBuf, String> {
@@ -87,6 +141,16 @@ fn format_rss(bytes: Option<u64>) -> String {
     bytes
         .map(|value| format!("{:.1} MiB", value as f64 / (1024.0 * 1024.0)))
         .unwrap_or_else(|| "unavailable on this platform".to_owned())
+}
+
+fn format_rss_delta(before: Option<u64>, after: Option<u64>) -> String {
+    match (before, after) {
+        (Some(before), Some(after)) => format!(
+            "{:.1} MiB",
+            (after.saturating_sub(before)) as f64 / (1024.0 * 1024.0)
+        ),
+        _ => "unavailable".to_owned(),
+    }
 }
 
 #[cfg(target_os = "windows")]

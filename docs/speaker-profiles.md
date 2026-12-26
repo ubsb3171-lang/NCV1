@@ -246,11 +246,22 @@ With `MOE_SPK_MODEL` unset, the Rust parity test prints
 benchmark from the repository root with:
 
 ```powershell
-cargo run --release --features dev-models --manifest-path src-tauri\crates\moe-spk\Cargo.toml --bin bench -- <model dir>
+cargo run --release --features dev-models --manifest-path src-tauri\crates\moe-spk\Cargo.toml --bin bench -- <model.onnx-or-dir>
 ```
 
 The `dev-models` feature bypasses the release allowlist for local evaluation;
 a build with `dev-models` must never be shipped.
+
+The benchmark performs three runs with 5 warm-ups and 50 measurements per
+length for 1 and 2 ONNX intra-op threads, reports fbank/inference/total p50 and
+p95, and prints load time plus RSS before load, after load, after runs and after
+unload. The locally installed Model A was measured on 2026-12-26; the
+2-thread total p95 maxima were 57.31 ms for 2 s, 86.76 ms for 4 s and
+162.41 ms for 8 s. The 8 s p95 exceeded the 150 ms target in two of three
+runs, so a 4 s embedded-audio cap is proposed for later measurement, but the
+default remains unchanged. On the 20-speaker SLR80 run, full audio EER was
+0.000204 and first-4-second EER was 0.0, so the proposed cap did not degrade
+accuracy in that data; the 4 s condition is the measured accuracy comparison.
 
 The reproducible profile evaluator accepts injected embedding rows from stdin
 or an input JSON file and writes the report to stdout or an output JSON file:

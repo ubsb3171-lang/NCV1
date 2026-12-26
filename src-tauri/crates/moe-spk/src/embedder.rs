@@ -2,6 +2,7 @@ use std::{
     fs,
     io::Read,
     path::{Path, PathBuf},
+    time::Instant,
 };
 
 use ort::{
@@ -38,8 +39,25 @@ pub struct SpeakerEmbedder {
     model_sha256: String,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct EmbeddingTiming {
+    pub fbank_ms: f64,
+    pub inference_ms: f64,
+    pub total_ms: f64,
+}
+
+#[derive(Clone, Debug)]
+pub struct TimedEmbedding {
+    pub embedding: Vec<f32>,
+    pub timing: EmbeddingTiming,
+}
+
 impl SpeakerEmbedder {
     pub fn load(path: &Path) -> Result<Self, String> {
+        Self::load_with_threads(path, 1)
+    }
+
+    pub fn load_with_threads(path: &Path, threads: usize) -> Result<Self, String> {
         let family_path = path
             .parent()
             .unwrap_or_else(|| Path::new("."))
@@ -55,14 +73,18 @@ impl SpeakerEmbedder {
             }
         };
         let release_build = release_build_for(cfg!(debug_assertions), DEV_MODELS_ENABLED);
-        Self::load_with_build_kind(path, family.as_deref(), release_build)
+        Self::load_with_build_kind_and_threads(path, family.as_deref(), release_build, threads)
     }
 
-    fn load_with_build_kind(
+    fn load_with_build_kind_and_threads(
         path: &Path,
         selected_family: Option<&str>,
         release_build: bool,
+        threads: usize,
     ) -> Result<Self, String> {
+        if threads == 0 {
+            return Err("speaker ONNX threads must be positive".to_owned());
+        }
         let mut file = fs::File::open(path)
             .map_err(|error| format!("speaker model not found at {}: {error}", path.display()))?;
         let mut contents = Vec::new();
@@ -76,7 +98,7 @@ impl SpeakerEmbedder {
             .map_err(|error| format!("could not create speaker ONNX session: {error}"))?
             .with_optimization_level(GraphOptimizationLevel::Level3)
             .map_err(|error| format!("could not configure speaker ONNX session: {error}"))?
-            .with_intra_threads(1)
+            .with_intra_threads(threads)
             .map_err(|error| format!("could not configure speaker ONNX threads: {error}"))?
             .commit_from_memory(&contents)
             .map_err(|error| format!("could not load speaker model {}: {error}", path.display()))?;
@@ -120,15 +142,23 @@ impl SpeakerEmbedder {
     }
 
     pub fn embed(&mut self, samples: &[f32]) -> Result<Vec<f32>, String> {
+        Ok(self.embed_timed(samples)?.embedding)
+    }
+
+    pub fn embed_timed(&mut self, samples: &[f32]) -> Result<TimedEmbedding, String> {
+        let total_started = Instant::now();
         validate_audio(samples)?;
+        let fbank_started = Instant::now();
         let features = fbank::compute(
             samples,
             self.config,
             self.contract.normalize_samples,
             &self.contract.feature_normalize_type,
         )?;
+        let fbank_ms = fbank_started.elapsed().as_secs_f64() * 1000.0;
         let input = Tensor::from_array(([1usize, features.frames, features.bins], features.data))
             .map_err(|error| format!("could not create speaker feature tensor: {error}"))?;
+        let inference_started = Instant::now();
         let session = self
             .session
             .as_mut()
@@ -136,6 +166,7 @@ impl SpeakerEmbedder {
         let outputs = session
             .run(ort::inputs![self.input_name.as_str() => input])
             .map_err(|error| format!("speaker inference failed: {error}"))?;
+        let inference_ms = inference_started.elapsed().as_secs_f64() * 1000.0;
         let (_, data) = outputs
             .get(self.output_name.as_str())
             .ok_or_else(|| format!("speaker model output '{}' is missing", self.output_name))?
@@ -148,7 +179,15 @@ impl SpeakerEmbedder {
                 self.contract.output_dim
             ));
         }
-        normalize_embedding(data)
+        let embedding = normalize_embedding(data)?;
+        Ok(TimedEmbedding {
+            embedding,
+            timing: EmbeddingTiming {
+                fbank_ms,
+                inference_ms,
+                total_ms: total_started.elapsed().as_secs_f64() * 1000.0,
+            },
+        })
     }
 
     pub fn model_sha256(&self) -> &str {
@@ -332,6 +371,20 @@ mod tests {
         assert!(check_model_ship_gate(unapproved, true, APPROVED_SHIP_MODELS).is_err());
         assert!(check_model_ship_gate(unapproved, false, APPROVED_SHIP_MODELS).is_ok());
         assert!(check_model_ship_gate(unapproved, true, &[unapproved]).is_ok());
+    }
+
+    #[test]
+    fn thread_count_must_be_positive() {
+        let result = SpeakerEmbedder::load_with_build_kind_and_threads(
+            Path::new("missing.onnx"),
+            None,
+            false,
+            0,
+        );
+        match result {
+            Err(error) => assert!(error.contains("threads")),
+            Ok(_) => panic!("zero threads must be rejected"),
+        }
     }
 
     #[test]
