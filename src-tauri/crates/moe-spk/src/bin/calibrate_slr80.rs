@@ -608,13 +608,15 @@ fn threshold_configs() -> Vec<ProfileConfig> {
                             continue;
                         }
                         for min_pairwise_cosine in pairwise {
-                            let mut config = ProfileConfig::default();
-                            config.owner_match = owner_match;
-                            config.owner_grey_zone_floor = owner_floor;
-                            config.other_match = other_match;
-                            config.candidate_match = candidate_match;
-                            config.grey_zone_floor = grey_floor;
-                            config.min_pairwise_cosine = min_pairwise_cosine;
+                            let config = ProfileConfig {
+                                owner_match,
+                                owner_grey_zone_floor: owner_floor,
+                                other_match,
+                                candidate_match,
+                                grey_zone_floor: grey_floor,
+                                min_pairwise_cosine,
+                                ..ProfileConfig::default()
+                            };
                             configs.push(config);
                         }
                     }
