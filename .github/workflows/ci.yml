@@ -102,3 +102,60 @@ jobs:
       - name: Build Tauri app
         run: pnpm tauri build
 
+  rust-gates:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build frontend (Tauri frontendDist)
+        run: pnpm run build
+
+      # Pinned on purpose: new stable releases add clippy lints (1.101.0 added chunks_exact_to_as_chunks). Bump deliberately.
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.93.1
+          components: clippy
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Run ship gate
+        run: pnpm check:ship-gate
+
+      - name: Create placeholder bundle resources (models are gitignored)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force src-tauri/resources/models/stt, src-tauri/resources/models/tts | Out-Null
+          Set-Content src-tauri/resources/models/stt/ci-placeholder.txt "placeholder"
+          Set-Content src-tauri/resources/models/tts/ci-placeholder.txt "placeholder"
+
+      - name: Run cargo test
+        working-directory: src-tauri
+        run: cargo test --locked
+
+      - name: Run moe-spk tests
+        working-directory: src-tauri
+        run: cargo test -p moe-spk --locked
+
+      - name: Run cargo clippy
+        working-directory: src-tauri
+        run: cargo clippy --all-targets --locked -- -D warnings
+
