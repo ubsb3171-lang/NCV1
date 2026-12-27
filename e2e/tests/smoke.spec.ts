@@ -61,6 +61,6 @@ test.describe('Smoke Tests', () => {
     await expect(settingsButton).toHaveCSS('user-select', 'none');
 
     await page.getByRole('button', { name: 'Chat' }).click();
-    await expect(page.locator('textarea')).toHaveCSS('user-select', 'text');
+    await expect(page.locator('textarea:not(.compact-mirror)')).toHaveCSS('user-select', 'text');
   });
 });
