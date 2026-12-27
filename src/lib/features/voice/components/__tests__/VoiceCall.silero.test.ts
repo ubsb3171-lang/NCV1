@@ -29,6 +29,7 @@ const h = vi.hoisted(() => {
     vadReset: vi.fn(),
     vadProcess: vi.fn(),
     vadAvailable: vi.fn(),
+    speakerClassify: vi.fn(),
   };
 });
 
@@ -56,6 +57,13 @@ vi.mock('../../services/vadService', () => ({
   vadAvailable: h.vadAvailable,
   vadProcess: h.vadProcess,
   vadReset: h.vadReset,
+}));
+vi.mock('../../services/speakerIdService', () => ({
+  speakerIdService: {
+    classify: h.speakerClassify,
+    resetCall: vi.fn().mockResolvedValue(undefined),
+    unload: vi.fn().mockResolvedValue(undefined),
+  },
 }));
 
 import VoiceCall from '../VoiceCall.svelte';
@@ -138,6 +146,7 @@ describe('VoiceCall with Silero VAD', () => {
     callSettings.setBargeInMode('classic');
     callSettings.setBargeIn(false);
     callSettings.setVadMode('auto');
+    voiceSettings.setSpeakerIdEnabled(false);
     callSettings.setSmartBargeInDryRun(false);
     callSettings.setEarMode('off');
     addModule = vi.fn<(...args: unknown[]) => Promise<void>>().mockResolvedValue(undefined);
@@ -162,6 +171,17 @@ describe('VoiceCall with Silero VAD', () => {
     h.vadProcess.mockImplementation(async (frames: Float32Array) =>
       Array.from({ length: frames.length / FRAME }, (_, i) => frames[i * FRAME]),
     );
+    h.speakerClassify.mockResolvedValue({
+      label: 'Unknown',
+      id: null,
+      sim: null,
+      ownerSimilarity: null,
+      bestOtherSimilarity: null,
+      unknownReason: 'grey_zone',
+      pitchBand: null,
+      f0Hz: null,
+      latencyMs: 1,
+    });
     h.directAudio.mockImplementation(
       async (
         pcm: Float32Array,
@@ -262,6 +282,32 @@ describe('VoiceCall with Silero VAD', () => {
 
     setDevRecorderEnabled(false);
     await waitFor(() => expect(document.querySelector('.dev-rec-badge')).toBeNull());
+  });
+
+  it('does not classify speaker ID while the dev recorder is off', async () => {
+    setDevRecorderEnabled(false);
+    voiceSettings.setSpeakerIdEnabled(true);
+    await startCall();
+
+    await feed([...quiet(4), ...speech(12), ...quiet(30)]);
+    await settle();
+
+    expect(h.speakerClassify).not.toHaveBeenCalled();
+  });
+
+  it('does not let a slow speaker classification delay the answer or listening phase', async () => {
+    setDevRecorderEnabled(true);
+    vi.spyOn(DevRecorder.prototype, 'beginCall').mockReturnValue(true);
+    voiceSettings.setSpeakerIdEnabled(true);
+    h.speakerClassify.mockImplementation(() => new Promise(() => {}));
+    await startCall();
+
+    await feed([...quiet(4), ...speech(12), ...quiet(30)]);
+    await settle();
+
+    expect(h.sendMessageStream).toHaveBeenCalledOnce();
+    expect(h.ttsMock.push).toHaveBeenCalledWith('Hi there. ');
+    await waitFor(() => expect(document.querySelector('.waveform.listening')).not.toBeNull());
   });
 
   it('shows a friendly TTS notice without exposing the raw error in the call UI', async () => {

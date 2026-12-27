@@ -15,11 +15,19 @@ from bench_burmese import (
     build_condition_trials,
     make_split_plan,
     _write_markdown_report,
+    verify_model_sha256,
 )
 from fetch_slr80_subset import fetch_subset, select_subset
 
 
 class BurmeseBenchmarkPlanTests(unittest.TestCase):
+    def test_model_sha256_mismatch_stops_before_loading(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            model_path = Path(tmp) / "model.onnx"
+            model_path.write_bytes(b"wrong model")
+            with self.assertRaisesRegex(ValueError, "model SHA-256 mismatch"):
+                verify_model_sha256(model_path, "A")
+
     def test_enrollment_and_test_files_are_disjoint_and_seeded(self):
         records = [
             {"path": Path(f"{speaker}-{index}.wav"), "speaker": speaker, "duration": duration}

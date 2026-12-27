@@ -1,10 +1,18 @@
 <script lang="ts">
   import KeysSettings from './KeysSettings.svelte';
   import SettingsMenu, { type SettingsMenuItem } from './SettingsMenu.svelte';
+  import SpeakerIdSettings from './SpeakerIdSettings.svelte';
   import SttSettings from './SttSettings.svelte';
   import VadSettings from './VadSettings.svelte';
 
-  type View = 'root' | 'keys' | 'phone' | 'phone-stt' | 'phone-tts' | 'phone-model';
+  type View =
+    | 'root'
+    | 'keys'
+    | 'phone'
+    | 'phone-stt'
+    | 'phone-tts'
+    | 'phone-model'
+    | 'phone-speaker';
 
   const PARENT: Record<Exclude<View, 'root'>, View> = {
     keys: 'root',
@@ -12,6 +20,7 @@
     'phone-stt': 'phone',
     'phone-tts': 'phone',
     'phone-model': 'phone',
+    'phone-speaker': 'phone',
   };
 
   const TITLES: Record<Exclude<View, 'root'>, string> = {
@@ -20,6 +29,7 @@
     'phone-stt': 'STT',
     'phone-tts': 'TTS',
     'phone-model': 'Model',
+    'phone-speaker': 'Speaker ID',
   };
 
   const ROOT_ITEMS: SettingsMenuItem[] = [
@@ -31,6 +41,7 @@
     { id: 'phone-stt', label: 'STT', hint: 'Speech to text' },
     { id: 'phone-tts', label: 'TTS', hint: 'Text to speech' },
     { id: 'phone-model', label: 'Model', hint: 'Reply model' },
+    { id: 'phone-speaker', label: 'Speaker ID', hint: 'Owner voice' },
   ];
 
   let view = $state<View>('root');
@@ -86,6 +97,8 @@
     <p class="info">
       Replies come from Gemini, using your own API key. Model choice is not configurable yet.
     </p>
+  {:else if view === 'phone-speaker'}
+    <SpeakerIdSettings />
   {/if}
 </div>
 

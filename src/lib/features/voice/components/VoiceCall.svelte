@@ -69,6 +69,10 @@
     type EarMode,
   } from '$lib/features/settings/stores/callSettingsStore.svelte';
   import { voiceSettings } from '$lib/features/settings/stores/voiceSettingsStore.svelte';
+  import {
+    speakerIdService,
+    type SpeakerClassificationResponse,
+  } from '../services/speakerIdService';
   import ChatWindow from '$lib/features/chat/components/ChatWindow.svelte';
   import { uiState } from '$lib/stores/uiStore.svelte';
 
@@ -78,6 +82,7 @@
     levelFactor: 1 + (index % 4),
   }));
   const SAMPLE_RATE = 16_000;
+  const MAX_SPEAKER_CLASSIFICATION_SAMPLES = SAMPLE_RATE * 4;
   const LIVE_EMPTY_FALLBACK = false;
   const EARLY_ENDPOINT_PUNCTUATION = /[။!?.]$/;
   /** Nova's volume while a possible interruption is being confirmed. */
@@ -197,10 +202,55 @@
   let utteranceTtsOverlap = false;
   let utteranceTtsSpeakingAtStart = false;
   let utterancePhaseAtStart: CallPhase = 'listening';
+  let utteranceSequence = 0;
   let answerInProgress = false;
   let interruptionContext = '';
   let callRecorderStarted = false;
   let lastRecordedPhase: CallPhase = 'idle';
+
+  function nextUtteranceId(): string {
+    utteranceSequence += 1;
+    return `utt-${Date.now().toString(36)}-${utteranceSequence.toString(36)}`;
+  }
+
+  function classifySpeakerForUtterance(
+    pcm: Float32Array,
+    voicedMs: number,
+  ): Promise<SpeakerClassificationResponse | null> {
+    if (
+      !voiceSettings.speakerIdEnabled ||
+      !devRecorder.enabled ||
+      !callRecorderStarted ||
+      pcm.length === 0
+    ) {
+      return Promise.resolve(null);
+    }
+    const capped = pcm.subarray(0, MAX_SPEAKER_CLASSIFICATION_SAMPLES);
+    const maxVoicedMs = Math.round((capped.length / SAMPLE_RATE) * 1000);
+    return speakerIdService.classify(capped, Math.min(voicedMs, maxVoicedMs));
+  }
+
+  function applySpeakerClassification(
+    recording: Omit<DevRecorderUtteranceMetadata, 'tag' | 'language' | 'kind'>,
+    result: SpeakerClassificationResponse,
+  ): void {
+    const id = result.label === 'Owner' ? 'owner' : result.id;
+    recording.speakerLabel = result.label;
+    recording.speakerId = id;
+    recording.ownerSimilarity = result.ownerSimilarity;
+    recording.bestOtherSimilarity = result.bestOtherSimilarity;
+    recording.unknownReason = result.unknownReason;
+    recording.speakerLatencyMs = result.latencyMs;
+    devRecorder.recordEvent('speaker.shadow', {
+      utteranceId: recording.utteranceId ?? null,
+      label: result.label,
+      id,
+      ownerSimilarity: result.ownerSimilarity,
+      bestOtherSimilarity: result.bestOtherSimilarity,
+      unknownReason: result.unknownReason,
+      latencyMs: result.latencyMs,
+    });
+  }
   let previousOnSentence: typeof tts.onSentence = null;
   let previousTtsLifecycle: typeof tts.onLifecycle = null;
   const TTS_IDLE_STABLE_MS = 3_000;
@@ -307,6 +357,9 @@
     captureFloorLive.inCall = true;
     callRecorderStarted = devRecorder.beginCall();
     const generation = ++callGeneration;
+    void speakerIdService
+      .resetCall()
+      .catch((error) => console.warn('Speaker ID call reset failed', error));
     resetCloudStt();
     resetDirectAudio();
     resetLiveStt();
@@ -553,6 +606,7 @@
       onUtterance: (pcm) => {
         const level = lastUtteranceLevel;
         const recording: Omit<DevRecorderUtteranceMetadata, 'tag' | 'language' | 'kind'> = {
+          utteranceId: nextUtteranceId(),
           timestamp: new Date().toISOString(),
           durationMs: (pcm.length / SAMPLE_RATE) * 1000,
           levels: level
@@ -599,11 +653,25 @@
         ) {
           recording.route = 'smart_barge';
           recording.dropReason = 'shadow_capture';
-          void devRecorder.saveUtterance(pcm, recording);
-          devRecorder.recordEvent('utterance', {
-            durationMs: recording.durationMs,
-            route: recording.route,
-            dropReason: recording.dropReason,
+          const speakerPromise = classifySpeakerForUtterance(
+            pcm,
+            recording.voicedMs ?? recording.durationMs,
+          );
+          void speakerPromise.then((speaker) => {
+            if (speaker) applySpeakerClassification(recording, speaker);
+            void devRecorder.saveUtterance(pcm, recording);
+            devRecorder.recordEvent('utterance', {
+              utteranceId: recording.utteranceId ?? null,
+              durationMs: recording.durationMs,
+              route: recording.route,
+              dropReason: recording.dropReason ?? null,
+              speakerLabel: recording.speakerLabel ?? null,
+              speakerId: recording.speakerId ?? null,
+              ownerSimilarity: recording.ownerSimilarity ?? null,
+              bestOtherSimilarity: recording.bestOtherSimilarity ?? null,
+              unknownReason: recording.unknownReason ?? null,
+              speakerLatencyMs: recording.speakerLatencyMs ?? null,
+            });
           });
           const capturedTurnId = shadowStreamTurnId || activeSmartTurnId;
           void finishShadowCapture(pcm, generation, capturedTurnId);
@@ -624,9 +692,10 @@
           recording.dropReason = `phase:${phase}`;
           void devRecorder.saveUtterance(pcm, recording);
           devRecorder.recordEvent('utterance', {
+            utteranceId: recording.utteranceId ?? null,
             durationMs: recording.durationMs,
             route: recording.route,
-            dropReason: recording.dropReason,
+            dropReason: recording.dropReason ?? null,
           });
           stream?.abort();
           return;
@@ -1014,7 +1083,9 @@
       isPending: false,
       sourceKind: 'direct',
     };
-    if (rest) await processUtterance(pcm, SAMPLE_RATE, generation, null, rest);
+    if (rest) {
+      await processUtterance(pcm, SAMPLE_RATE, generation, null, rest, undefined, true);
+    }
   }
 
   async function finishShadowCapture(pcm: Float32Array, generation: number, turnId: number) {
@@ -1662,6 +1733,7 @@
     liveStream: LiveSttStream | null = null,
     transcriptOverride?: string,
     recording?: Omit<DevRecorderUtteranceMetadata, 'tag' | 'language' | 'kind'>,
+    skipSpeakerClassification = false,
   ) {
     const phaseAtStart = phase;
     smartTurnStarted = false;
@@ -1675,6 +1747,12 @@
     const merged = carryAudio ? concatPcm(carryAudio, samples, sampleRate) : null;
     carryAudio = null;
     const pcm = trimTrailingSilence(merged ?? samples, sampleRate);
+    const utteranceId = recording?.utteranceId ?? nextUtteranceId();
+    if (recording) recording.utteranceId = utteranceId;
+    const durationMs = (pcm.length / sampleRate) * 1000;
+    const speakerPromise = skipSpeakerClassification
+      ? Promise.resolve(null)
+      : classifySpeakerForUtterance(pcm, Math.min(recording?.voicedMs ?? durationMs, durationMs));
     const sttStartedAt = performance.now();
     setTurnAudio((pcm.length / sampleRate) * 1000);
     inflightPcm = pcm;
@@ -1913,11 +1991,20 @@
       }
     } finally {
       if (recording) {
+        const speaker = await speakerPromise;
+        if (speaker) applySpeakerClassification(recording, speaker);
         void devRecorder.saveUtterance(samples, recording);
         devRecorder.recordEvent('utterance', {
+          utteranceId,
           durationMs: recording.durationMs,
           route: recording.route,
           dropReason: recording.dropReason ?? null,
+          speakerLabel: recording.speakerLabel ?? null,
+          speakerId: recording.speakerId ?? null,
+          ownerSimilarity: recording.ownerSimilarity ?? null,
+          bestOtherSimilarity: recording.bestOtherSimilarity ?? null,
+          unknownReason: recording.unknownReason ?? null,
+          speakerLatencyMs: recording.speakerLatencyMs ?? null,
         });
       }
     }
@@ -2084,6 +2171,12 @@
   }
 
   function teardownCall(finalPhase: 'idle' | 'error') {
+    void speakerIdService
+      .resetCall()
+      .catch((error) => console.warn('Speaker ID call reset failed', error));
+    void speakerIdService
+      .unload()
+      .catch((error) => console.warn('Speaker ID unload failed', error));
     captureFloorLive.inCall = false;
     if (callRecorderStarted) {
       devRecorder.recordEvent('phase', {
