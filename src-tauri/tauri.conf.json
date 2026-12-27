@@ -2,7 +2,7 @@
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "Nova",
   "version": "0.1.0",
-  "identifier": "com.tauri.dev",
+  "identifier": "com.moetechnologies.nova",
   "build": {
     "frontendDist": "../build",
     "devUrl": "http://localhost:1420",

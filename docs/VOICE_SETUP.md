@@ -44,7 +44,7 @@ pnpm tauri dev
 
 ## သိထားရန်
 
-- `pnpm tauri build` အတွက် `src-tauri/tauri.conf.json` ရဲ့ `identifier` ကို `com.tauri.dev` ကနေ ပြောင်းရမယ် (Tauri က ခွင့်မပြု)
+- `pnpm tauri build` အတွက် `src-tauri/tauri.conf.json` ရဲ့ `identifier` ကို `com.moetechnologies.nova` အဖြစ် သတ်မှတ်ထားသည် (`com.tauri.dev` ကို Tauri က ခွင့်မပြု)
 - `geminiService.ts` က `gemini-3.8-flash` ကို အရင်သုံးတယ်။ Quota ပြည့်ခြင်း သို့မဟုတ် model မရနိုင်ခြင်းဖြစ်ရင် `gemini-3.1-flash-lite`, `gemini-2.5-flash-lite`, `gemini-2.5-flash`, `gemini-3.1-pro-preview`, `gemini-2.5-pro` အစဉ်လိုက် fallback လုပ်တယ်။ အောင်မြင်သွားတဲ့ model ကို app ဖွင့်ထားစဉ် နောက် request တွေအတွက် ဦးစားပေးမှတ်ထားတယ်။ SDK request ကို အရင်စမ်းပြီး WebView fetch မရမှ Tauri Rust HTTP fallback သုံးတယ်။
 
 ## Phone Live STT စမ်းနည်း
