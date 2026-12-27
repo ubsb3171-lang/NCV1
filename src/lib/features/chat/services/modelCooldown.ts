@@ -1,0 +1,145 @@
+export type ModelCooldownKind = 'quota' | 'server' | 'model_missing' | 'rejected';
+
+export interface ModelCooldown {
+  isBlocked(model: string): boolean;
+  block(model: string, untilMs: number): void;
+  blockFor(model: string, durationMs: number): void;
+  available(models: readonly string[]): string[];
+  reset(): void;
+}
+
+type Clock = () => number;
+
+export function createModelCooldown(clock: Clock = Date.now): ModelCooldown {
+  const blockedUntil = new Map<string, number>();
+  const isBlocked = (model: string) => (blockedUntil.get(model) ?? 0) > clock();
+  return {
+    isBlocked,
+    block(model, untilMs) {
+      blockedUntil.set(model, untilMs);
+    },
+    blockFor(model, durationMs) {
+      blockedUntil.set(model, clock() + durationMs);
+    },
+    available(models) {
+      return models.filter((model) => !isBlocked(model));
+    },
+    reset() {
+      blockedUntil.clear();
+    },
+  };
+}
+
+const PACIFIC_FORMATTER = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'America/Los_Angeles',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hourCycle: 'h23',
+});
+
+interface DateParts {
+  year: number;
+  month: number;
+  day: number;
+  hour: number;
+  minute: number;
+  second: number;
+}
+
+function pacificParts(ms: number): DateParts {
+  const values: Partial<Record<keyof DateParts, number>> = {};
+  for (const part of PACIFIC_FORMATTER.formatToParts(new Date(ms))) {
+    if (part.type in values || part.type === 'literal') continue;
+    const key = part.type as keyof DateParts;
+    values[key] = Number(part.value);
+  }
+  return values as DateParts;
+}
+
+function pacificOffsetMs(ms: number): number {
+  const parts = pacificParts(ms);
+  const localAsUtc = Date.UTC(
+    parts.year,
+    parts.month - 1,
+    parts.day,
+    parts.hour,
+    parts.minute,
+    parts.second,
+  );
+  return localAsUtc - ms;
+}
+
+/** Next 00:00 in America/Los_Angeles, with DST offset resolved at that midnight. */
+export function nextPacificMidnight(nowMs: number): number {
+  const parts = pacificParts(nowMs);
+  const candidate = Date.UTC(parts.year, parts.month - 1, parts.day + 1);
+  let target = candidate;
+  for (let iteration = 0; iteration < 3; iteration += 1) {
+    const adjusted = candidate - pacificOffsetMs(target);
+    if (adjusted === target) return target;
+    target = adjusted;
+  }
+  return target;
+}
+
+function detailsOf(error: unknown): unknown[] {
+  if (!error || typeof error !== 'object') return [];
+  const record = error as { details?: unknown; message?: unknown };
+  if (Array.isArray(record.details)) return record.details;
+  if (typeof record.message === 'string') {
+    try {
+      const parsed = JSON.parse(record.message) as { details?: unknown };
+      if (Array.isArray(parsed.details)) return parsed.details;
+    } catch {
+      // Unknown error shape: use the defensive quota fallback.
+    }
+  }
+  return [];
+}
+
+function retryDelayMs(details: unknown[]): number | undefined {
+  const retry = details.find(
+    (detail) =>
+      detail &&
+      typeof detail === 'object' &&
+      (detail as { '@type'?: unknown })['@type'] === 'type.googleapis.com/google.rpc.RetryInfo',
+  ) as { retryDelay?: unknown } | undefined;
+  if (typeof retry?.retryDelay !== 'string') return undefined;
+  const match = /^(\d+(?:\.\d+)?)s$/u.exec(retry.retryDelay.trim());
+  return match ? Number(match[1]) * 1_000 : undefined;
+}
+
+function quotaId(details: unknown[]): string {
+  const failure = details.find(
+    (detail) =>
+      detail &&
+      typeof detail === 'object' &&
+      (detail as { '@type'?: unknown })['@type'] === 'type.googleapis.com/google.rpc.QuotaFailure',
+  ) as { violations?: unknown } | undefined;
+  const violations = Array.isArray(failure?.violations) ? failure.violations : [];
+  const first = violations.find(
+    (violation) =>
+      violation &&
+      typeof violation === 'object' &&
+      typeof (violation as { quotaId?: unknown }).quotaId === 'string',
+  ) as { quotaId: string } | undefined;
+  return first?.quotaId ?? '';
+}
+
+/** Convert a Gemini error into a model-specific blocked-until timestamp. */
+export function cooldownUntilForError(
+  error: unknown,
+  kind: ModelCooldownKind,
+  nowMs: number = Date.now(),
+): number {
+  if (kind === 'server') return nowMs + 30_000;
+  if (kind === 'model_missing' || kind === 'rejected') return nowMs + 600_000;
+  const details = detailsOf(error);
+  const id = quotaId(details);
+  if (/PerDay|per.?day|daily/iu.test(id)) return nextPacificMidnight(nowMs);
+  return nowMs + (retryDelayMs(details) ?? 60_000);
+}
