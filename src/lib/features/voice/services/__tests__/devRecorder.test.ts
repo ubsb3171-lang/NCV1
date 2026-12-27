@@ -232,6 +232,7 @@ describe('DevRecorder', () => {
     const recorder = new DevRecorder(invoke, true);
     recorder.setEnabled(true);
     await recorder.saveUtterance(new Float32Array([0.1]), {
+      utteranceId: 'utt-1',
       timestamp: 'now',
       durationMs: 32,
       levels: {},
@@ -250,10 +251,25 @@ describe('DevRecorder', () => {
       echoCancellation: true,
       noiseSuppression: true,
       micDeviceId: 'mic',
+      speakerLabel: 'Other',
+      speakerId: 'other-1',
+      ownerSimilarity: 0.2,
+      bestOtherSimilarity: 0.9,
+      unknownReason: null,
+      speakerLatencyMs: 3,
     });
     const header = invoke.mock.calls[0][2].headers['x-dev-rec-metadata'];
     expect(header).not.toContain('"transcript"');
-    expect(JSON.parse(decodeURIComponent(header))).toMatchObject({ micDeviceId: 'mic' });
+    expect(JSON.parse(decodeURIComponent(header))).toMatchObject({
+      utteranceId: 'utt-1',
+      micDeviceId: 'mic',
+      speakerLabel: 'Other',
+      speakerId: 'other-1',
+      ownerSimilarity: 0.2,
+      bestOtherSimilarity: 0.9,
+      unknownReason: null,
+      speakerLatencyMs: 3,
+    });
   });
 
   it('is inert outside Tauri even if localStorage says enabled', async () => {

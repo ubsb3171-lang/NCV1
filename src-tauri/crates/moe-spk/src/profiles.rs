@@ -255,6 +255,26 @@ impl Profiles {
             .map(|owner| owner.original_centroid.as_slice())
     }
 
+    pub fn similarity_scores(&self, embedding: &[f32]) -> (Option<f32>, Option<f32>) {
+        let Some(normalized) = normalize(embedding) else {
+            return (None, None);
+        };
+        let owner = self.owner.as_ref().and_then(|owner| {
+            (owner.centroid.len() == normalized.len()).then(|| cosine(&owner.centroid, &normalized))
+        });
+        let mut best_other = None;
+        for other in &self.others {
+            if other.embedding.len() != normalized.len() {
+                continue;
+            }
+            let similarity = cosine(&other.embedding, &normalized);
+            if best_other.is_none_or(|best| similarity > best) {
+                best_other = Some(similarity);
+            }
+        }
+        (owner, best_other)
+    }
+
     pub fn owner_enrolled(&self) -> bool {
         self.owner.is_some()
     }

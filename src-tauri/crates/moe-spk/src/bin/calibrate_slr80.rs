@@ -6,9 +6,7 @@ use std::{
 
 use moe_spk::{
     embedder::{model_sha256, selected_model_path, SpeakerEmbedder},
-    profiles::{
-        EnrollmentClip, ProfileConfig, ProfileLabel, Profiles,
-    },
+    profiles::{EnrollmentClip, ProfileConfig, ProfileLabel, Profiles},
 };
 use serde_json::{json, Value};
 
@@ -18,8 +16,7 @@ const CLIP_SAMPLES: usize = SAMPLE_RATE * CLIP_SECONDS;
 const ENROLLMENT_CLIPS: usize = 5;
 const TEST_CLIPS_PER_SPEAKER: usize = 8;
 const TEST_CLIPS_PER_CALL: usize = 24;
-const MODEL_A_SHA256: &str =
-    "e6af4d4c444f3dab01d991bb9b7d5af98eb979e329f6c8880a19d5553561ed25";
+const MODEL_A_SHA256: &str = "e6af4d4c444f3dab01d991bb9b7d5af98eb979e329f6c8880a19d5553561ed25";
 const DEFAULT_SEED: u64 = 1729;
 
 fn main() {
@@ -55,8 +52,9 @@ fn run() -> Result<(), String> {
         .transpose()?
         .unwrap_or(DEFAULT_SEED);
     if args.next().is_some() {
-        return Err("usage: calibrate_slr80 <model-or-dir> <audio-dir> <output-json> [seed]"
-            .to_owned());
+        return Err(
+            "usage: calibrate_slr80 <model-or-dir> <audio-dir> <output-json> [seed]".to_owned(),
+        );
     }
 
     let model_path = resolve_model_path(&model_arg)?;
@@ -90,10 +88,7 @@ fn run() -> Result<(), String> {
     for config in configs {
         let metrics = evaluate_calls(&train_calls, &speakers, &config);
         if metrics.passes() {
-            passing.push(CandidateConfig {
-                config,
-                metrics,
-            });
+            passing.push(CandidateConfig { config, metrics });
         }
     }
     let passing_count = passing.len();
@@ -108,9 +103,7 @@ fn run() -> Result<(), String> {
     let train_metrics = selected
         .as_ref()
         .map(|candidate| candidate.metrics.clone())
-        .unwrap_or_else(|| {
-            evaluate_calls(&train_calls, &speakers, &ProfileConfig::default())
-        });
+        .unwrap_or_else(|| evaluate_calls(&train_calls, &speakers, &ProfileConfig::default()));
     let selected_report = selected_config
         .as_ref()
         .map(|config| evaluate_calls(&report_calls, &speakers, config));
@@ -273,7 +266,8 @@ fn load_speakers(
 }
 
 fn read_wav(path: &Path) -> Result<Vec<f32>, String> {
-    let bytes = fs::read(path).map_err(|error| format!("could not read {}: {error}", path.display()))?;
+    let bytes =
+        fs::read(path).map_err(|error| format!("could not read {}: {error}", path.display()))?;
     if bytes.len() < 12 || &bytes[..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
         return Err(format!("invalid RIFF/WAVE header: {}", path.display()));
     }
@@ -299,10 +293,7 @@ fn read_wav(path: &Path) -> Result<Vec<f32>, String> {
     }
     let format = format.ok_or_else(|| format!("missing fmt chunk: {}", path.display()))?;
     let data = data.ok_or_else(|| format!("missing data chunk: {}", path.display()))?;
-    if format.audio_format != 1
-        || format.channels != 1
-        || format.bits_per_sample != 16
-    {
+    if format.audio_format != 1 || format.channels != 1 || format.bits_per_sample != 16 {
         return Err(format!(
             "expected mono 16-bit PCM in {}; got format={}, channels={}, bits={}",
             path.display(),
@@ -317,10 +308,7 @@ fn read_wav(path: &Path) -> Result<Vec<f32>, String> {
     }
     let mut samples = resample(&samples, format.sample_rate)?;
     if samples.len() < CLIP_SAMPLES {
-        return Err(format!(
-            "WAV is shorter than 4 seconds: {}",
-            path.display()
-        ));
+        return Err(format!("WAV is shorter than 4 seconds: {}", path.display()));
     }
     samples.truncate(CLIP_SAMPLES);
     Ok(samples)
@@ -366,8 +354,7 @@ fn resample(samples: &[f32], source_rate: u32) -> Result<Vec<f32>, String> {
         let value = if left >= samples.len() {
             0.0
         } else {
-            samples[left] as f64 * (1.0 - fraction)
-                + samples[right] as f64 * fraction
+            samples[left] as f64 * (1.0 - fraction) + samples[right] as f64 * fraction
         };
         output.push(value as f32);
     }
@@ -398,9 +385,7 @@ struct XorShift {
 
 impl XorShift {
     fn new(seed: u64) -> Self {
-        Self {
-            state: seed.max(1),
-        }
+        Self { state: seed.max(1) }
     }
 
     fn next(&mut self) -> u64 {
@@ -430,11 +415,7 @@ struct CallSpec {
     utterances: Vec<Utterance>,
 }
 
-fn make_calls(
-    speakers: &HashMap<String, SpeakerData>,
-    ids: &[String],
-    seed: u64,
-) -> Vec<CallSpec> {
+fn make_calls(speakers: &HashMap<String, SpeakerData>, ids: &[String], seed: u64) -> Vec<CallSpec> {
     let mut rng = XorShift::new(seed);
     let mut calls = Vec::with_capacity(ids.len());
     for owner_index in 0..ids.len() {
@@ -550,10 +531,7 @@ fn evaluate_calls(
                 embedding: clip.embedding.clone(),
             })
             .collect::<Vec<_>>();
-        if profiles
-            .enroll_owner("owner", &enrollment, -60.0)
-            .is_err()
-        {
+        if profiles.enroll_owner("owner", &enrollment, -60.0).is_err() {
             metrics.rejected += 1;
             continue;
         }

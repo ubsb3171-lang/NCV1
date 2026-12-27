@@ -24,6 +24,7 @@ export type DevRecorderRoute =
   | 'other';
 
 export interface DevRecorderUtteranceMetadata {
+  utteranceId?: string;
   timestamp: string;
   durationMs: number;
   levels: Record<string, unknown>;
@@ -46,6 +47,12 @@ export interface DevRecorderUtteranceMetadata {
   noiseSuppression: boolean;
   micDeviceId: string;
   kind: 'utterance';
+  speakerLabel?: 'Owner' | 'Other' | 'Unknown' | null;
+  speakerId?: string | null;
+  ownerSimilarity?: number | null;
+  bestOtherSimilarity?: number | null;
+  unknownReason?: string | null;
+  speakerLatencyMs?: number | null;
 }
 
 type Invoke = (

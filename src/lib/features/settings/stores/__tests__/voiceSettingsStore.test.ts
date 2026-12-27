@@ -11,6 +11,7 @@ describe('VoiceSettingsStore', () => {
     const store = new VoiceSettingsStore();
     expect(store.sttMode).toBe('live');
     expect(store.captureFloorEnabled).toBe(false);
+    expect(store.speakerIdEnabled).toBe(false);
   });
 
   it('persists the chosen STT mode and restores it', () => {
@@ -51,6 +52,16 @@ describe('VoiceSettingsStore', () => {
     expect(restored.captureFloorDb).toBe(-70);
     expect(restored.microphoneDeviceId).toBe('mic-1');
     expect(restored.autoGainControl).toBe(false);
+  });
+
+  it('persists the Speaker ID toggle and defaults it to Off', () => {
+    const store = new VoiceSettingsStore();
+    store.setSpeakerIdEnabled(true);
+    expect(new VoiceSettingsStore().speakerIdEnabled).toBe(true);
+    expect(JSON.parse(localStorage.getItem(VOICE_SETTINGS_STORAGE_KEY) ?? '{}')).toEqual({
+      sttMode: 'live',
+      speakerIdEnabled: true,
+    });
   });
 
   it('defaults malformed settings safely and clamps stored floor values', () => {

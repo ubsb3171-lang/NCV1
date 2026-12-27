@@ -30,6 +30,17 @@ function readStoredSttMode(): SttMode {
   }
 }
 
+function readStoredSpeakerIdEnabled(): boolean {
+  try {
+    const raw = localStorage.getItem(VOICE_SETTINGS_STORAGE_KEY);
+    if (!raw) return false;
+    const parsed = JSON.parse(raw) as { speakerIdEnabled?: unknown } | null;
+    return parsed?.speakerIdEnabled === true;
+  } catch {
+    return false;
+  }
+}
+
 function readStoredMicrophoneSettings(): MicrophoneSettings {
   const fallback: MicrophoneSettings = {
     deviceId: '',
@@ -80,6 +91,7 @@ function readStoredMicrophoneSettings(): MicrophoneSettings {
  */
 export class VoiceSettingsStore {
   sttMode = $state<SttMode>(readStoredSttMode());
+  speakerIdEnabled = $state<boolean>(readStoredSpeakerIdEnabled());
   private microphone = $state<MicrophoneSettings>(readStoredMicrophoneSettings());
 
   get microphoneDeviceId() {
@@ -121,6 +133,24 @@ export class VoiceSettingsStore {
       );
     } catch {
       // Storage can be unavailable (private mode, blocked data); the choice then lasts for this session only.
+    }
+  }
+
+  setSpeakerIdEnabled(enabled: boolean) {
+    this.speakerIdEnabled = enabled;
+    try {
+      const raw = localStorage.getItem(VOICE_SETTINGS_STORAGE_KEY);
+      const existing = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+      localStorage.setItem(
+        VOICE_SETTINGS_STORAGE_KEY,
+        JSON.stringify({
+          ...existing,
+          sttMode: this.sttMode,
+          speakerIdEnabled: enabled,
+        }),
+      );
+    } catch {
+      // Storage can be unavailable; the choice then lasts for this session only.
     }
   }
 
@@ -206,6 +236,7 @@ export class VoiceSettingsStore {
         JSON.stringify({
           ...existing,
           sttMode: this.sttMode,
+          speakerIdEnabled: this.speakerIdEnabled,
           ...this.microphone,
         }),
       );

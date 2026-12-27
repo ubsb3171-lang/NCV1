@@ -11,7 +11,7 @@ use std::{
 
 use moe_spk::{
     embedder::{model_sha256, selected_model_path, SpeakerEmbedder, MAX_INPUT_SAMPLES},
-    profiles::{EnrollmentClip, PitchBand, ProfileLabel, Profiles, SAMPLE_RATE},
+    profiles::{EnrollmentClip, PitchBand, ProfileLabel, Profiles, UnknownReason, SAMPLE_RATE},
 };
 use serde::{Deserialize, Serialize};
 use tauri::ipc::{InvokeBody, Request};
@@ -85,6 +85,9 @@ pub struct ClassificationResponse {
     label: &'static str,
     id: Option<String>,
     sim: Option<f32>,
+    owner_similarity: Option<f32>,
+    best_other_similarity: Option<f32>,
+    unknown_reason: Option<&'static str>,
     pitch_band: Option<&'static str>,
     f0_hz: Option<f32>,
     latency_ms: f64,
@@ -379,15 +382,23 @@ impl SpeakerState {
             .embed(samples)?;
         let pitch = inner.profiles.pitch_band(samples);
         let level_dbfs = rms_dbfs(samples);
+        let (owner_similarity, best_other_similarity) =
+            inner.profiles.similarity_scores(&embedding);
         let classified = inner.profiles.classify(&embedding, voiced_ms, level_dbfs);
-        let (label, id, sim) = match classified {
+        let (label, id, sim, unknown_reason) = match classified {
             ProfileLabel::Owner { similarity } => (
                 "Owner",
                 inner.profiles.owner_name().map(str::to_owned),
                 Some(similarity),
+                None,
             ),
-            ProfileLabel::Other { id, similarity } => ("Other", Some(id), Some(similarity)),
-            ProfileLabel::Unknown { .. } => ("Unknown", None, None),
+            ProfileLabel::Other { id, similarity } => ("Other", Some(id), Some(similarity), None),
+            ProfileLabel::Unknown { reason } => (
+                "Unknown",
+                None,
+                None,
+                Some(Self::unknown_reason_name(reason)),
+            ),
         };
         let (pitch_band, f0_hz) = match pitch {
             Some(pitch) => (Some(pitch_band_name(pitch.band)), Some(pitch.f0_median_hz)),
@@ -397,10 +408,23 @@ impl SpeakerState {
             label,
             id,
             sim,
+            owner_similarity,
+            best_other_similarity,
+            unknown_reason,
             pitch_band,
             f0_hz,
             latency_ms: started.elapsed().as_secs_f64() * 1000.0,
         })
+    }
+
+    fn unknown_reason_name(reason: UnknownReason) -> &'static str {
+        match reason {
+            UnknownReason::TooShort => "too_short",
+            UnknownReason::LowQuality => "low_quality",
+            UnknownReason::GreyZone => "grey_zone",
+            UnknownReason::CapReached => "cap_reached",
+            UnknownReason::Candidate => "candidate",
+        }
     }
 }
 
@@ -1077,12 +1101,15 @@ mod tests {
             label: "Owner",
             id: Some("owner-parker".into()),
             sim: Some(0.95),
+            owner_similarity: Some(0.95),
+            best_other_similarity: Some(0.20),
+            unknown_reason: None,
             pitch_band: Some("Mid"),
             f0_hz: Some(150.0),
             latency_ms: 2.5,
         };
         let json = serde_json::to_value(response).unwrap();
-        assert_eq!(json.as_object().unwrap().len(), 6);
+        assert_eq!(json.as_object().unwrap().len(), 9);
         assert!(!json
             .as_object()
             .unwrap()
@@ -1134,6 +1161,9 @@ mod tests {
             label: "Unknown",
             id: None,
             sim: None,
+            owner_similarity: Some(0.62),
+            best_other_similarity: Some(0.44),
+            unknown_reason: Some("grey_zone"),
             pitch_band: None,
             f0_hz: None,
             latency_ms: 0.0,
@@ -1145,6 +1175,9 @@ mod tests {
                 "label": "Unknown",
                 "id": null,
                 "sim": null,
+                "ownerSimilarity": 0.62,
+                "bestOtherSimilarity": 0.44,
+                "unknownReason": "grey_zone",
                 "pitchBand": null,
                 "f0Hz": null,
                 "latencyMs": 0.0
