@@ -125,9 +125,11 @@ jobs:
       - name: Build frontend (Tauri frontendDist)
         run: pnpm run build
 
+      # Pinned on purpose: new stable releases add clippy lints (1.101.0 added chunks_exact_to_as_chunks). Bump deliberately.
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
+          toolchain: 1.93.1
           components: clippy
 
       - name: Rust cache
