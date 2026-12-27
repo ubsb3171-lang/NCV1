@@ -670,14 +670,32 @@
   .stop-btn {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    padding: 4px 8px;
-    border: 1px solid rgba(0, 243, 255, 0.35);
+    gap: 5px;
+    background: rgba(255, 60, 60, 0.08);
+    border: 1px solid rgba(255, 80, 80, 0.3);
     border-radius: 4px;
-    background: rgba(0, 243, 255, 0.06);
-    color: #00f3ff;
+    color: rgba(255, 120, 120, 0.9);
     font-family: inherit;
-    font-size: 0.65rem;
+    font-size: 0.68rem;
+    font-weight: 600;
+    letter-spacing: 1px;
+    text-transform: uppercase;
+    padding: 4px 12px 4px 9px;
     cursor: pointer;
+    transition:
+      background 0.15s,
+      box-shadow 0.15s;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  .stop-btn svg {
+    width: 10px;
+    height: 10px;
+    flex-shrink: 0;
+  }
+  :global(html:not([data-pointer-source='gesture'])) .stop-btn:hover,
+  .stop-btn:global([data-gesture-hover]) {
+    background: rgba(255, 60, 60, 0.18);
+    box-shadow: 0 0 8px rgba(255, 60, 60, 0.25);
   }
 </style>
