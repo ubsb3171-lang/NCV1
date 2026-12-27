@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createSpeakerIdService, trimSilence } from '../speakerIdService';
+import {
+  computeVadVoicedMs,
+  createSpeakerIdService,
+  isEnrollmentVoicedTimeEnough,
+  trimSilence,
+} from '../speakerIdService';
 
 describe('speakerIdService', () => {
   it('trims leading and trailing silence', () => {
@@ -9,6 +14,15 @@ describe('speakerIdService', () => {
     const trimmed = trimSilence(pcm, 16_000);
     expect(trimmed.pcm.length).toBe(3_200);
     expect(trimmed.voicedMs).toBe(200);
+  });
+
+  it('rejects loud stationary noise by the 15-second voiced-time rule', async () => {
+    const tone = new Float32Array(16_000 * 16);
+    tone.fill(0.5);
+    const infer = vi.fn().mockResolvedValue(Array(500).fill(0.1));
+    const voicedMs = await computeVadVoicedMs(tone, infer);
+    expect(voicedMs).toBe(0);
+    expect(isEnrollmentVoicedTimeEnough(voicedMs)).toBe(false);
   });
 
   it('caps classification to four seconds and sends voiced time', async () => {

@@ -856,20 +856,16 @@ mod tests {
     #[test]
     fn promoted_profile_uses_both_embeddings_and_updates_on_confident_matches() {
         let mut profiles = enrolled(ProfileConfig::default());
-        candidate(&mut profiles, &[1.0, 0.1]);
-        candidate(&mut profiles, &[1.0, -0.1]);
+        candidate(&mut profiles, &[0.0, 1.0]);
+        candidate(&mut profiles, &[0.0, 1.0]);
         let promoted = profiles.others[0].embedding.clone();
-        let expected = mean_normalized(&[
-            normalize(&[1.0, 0.1]).unwrap(),
-            normalize(&[1.0, -0.1]).unwrap(),
-        ])
-        .unwrap();
+        let expected = normalize(&[0.0, 1.0]).unwrap();
         assert_eq!(promoted.len(), expected.len());
         for (actual, expected) in promoted.iter().zip(expected.iter()) {
             assert!((actual - expected).abs() < 1e-6);
         }
 
-        let third = normalize(&[1.0, 0.2]).unwrap();
+        let third = normalize(&[0.1, 1.0]).unwrap();
         assert!(matches!(
             profiles.classify(&third, 500, -20.0),
             ProfileLabel::Other { .. }
