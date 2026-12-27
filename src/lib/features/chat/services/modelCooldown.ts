@@ -10,7 +10,7 @@ export interface ModelCooldown {
 
 type Clock = () => number;
 
-export function createModelCooldown(clock: Clock = Date.now): ModelCooldown {
+export function createModelCooldown(clock: Clock = () => Date.now()): ModelCooldown {
   const blockedUntil = new Map<string, number>();
   const isBlocked = (model: string) => (blockedUntil.get(model) ?? 0) > clock();
   return {
@@ -137,7 +137,8 @@ export function cooldownUntilForError(
   nowMs: number = Date.now(),
 ): number {
   if (kind === 'server') return nowMs + 30_000;
-  if (kind === 'model_missing' || kind === 'rejected') return nowMs + 600_000;
+  if (kind === 'model_missing') return nowMs + 600_000;
+  if (kind === 'rejected') return nowMs + 60_000;
   const details = detailsOf(error);
   const id = quotaId(details);
   if (/PerDay|per.?day|daily/iu.test(id)) return nextPacificMidnight(nowMs);

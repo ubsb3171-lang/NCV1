@@ -31,7 +31,13 @@ vi.mock('@tauri-apps/api/core', () => ({
 }));
 
 import { GoogleGenAI } from '@google/genai';
-import { GEMINI_MODEL, generateContent, generateContentStream, testApiKey } from '../geminiService';
+import {
+  GEMINI_MODEL,
+  generateContent,
+  generateContentStream,
+  resetGeminiModelCooldown,
+  testApiKey,
+} from '../geminiService';
 import { GEMINI_MODELS, STT_MODELS } from '../geminiModels';
 
 describe('geminiService', () => {
@@ -52,6 +58,8 @@ describe('geminiService', () => {
   afterEach(() => {
     globalThis.fetch = originalFetch;
     delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+    vi.useRealTimers();
+    resetGeminiModelCooldown();
   });
 
   it('puts gemini-3.5-flash-lite first for STT without changing the chat model order', () => {
@@ -237,6 +245,7 @@ describe('geminiService', () => {
       ...GEMINI_MODELS,
     ]);
 
+    resetGeminiModelCooldown();
     generateContentStreamMock
       .mockRejectedValueOnce(Object.assign(new Error('Service overloaded (503)'), { status: 503 }))
       .mockResolvedValueOnce(
@@ -254,6 +263,68 @@ describe('geminiService', () => {
       GEMINI_MODELS[1],
     ]);
     expect(chunks).toEqual(['Stream fallback']);
+  });
+
+  it('parks a quota-refused chat model, skips it, and retries it after cooldown', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-17T10:00:00Z'));
+    generateContentMock
+      .mockRejectedValueOnce(
+        Object.assign(new Error('RESOURCE_EXHAUSTED'), {
+          status: 429,
+          details: [
+            {
+              '@type': 'type.googleapis.com/google.rpc.QuotaFailure',
+              violations: [{ quotaId: 'GenerateContentRequestsPerMinutePerProject' }],
+            },
+            {
+              '@type': 'type.googleapis.com/google.rpc.RetryInfo',
+              retryDelay: '60s',
+            },
+          ],
+        }),
+      )
+      .mockResolvedValueOnce({ text: 'Fallback' })
+      .mockResolvedValueOnce({ text: 'Blocked skip' })
+      .mockResolvedValueOnce({ text: 'After cooldown' });
+
+    await expect(generateContent('first')).resolves.toBe('Fallback');
+    await expect(generateContent('second')).resolves.toBe('Blocked skip');
+    expect(generateContentMock.mock.calls.map(([request]) => request.model)).toEqual([
+      GEMINI_MODELS[0],
+      GEMINI_MODELS[1],
+      GEMINI_MODELS[1],
+    ]);
+
+    vi.setSystemTime(new Date('2026-12-17T10:01:00Z'));
+    await expect(generateContent('third')).resolves.toBe('After cooldown');
+    expect(generateContentMock.mock.calls.at(-1)?.[0].model).toBe(GEMINI_MODELS[0]);
+  });
+
+  it('reports a clear error without the API key when every chat model is blocked', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-17T10:00:00Z'));
+    generateContentMock.mockRejectedValue(
+      Object.assign(new Error('RESOURCE_EXHAUSTED'), {
+        status: 429,
+        details: [
+          {
+            '@type': 'type.googleapis.com/google.rpc.QuotaFailure',
+            violations: [{ quotaId: 'GenerateContentRequestsPerMinutePerProject' }],
+          },
+        ],
+      }),
+    );
+
+    await expect(generateContent('block every model')).rejects.toThrow('RESOURCE_EXHAUSTED');
+    const callsAfterFirst = generateContentMock.mock.calls.length;
+    const error = await generateContent('already blocked').catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toContain(
+      'All configured Gemini models are temporarily unavailable',
+    );
+    expect((error as Error).message).not.toContain('test-key');
+    expect(generateContentMock).toHaveBeenCalledTimes(callsAfterFirst);
   });
 
   describe('abort signal (optional 5th argument)', () => {
