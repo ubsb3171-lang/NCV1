@@ -40,3 +40,8 @@ required-features = ["dev-models"]
 name = "profile_eval"
 path = "src/bin/profile_eval.rs"
 required-features = ["dev-models"]
+
+[[bin]]
+name = "calibrate_slr80"
+path = "src/bin/calibrate_slr80.rs"
+required-features = ["dev-models"]
