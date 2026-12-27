@@ -78,7 +78,7 @@ dataset of about 200,000 speakers. The card does not identify the exact
 training corpora for this checkpoint; it discusses CN-Celeb as an evaluation
 set and does not provide enough detail to establish the checkpoint's training
 data provenance or commercial redistribution rights. The license gate
-therefore remains closed.
+is not established by the card.
 
 The development priority supplied after the Burmese SLR80 benchmark is:
 
@@ -175,6 +175,7 @@ recordings. They are not measured performance claims.
 | Other grey-zone lower cosine                               |                  0.65 |
 | Owner grey-zone lower cosine                               |                  0.60 |
 | Minimum classification voiced time                         |                500 ms |
+| Minimum candidate voiced time                              |              2,000 ms |
 | Minimum enrollment voiced time                             |             15,000 ms |
 | Minimum enrollment clips                                   |                     3 |
 | Maximum other profiles per call                            |                     6 |

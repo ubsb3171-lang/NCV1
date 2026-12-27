@@ -12,6 +12,7 @@ pub struct ProfileConfig {
     pub grey_zone_floor: f32,
     pub owner_grey_zone_floor: f32,
     pub min_classify_voiced_ms: u32,
+    pub min_candidate_voiced_ms: u32,
     pub min_owner_voiced_ms: u32,
     pub min_owner_clips: usize,
     pub max_others: usize,
@@ -41,6 +42,7 @@ impl Default for ProfileConfig {
             grey_zone_floor: 0.65,
             owner_grey_zone_floor: 0.60,
             min_classify_voiced_ms: 500,
+            min_candidate_voiced_ms: 2_000,
             min_owner_voiced_ms: 15_000,
             min_owner_clips: 3,
             max_others: 6,
@@ -201,6 +203,7 @@ struct Candidate {
 struct OtherProfile {
     id: String,
     embedding: Vec<f32>,
+    count: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -416,18 +419,27 @@ impl Profiles {
             }
         }
 
-        let mut best_other: Option<(&OtherProfile, f32)> = None;
-        for other in &self.others {
+        let mut best_other: Option<(usize, f32)> = None;
+        for (index, other) in self.others.iter().enumerate() {
             if other.embedding.len() != normalized.len() {
                 continue;
             }
             let similarity = cosine(&other.embedding, &normalized);
             if best_other.is_none_or(|(_, best)| similarity > best) {
-                best_other = Some((other, similarity));
+                best_other = Some((index, similarity));
             }
         }
-        if let Some((other, similarity)) = best_other {
+        if let Some((index, similarity)) = best_other {
             if similarity >= self.config.other_match {
+                let other = &self.others[index];
+                let Some(refined) = running_mean(&other.embedding, other.count, &normalized) else {
+                    return ProfileLabel::Unknown {
+                        reason: UnknownReason::LowQuality,
+                    };
+                };
+                let other = &mut self.others[index];
+                other.embedding = refined;
+                other.count += 1;
                 return ProfileLabel::Other {
                     id: other.id.clone(),
                     similarity,
@@ -438,6 +450,12 @@ impl Profiles {
                     reason: UnknownReason::GreyZone,
                 };
             }
+        }
+
+        if voiced_ms < self.config.min_candidate_voiced_ms {
+            return ProfileLabel::Unknown {
+                reason: UnknownReason::TooShort,
+            };
         }
 
         let mut best_candidate: Option<(usize, f32)> = None;
@@ -457,8 +475,13 @@ impl Profiles {
                         reason: UnknownReason::CapReached,
                     };
                 }
-                self.candidates.remove(index);
-                let id = self.promote(normalized);
+                let candidate = self.candidates.remove(index);
+                let Some(promoted) = mean_normalized(&[candidate.embedding, normalized]) else {
+                    return ProfileLabel::Unknown {
+                        reason: UnknownReason::LowQuality,
+                    };
+                };
+                let id = self.promote(promoted);
                 return ProfileLabel::Other { id, similarity };
             }
             if similarity >= self.config.grey_zone_floor {
@@ -474,9 +497,12 @@ impl Profiles {
             };
         }
         if self.candidates.len() >= self.config.max_candidates {
-            return ProfileLabel::Unknown {
-                reason: UnknownReason::Candidate,
-            };
+            if self.config.max_candidates == 0 {
+                return ProfileLabel::Unknown {
+                    reason: UnknownReason::Candidate,
+                };
+            }
+            self.candidates.remove(0);
         }
         self.candidates.push(Candidate {
             embedding: normalized,
@@ -526,6 +552,7 @@ impl Profiles {
         self.others.push(OtherProfile {
             id: id.clone(),
             embedding,
+            count: 2,
         });
         id
     }
@@ -680,6 +707,20 @@ fn mean_normalized(vectors: &[Vec<f32>]) -> Option<Vec<f32>> {
     normalize(&mean.iter().map(|value| *value as f32).collect::<Vec<_>>())
 }
 
+fn running_mean(existing: &[f32], count: usize, incoming: &[f32]) -> Option<Vec<f32>> {
+    if count == 0 || existing.len() != incoming.len() {
+        return None;
+    }
+    let divisor = count as f64 + 1.0;
+    let mean = existing
+        .iter()
+        .zip(incoming)
+        .map(|(old, new)| (f64::from(*old) * count as f64 + f64::from(*new)) / divisor)
+        .map(|value| value as f32)
+        .collect::<Vec<_>>();
+    normalize(&mean)
+}
+
 fn minimum_pairwise_cosine(vectors: &[Vec<f32>]) -> Option<f32> {
     if vectors.len() < 2 {
         return None;
@@ -722,7 +763,7 @@ mod tests {
     }
 
     fn candidate(profiles: &mut Profiles, vector: &[f32]) -> ProfileLabel {
-        profiles.classify(vector, 1_000, -20.0)
+        profiles.classify(vector, 2_000, -20.0)
     }
 
     fn harmonic(frequency: f32) -> Vec<f32> {
@@ -764,6 +805,83 @@ mod tests {
             ProfileLabel::Other { id, .. } if id == "other-1"
         ));
         assert_eq!(profiles.other_count(), 1);
+    }
+
+    #[test]
+    fn short_utterances_do_not_create_or_promote_candidates() {
+        let mut profiles = enrolled(ProfileConfig::default());
+        assert_eq!(
+            profiles.classify(&[0.0, 1.0], 500, -20.0),
+            ProfileLabel::Unknown {
+                reason: UnknownReason::TooShort
+            }
+        );
+        assert_eq!(profiles.candidate_count(), 0);
+        assert!(matches!(
+            profiles.classify(&[1.0, 0.0], 500, -20.0),
+            ProfileLabel::Owner { .. }
+        ));
+
+        candidate(&mut profiles, &[0.0, 1.0]);
+        assert_eq!(
+            profiles.classify(&[0.0, 1.0], 500, -20.0),
+            ProfileLabel::Unknown {
+                reason: UnknownReason::TooShort
+            }
+        );
+        assert_eq!(profiles.candidate_count(), 1);
+        assert_eq!(profiles.other_count(), 0);
+    }
+
+    #[test]
+    fn promoted_profile_uses_both_embeddings_and_updates_on_confident_matches() {
+        let mut profiles = enrolled(ProfileConfig::default());
+        candidate(&mut profiles, &[1.0, 0.1]);
+        candidate(&mut profiles, &[1.0, -0.1]);
+        let promoted = profiles.others[0].embedding.clone();
+        let expected = mean_normalized(&[
+            normalize(&[1.0, 0.1]).unwrap(),
+            normalize(&[1.0, -0.1]).unwrap(),
+        ])
+        .unwrap();
+        assert_eq!(promoted.len(), expected.len());
+        for (actual, expected) in promoted.iter().zip(expected.iter()) {
+            assert!((actual - expected).abs() < 1e-6);
+        }
+
+        let third = normalize(&[1.0, 0.2]).unwrap();
+        assert!(matches!(
+            profiles.classify(&third, 500, -20.0),
+            ProfileLabel::Other { .. }
+        ));
+        let running =
+            normalize(&[promoted[0] * 2.0 + third[0], promoted[1] * 2.0 + third[1]]).unwrap();
+        assert_eq!(profiles.others[0].embedding.len(), running.len());
+        for (actual, expected) in profiles.others[0].embedding.iter().zip(running.iter()) {
+            assert!((actual - expected).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn candidate_capacity_evicts_oldest_pending_candidate() {
+        let config = ProfileConfig {
+            max_candidates: 2,
+            ..ProfileConfig::default()
+        };
+        let mut profiles = enrolled(config);
+        candidate(&mut profiles, &[0.0, 1.0]);
+        candidate(&mut profiles, &[-1.0, 0.0]);
+        candidate(&mut profiles, &[0.0, -1.0]);
+
+        assert_eq!(profiles.candidate_count(), 2);
+        assert_eq!(
+            profiles.candidates[0].embedding,
+            normalize(&[-1.0, 0.0]).unwrap()
+        );
+        assert_eq!(
+            profiles.candidates[1].embedding,
+            normalize(&[0.0, -1.0]).unwrap()
+        );
     }
 
     #[test]
