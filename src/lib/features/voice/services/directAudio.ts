@@ -7,6 +7,11 @@ import { count } from './callMetrics';
 import { pcmToWavBase64 } from './cloudStt';
 import { classifyGeminiError } from './geminiError';
 import { transcribePcm } from './sttService';
+import {
+  cooldownUntilForError,
+  createModelCooldown,
+  type ModelCooldownKind,
+} from '$lib/features/chat/services/modelCooldown';
 
 const DIRECT_PROMPT =
   'Transcribe the speech in its original language. ' +
@@ -81,7 +86,7 @@ export function createDirectAudio(deps: {
 }) {
   let consecutiveFailures = 0;
   let cloudBlockedUntil = 0;
-  const modelBlockedUntil = new Map<string, number>();
+  const modelCooldown = createModelCooldown();
 
   function requestSignal(ms: number, userSignal?: AbortSignal) {
     const controller = new AbortController();
@@ -224,7 +229,7 @@ export function createDirectAudio(deps: {
   }
 
   function cloudModels(now: number): string[] {
-    return DIRECT_MODELS.filter((model) => (modelBlockedUntil.get(model) ?? 0) <= now);
+    return modelCooldown.available(DIRECT_MODELS);
   }
 
   async function answer(
@@ -271,7 +276,10 @@ export function createDirectAudio(deps: {
           ? COOLDOWN_MS[classified.kind as keyof typeof COOLDOWN_MS]
           : undefined;
         if (cooldown === undefined) break; // timeout, network, bad audio: do not burn more time
-        modelBlockedUntil.set(model, Date.now() + cooldown);
+        modelCooldown.block(
+          model,
+          cooldownUntilForError(error, classified.kind as ModelCooldownKind, Date.now()),
+        );
       }
     }
 
@@ -295,7 +303,7 @@ export function createDirectAudio(deps: {
     reset: () => {
       consecutiveFailures = 0;
       cloudBlockedUntil = 0;
-      modelBlockedUntil.clear();
+      modelCooldown.reset();
     },
   };
 }

@@ -10,7 +10,13 @@
 
 import { GoogleGenAI, type Content, type ThinkingLevel } from '@google/genai';
 import { logger } from '$lib/utils/logger';
+import { classifyGeminiError } from '$lib/features/voice/services/geminiError';
 import { GEMINI_MODELS } from './geminiModels';
+import {
+  cooldownUntilForError,
+  createModelCooldown,
+  type ModelCooldownKind,
+} from './modelCooldown';
 import { count as countMetric } from '$lib/features/voice/services/callMetrics';
 
 // Gemini REST API version used for direct REST calls (key validation, model listing, fallback).
@@ -79,6 +85,13 @@ export async function deleteApiKey(): Promise<void> {
 // ─── Gemini API ────────────────────────────────────────────────────────────
 
 export const GEMINI_MODEL = GEMINI_MODELS[0];
+const modelCooldown = createModelCooldown();
+const ALL_MODELS_BLOCKED_ERROR =
+  'All configured Gemini models are temporarily unavailable. Please try again later.';
+
+export function resetGeminiModelCooldown(): void {
+  modelCooldown.reset();
+}
 
 export interface ConversationTurn {
   role: 'user' | 'assistant';
@@ -200,6 +213,12 @@ function shouldTryNextModel(err: unknown): boolean {
     message.includes('rate limit') ||
     message.includes('too many requests')
   );
+}
+
+function cooldownKind(err: unknown): ModelCooldownKind | undefined {
+  const kind = classifyGeminiError(err).kind;
+  if (kind === 'quota' || kind === 'server' || kind === 'model_missing') return kind;
+  return undefined;
 }
 
 function isFetchNetworkError(err: unknown): boolean {
@@ -429,7 +448,9 @@ export async function generateContent(userMessage: string, systemPrompt?: string
   const ai = getGenAI(apiKey);
   let lastError: unknown;
 
-  for (const model of GEMINI_MODELS) {
+  const availableModels = modelCooldown.available(GEMINI_MODELS);
+  if (availableModels.length === 0) throw new Error(ALL_MODELS_BLOCKED_ERROR);
+  for (const model of availableModels) {
     try {
       const response = await ai.models.generateContent({
         model,
@@ -466,6 +487,10 @@ export async function generateContent(userMessage: string, systemPrompt?: string
       }
 
       lastError = modelError;
+      const kind = cooldownKind(modelError);
+      if (kind) {
+        modelCooldown.block(model, cooldownUntilForError(modelError, kind));
+      }
       logger.warn(`Gemini model ${model} is unavailable or over quota; trying the next model`);
     }
   }
@@ -500,7 +525,9 @@ export async function generateContentStream(
   let lastError: unknown;
   const minimalThinking = Boolean(options?.minimalThinking);
 
-  for (const model of GEMINI_MODELS) {
+  const availableModels = modelCooldown.available(GEMINI_MODELS);
+  if (availableModels.length === 0) throw new Error(ALL_MODELS_BLOCKED_ERROR);
+  for (const model of availableModels) {
     const thinkingLevel = minimalThinking ? thinkingLevelForModel(model) : undefined;
     // `config` stays `undefined` unless a system prompt, abort signal, or thinkingLevel is supplied.
     const streamConfig =
@@ -600,6 +627,10 @@ export async function generateContentStream(
       }
 
       lastError = modelError;
+      const kind = cooldownKind(modelError);
+      if (kind) {
+        modelCooldown.block(model, cooldownUntilForError(modelError, kind));
+      }
       logger.warn(`Gemini model ${model} is unavailable or over quota; trying the next model`);
     }
   }
