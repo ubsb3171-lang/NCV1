@@ -15,6 +15,7 @@ use moe_spk::{
 };
 use serde::{Deserialize, Serialize};
 use tauri::ipc::{InvokeBody, Request};
+use tauri::path::BaseDirectory;
 use tauri::{Manager, Runtime, State};
 
 const MODEL_DIRECTORY: &str = "models/spk";
@@ -31,6 +32,7 @@ static NEXT_TEMP_FILE: AtomicU64 = AtomicU64::new(0);
 #[derive(Clone)]
 pub struct SpeakerState {
     model_directory: PathBuf,
+    resource_directory: PathBuf,
     model_override: Option<PathBuf>,
     owner_path: PathBuf,
     inner: Arc<Mutex<SpeakerInner>>,
@@ -97,6 +99,9 @@ pub fn init<R: Runtime>(app: &tauri::App<R>) -> Result<(), Box<dyn std::error::E
     let app_data = app.path().app_data_dir()?;
     let owner_path = app_data.join(OWNER_DIRECTORY).join(OWNER_FILE);
     let model_directory = app_data.join(MODEL_DIRECTORY);
+    let resource_directory = app
+        .path()
+        .resolve("resources/models/spk", BaseDirectory::Resource)?;
     let model_override = env::var_os("MOE_SPK_MODEL").map(PathBuf::from);
 
     let mut profiles = Profiles::with_defaults();
@@ -120,6 +125,7 @@ pub fn init<R: Runtime>(app: &tauri::App<R>) -> Result<(), Box<dyn std::error::E
 
     app.manage(SpeakerState {
         model_directory,
+        resource_directory,
         model_override,
         owner_path,
         inner: Arc::new(Mutex::new(SpeakerInner {
@@ -145,10 +151,15 @@ impl SpeakerState {
                 ))
             };
         }
-        if !self.model_directory.is_dir() {
-            return Ok(None);
+        if self.model_directory.is_dir() {
+            if let Some(path) = selected_model_path(&self.model_directory)? {
+                return Ok(Some(path));
+            }
         }
-        selected_model_path(&self.model_directory)
+        if self.resource_directory.is_dir() {
+            return selected_model_path(&self.resource_directory);
+        }
+        Ok(None)
     }
 
     fn ensure_embedder<'a>(
@@ -849,6 +860,7 @@ mod tests {
             .unwrap();
         SpeakerState {
             model_directory: directory.join(MODEL_DIRECTORY),
+            resource_directory: directory.join("resources").join(MODEL_DIRECTORY),
             model_override: model_path,
             owner_path,
             inner: Arc::new(Mutex::new(SpeakerInner {
@@ -1077,6 +1089,7 @@ mod tests {
         let directory = temporary_directory();
         let state = SpeakerState {
             model_directory: directory.join(MODEL_DIRECTORY),
+            resource_directory: directory.join("resources").join(MODEL_DIRECTORY),
             model_override: None,
             owner_path: directory.join(OWNER_DIRECTORY).join(OWNER_FILE),
             inner: Arc::new(Mutex::new(SpeakerInner {
@@ -1092,6 +1105,50 @@ mod tests {
         assert!(status.model_sha256.is_none());
         assert!(!status.owner_enrolled);
         assert!(!status.needs_reenroll);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn resolve_model_path_prefers_app_data_over_resource_directory() {
+        let directory = temporary_directory();
+        let state = test_state(&directory, None);
+        fs::create_dir_all(&state.model_directory).unwrap();
+        fs::create_dir_all(&state.resource_directory).unwrap();
+        let app_data_model = state.model_directory.join("app-data-model.onnx");
+        let bundled_model = state.resource_directory.join("bundled-model.onnx");
+        fs::write(&app_data_model, b"app data model").unwrap();
+        fs::write(&bundled_model, b"bundled model").unwrap();
+
+        let resolved = state.resolve_model_path().unwrap();
+        assert_eq!(resolved, Some(app_data_model));
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn resolve_model_path_falls_back_to_resource_directory_and_reports_status() {
+        let directory = temporary_directory();
+        let state = test_state(&directory, None);
+        fs::create_dir_all(&state.model_directory).unwrap();
+        fs::create_dir_all(&state.resource_directory).unwrap();
+        let bundled_model = state.resource_directory.join("bundled-model.onnx");
+        fs::write(&bundled_model, b"bundled model").unwrap();
+
+        let resolved = state.resolve_model_path().unwrap();
+        assert_eq!(resolved, Some(bundled_model.clone()));
+        let status = state.status_sync().unwrap();
+        let hash = moe_spk::embedder::model_sha256(&bundled_model).unwrap();
+        assert_eq!(status.model_sha256.as_deref(), Some(hash.as_str()));
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn resolve_model_path_returns_none_when_both_directories_are_empty_or_missing() {
+        let directory = temporary_directory();
+        let state = test_state(&directory, None);
+        assert_eq!(state.resolve_model_path().unwrap(), None);
+        fs::create_dir_all(&state.model_directory).unwrap();
+        fs::create_dir_all(&state.resource_directory).unwrap();
+        assert_eq!(state.resolve_model_path().unwrap(), None);
         fs::remove_dir_all(directory).unwrap();
     }
 

@@ -113,11 +113,29 @@ quality; owner voice samples must be tested before any later adoption.
 ## Model file location and Tauri integration
 
 The Tauri app looks first at `MOE_SPK_MODEL`, then at
-`app_data_dir()/models/spk/`. If multiple ONNX files are present, the owner
-selects a filename in `selected_model.txt`; otherwise the single ONNX file is
-selected automatically. For an unknown development SHA, the same file must
-also include `family=3dspeaker-campplus` or `family=wespeaker-campplus`.
-Model files remain outside Git and are never bundled.
+`app_data_dir()/models/spk/` (user/dev override), and finally at the bundled
+`resources/models/spk/` directory inside the app resources. If multiple ONNX
+files are present in a directory, the owner selects a filename in
+`selected_model.txt`; otherwise the single ONNX file is selected
+automatically. For an unknown development SHA, the same file must also include
+`family=3dspeaker-campplus` or `family=wespeaker-campplus`. Model `.onnx`
+binaries remain gitignored, while `src-tauri/resources/models/spk/README.txt`
+is tracked so fresh checkouts build without missing-glob errors.
+
+To copy Model A (verified against SHA-256
+`e6af4d4c444f3dab01d991bb9b7d5af98eb979e329f6c8880a19d5553561ed25`) locally:
+
+- **User/dev app-data mode (default):** copies into
+  `%APPDATA%\com.tauri.dev\models\spk\`:
+  `powershell -ExecutionPolicy Bypass -File scripts/copy-speaker-model.ps1`
+- **Release bundle mode (`-Bundle`):** copies into
+  `src-tauri\resources\models\spk\` for installer builds (the bundled copy ships
+  alongside `src-tauri/resources/third-party/MODEL_A_LICENSE.txt`):
+  `powershell -ExecutionPolicy Bypass -File scripts/copy-speaker-model.ps1 -Bundle`
+
+Before creating a release installer, run `pnpm check:bundled-models` to verify
+all bundled STT, TTS, and speaker model files are real binaries (not CI
+placeholders) and that Model A's SHA-256 matches.
 
 The `spk_status`, `spk_enroll`, `spk_classify`, `spk_reset_call`,
 `spk_delete_owner`, and `spk_unload` commands are registered in both Tauri

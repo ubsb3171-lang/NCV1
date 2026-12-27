@@ -1,9 +1,13 @@
 param(
     [string]$Source = "D:\Nicetry\scripts\spk-spike\models\3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx",
-    [string]$Destination = (Join-Path $env:APPDATA "com.tauri.dev\models\spk")
+    [string]$Destination = (Join-Path $env:APPDATA "com.tauri.dev\models\spk"),
+    [switch]$Bundle
 )
 
 $ErrorActionPreference = "Stop"
+if ($Bundle -and -not $PSBoundParameters.ContainsKey("Destination")) {
+    $Destination = Join-Path (Split-Path -Parent $PSScriptRoot) "src-tauri\resources\models\spk"
+}
 $expected = "E6AF4D4C444F3DAB01D991BB9B7D5AF98EB979E329F6C8880A19D5553561ED25"
 
 if (-not (Test-Path -LiteralPath $Source -PathType Leaf)) {

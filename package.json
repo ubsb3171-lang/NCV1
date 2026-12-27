@@ -19,6 +19,7 @@
     "test:coverage": "vitest run --coverage",
     "test:e2e": "playwright test",
     "check:ship-gate": "node scripts/check-ship-gate.mjs",
+    "check:bundled-models": "node scripts/check-bundled-models.mjs",
     "prepare": "husky",
     "generate-icon": "node scripts/generate-icon.js"
   },

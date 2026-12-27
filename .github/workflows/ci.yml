@@ -143,9 +143,10 @@ jobs:
       - name: Create placeholder bundle resources (models are gitignored)
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force src-tauri/resources/models/stt, src-tauri/resources/models/tts | Out-Null
+          New-Item -ItemType Directory -Force src-tauri/resources/models/stt, src-tauri/resources/models/tts, src-tauri/resources/models/spk | Out-Null
           Set-Content src-tauri/resources/models/stt/ci-placeholder.txt "placeholder"
           Set-Content src-tauri/resources/models/tts/ci-placeholder.txt "placeholder"
+          Set-Content src-tauri/resources/models/spk/ci-placeholder.txt "placeholder"
 
       - name: Run cargo test
         working-directory: src-tauri

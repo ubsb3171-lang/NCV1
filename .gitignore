@@ -41,7 +41,11 @@ models/
 *.tmp
 playwright-report/
 test-results/
-src-tauri/resources/models/
+!src-tauri/resources/models/
+src-tauri/resources/models/*
+!src-tauri/resources/models/spk/
+src-tauri/resources/models/spk/*
+!src-tauri/resources/models/spk/README.txt
 scripts/spk-spike/data/
 scripts/spk-spike/models/
 scripts/spk-spike/results/
