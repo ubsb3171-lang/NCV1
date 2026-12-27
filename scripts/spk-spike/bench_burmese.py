@@ -35,6 +35,12 @@ MODELS = {
     "C": "nemo_en_titanet_small.onnx",
     "D": "wespeaker_en_voxceleb_CAM++.onnx",
 }
+MODEL_SHA256 = {
+    "A": "e6af4d4c444f3dab01d991bb9b7d5af98eb979e329f6c8880a19d5553561ed25",
+    "B": "53cab20ba8f2eb2f6e2d89ecc18e88ef3222169b61b4419cbc13666744a4574b",
+    "C": "ad4a1802485d8b34c722d2a9d04249662f2ece5d28a7a039063ca22f515a789e",
+    "D": "00eddc01af58afef93d870df1138e41711619b4b7c1c505b48106ee003daa833",
+}
 SESSION_LIMITATION = (
     "SLR80 filenames (bur_<speaker>_<hash>.wav) and line_index_female.tsv contain no "
     "session, date, or device metadata; enrolment and test come from the same session; "
@@ -475,6 +481,7 @@ def evaluate_model(model_path: Path, plan: dict, model_id: str) -> dict:
     import psutil
     import sherpa_onnx
 
+    model_sha256 = verify_model_sha256(model_path, model_id)
     process = psutil.Process()
     rss_before = process.memory_info().rss / (1024 * 1024)
     model_bytes = model_path.stat().st_size
@@ -563,7 +570,7 @@ def evaluate_model(model_path: Path, plan: dict, model_id: str) -> dict:
         "model_id": model_id,
         "model_file": model_path.name,
         "model_bytes": model_bytes,
-        "model_sha256": _sha256(model_path),
+        "model_sha256": model_sha256,
         "model_load_seconds": load_seconds,
         "rss_before_mb": rss_before,
         "rss_after_load_mb": rss_after_load,
@@ -585,6 +592,19 @@ def _sha256(path: Path) -> str:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def verify_model_sha256(model_path: Path, model_id: str) -> str:
+    expected = MODEL_SHA256.get(model_id)
+    if expected is None:
+        raise ValueError(f"unknown model id: {model_id}")
+    actual = _sha256(model_path)
+    if actual != expected:
+        raise ValueError(
+            f"model SHA-256 mismatch for {model_id}: "
+            f"expected {expected}, got {actual}"
+        )
+    return actual
 
 
 def _extract_archive(archive: Path, audio_dir: Path) -> int:
@@ -727,10 +747,11 @@ def main() -> int:
     return 0
 
 
-def _write_markdown_report(results_dir: Path) -> Path:
+def _write_markdown_report(results_dir: Path, revision: str | None = None) -> Path:
     models = []
-    for model_id in ("A", "C"):
-        path = results_dir / f"model-{model_id}.json"
+    suffix = f"-{revision}" if revision else ""
+    for model_id in ("A", "B", "C", "D"):
+        path = results_dir / f"model-{model_id}{suffix}.json"
         if path.is_file():
             models.append(json.loads(path.read_text(encoding="utf-8")))
 
@@ -743,11 +764,17 @@ def _write_markdown_report(results_dir: Path) -> Path:
                 "",
                 f"- SHA-256: `{data['model_sha256']}`",
                 f"- Speakers: {data['speaker_count']}, Audio files: {data['dataset_audio_files']}",
+                f"- num_threads={data.get('num_threads', NUM_THREADS)}",
                 f"- Load time: {data['model_load_seconds']:.3f} s, RSS delta: {data['rss_increase_mb']:.2f} MB",
                 f"- Latency (2–4 s clips, n={lat.get('count', 0)}): "
                 f"p50={lat.get('p50_ms'):.2f} ms, p95={lat.get('p95_ms'):.2f} ms"
                 if lat.get("p50_ms") is not None
                 else "- Latency: N/A",
+                f"- fbank/model total: feature p50={lat.get('feature_p50_ms')} ms, "
+                f"model p50={lat.get('model_p50_ms')} ms, "
+                f"total p50={lat.get('total_p50_ms')} ms"
+                if lat.get("feature_p50_ms") is not None
+                else "- fbank/model total: N/A",
                 "",
                 "| Condition | EER | FRR@1% FAR | FRR@2% FAR | Genuine | Impostor |",
                 "|---|---:|---:|---:|---:|---:|",
@@ -761,7 +788,39 @@ def _write_markdown_report(results_dir: Path) -> Path:
                 f"| `{condition}` | {eer} | {f1} | {f2} | "
                 f"{metrics.get('genuine_trials', 0)} | {metrics.get('impostor_trials', 0)} |"
             )
+            bootstrap = metrics.get("bootstrap")
+            if bootstrap:
+                lines.extend(
+                    [
+                        "",
+                        f"95% CI for `{condition}`:",
+                        f"- EER: `{bootstrap.get('eer_95_ci')}`",
+                        f"- FRR@1% FAR: `{bootstrap.get('frr_far_1_95_ci')}`",
+                        f"- FRR@2% FAR: `{bootstrap.get('frr_far_2_95_ci')}`",
+                    ]
+                )
+            analysis = metrics.get("speaker_analysis")
+            if analysis:
+                lines.extend(["", "Speaker analysis:"])
+                for speaker in analysis.get("worst_speakers", []):
+                    lines.append(
+                        f"- speaker `{speaker.get('speaker')}`: "
+                        f"genuine={speaker.get('genuine_trials')}, "
+                        f"FN@1% FAR={speaker.get('fn_at_far_1')}"
+                    )
         lines.append("")
+
+        gap = data.get("cross_clip_gap")
+        if gap:
+            lines.extend(
+                [
+                    "## Cross-Clip Gap",
+                    "",
+                    f"- Limitation: {gap.get('limitation')}",
+                    f"- Session metadata: {gap.get('has_session_metadata')}",
+                    "",
+                ]
+            )
 
     subset = next((data.get("subset") for data in models if data.get("subset")), None)
     if subset:
@@ -783,7 +842,9 @@ def _write_markdown_report(results_dir: Path) -> Path:
         lines.extend(f"- `{name}`" for name in files)
         lines.append("")
 
-    report_path = results_dir / "burmese_benchmark_report.md"
+    report_path = results_dir / (
+        f"burmese_benchmark_report_{revision}.md" if revision else "burmese_benchmark_report.md"
+    )
     report_path.write_text("\n".join(lines), encoding="utf-8")
     return report_path
 
