@@ -6,13 +6,7 @@
   import VadSettings from './VadSettings.svelte';
 
   type View =
-    | 'root'
-    | 'keys'
-    | 'phone'
-    | 'phone-stt'
-    | 'phone-tts'
-    | 'phone-model'
-    | 'phone-speaker';
+    'root' | 'keys' | 'phone' | 'phone-stt' | 'phone-tts' | 'phone-model' | 'phone-speaker';
 
   const PARENT: Record<Exclude<View, 'root'>, View> = {
     keys: 'root',
