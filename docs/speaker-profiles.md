@@ -117,7 +117,9 @@ The Tauri app looks first at `MOE_SPK_MODEL`, then at
 `resources/models/spk/` directory inside the app resources. If multiple ONNX
 files are present in a directory, the owner selects a filename in
 `selected_model.txt`; otherwise the single ONNX file is selected
-automatically. For an unknown development SHA, the same file must also include
+automatically. An invalid app-data selection (such as two ONNX files without
+`selected_model.txt`, or a bad `selected_model.txt`) is reported as an error
+and does not silently fall back to the bundled model. For an unknown development SHA, the same file must also include
 `family=3dspeaker-campplus` or `family=wespeaker-campplus`. Model `.onnx`
 binaries remain gitignored, while `src-tauri/resources/models/spk/README.txt`
 is tracked so fresh checkouts build without missing-glob errors.

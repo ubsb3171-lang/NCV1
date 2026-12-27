@@ -77,6 +77,27 @@ if (fs.existsSync(modelAPath) && fs.statSync(modelAPath).isFile()) {
   }
 }
 
+const licensePath = path.join(root, 'src-tauri', 'resources', 'third-party', 'MODEL_A_LICENSE.txt');
+if (!fs.existsSync(licensePath) || !fs.statSync(licensePath).isFile()) {
+  fail('Missing Model A license file: src-tauri/resources/third-party/MODEL_A_LICENSE.txt');
+} else if (fs.statSync(licensePath).size === 0) {
+  fail('Model A license file is empty: src-tauri/resources/third-party/MODEL_A_LICENSE.txt');
+}
+
+const vadDir = path.join(root, 'src-tauri', 'resources', 'vad');
+if (!fs.existsSync(vadDir) || !fs.statSync(vadDir).isDirectory()) {
+  fail('Missing directory: src-tauri/resources/vad');
+} else {
+  const vadModels = fs
+    .readdirSync(vadDir)
+    .filter((name) => name.toLowerCase().endsWith('.onnx'))
+    .map((name) => path.join(vadDir, name))
+    .filter((filePath) => fs.statSync(filePath).isFile() && fs.statSync(filePath).size > 0);
+  if (vadModels.length === 0) {
+    fail('No non-empty .onnx file found in src-tauri/resources/vad');
+  }
+}
+
 if (failed) {
   process.exit(1);
 }

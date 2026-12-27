@@ -1153,6 +1153,21 @@ mod tests {
     }
 
     #[test]
+    fn resolve_model_path_ignores_non_onnx_files_in_app_data_and_falls_back_to_bundled() {
+        let directory = temporary_directory();
+        let state = test_state(&directory, None);
+        fs::create_dir_all(&state.model_directory).unwrap();
+        fs::create_dir_all(&state.resource_directory).unwrap();
+        fs::write(state.model_directory.join("README.txt"), b"notes").unwrap();
+        let bundled_model = state.resource_directory.join("bundled-model.onnx");
+        fs::write(&bundled_model, b"bundled model").unwrap();
+
+        let resolved = state.resolve_model_path().unwrap();
+        assert_eq!(resolved, Some(bundled_model));
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
     fn command_response_json_does_not_expose_embedding_arrays() {
         let response = ClassificationResponse {
             label: "Owner",
