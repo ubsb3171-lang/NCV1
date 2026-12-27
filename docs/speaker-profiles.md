@@ -6,8 +6,9 @@ Model A,
 `3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx`, SHA-256
 `e6af4d4c444f3dab01d991bb9b7d5af98eb979e329f6c8880a19d5553561ed25`, is
 approved by the owner for the release gate: **licence cleared per owner after
-legal consultation, 2026-12-26**. The 200k-speaker training data provenance
-is not disclosed. No model file is committed or bundled.
+legal consultation, 2026-12-26**. This is an owner statement, not a fact that
+the code or this reviewer independently verified. The 200k-speaker training
+data provenance is not disclosed. No model file is committed or bundled.
 
 Source:
 https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx
@@ -147,6 +148,38 @@ The crate's debug loader is lazy at its call site and accepts a development
 model selected by path. Release loading accepts only Model A's SHA-256 in
 `APPROVED_SHIP_MODELS`; every other hash is rejected. No
 `resources/models/spk` glob is needed or allowed by this implementation.
+
+### What actually ships
+
+`src-tauri/tauri.conf.json` bundles `resources/third-party/*`, so the
+third-party licence text is included in the application resources. It does
+**not** bundle `resources/models/spk` or a speaker ONNX model. A normal release
+build therefore reports `modelInstalled: false` unless the owner has manually
+installed a model at the development/model path. The normal-user acquisition
+and installation flow is not decided yet; it is a P6 decision.
+
+### Model A source attribution and NOTICE obligations
+
+The exact source-repository attribution/citation text is quoted from
+[`modelscope/3D-Speaker` README](https://github.com/modelscope/3D-Speaker):
+
+> If you find this repository useful, please consider giving a star :star: and citation :t-rex::
+
+> ```BibTeX
+> @article{chen20243d,
+>   title={3D-Speaker-Toolkit: An Open Source Toolkit for Multi-modal Speaker Verification and Diarization},
+>   author={Chen, Yafeng and Zheng, Siqi and Wang, Hui and Cheng, Luyao and others},
+>   booktitle={ICASSP},
+>   year={2025}
+> }
+> ```
+
+The source repository's root `LICENSE` is Apache-2.0. Its Apache License section
+4(d) requires a readable copy of attribution notices in a `NOTICE` file when
+the Work includes one. The repository root currently contains no `NOTICE`
+file, so this source does not provide a separate NOTICE text to copy.
+The exact licence text in `src-tauri/resources/third-party/MODEL_A_LICENSE.txt`
+is the bundled Apache-2.0 licence copy. This record is not legal advice.
 
 ## Profile engine
 
@@ -312,25 +345,44 @@ until the owner approves it.
 
 ## M5 verification record
 
-The local `feat/moe-spk` branch contains the M0-M5 work and has not been
-pushed.
+The local `feat/spk-setup` branch contains the P1-P5 work and has not been
+pushed. This table is regenerated after the last code commit; it is not a
+historical record for older commits.
 
-| Check                       | Command                                                                                   | Result                              |
-| --------------------------- | ----------------------------------------------------------------------------------------- | ----------------------------------- |
-| Frontend tests              | `pnpm vitest run`                                                                         | 61 files / 668 tests passed         |
-| Svelte diagnostics          | `pnpm svelte-check`                                                                       | 0 errors / 0 warnings               |
-| Tauri Rust tests            | `cargo test`                                                                              | 39 tests passed                     |
-| Tauri Rust lint             | `cargo clippy --all-targets -- -D warnings`                                               | clean                               |
-| Speaker-spike Python        | `python -m unittest` in `scripts/spk-spike`                                               | 21 tests passed                     |
-| Replay Python               | `python -m unittest` in `scripts/replay`                                                  | 5 tests passed                      |
-| `moe-spk` tests             | `cargo test --features dev-models --all-targets`                                          | 34 tests passed                     |
-| `moe-spk` lint              | `cargo clippy --features dev-models --all-targets -- -D warnings`                         | clean                               |
-| App feature gate            | `pnpm check:ship-gate`                                                                    | `dev-models` absent from app graph  |
-| Real-model embedding parity | `python scripts/spk-parity/check_embedding.py`                                            | cosine `1.000000000`, dimension 192 |
-| Model-independent lifecycle | `cargo test model_independent_commands_work_without_a_model_and_with_an_unapproved_model` | 1 test passed                       |
-| Classification 4 s cap      | `cargo test classification_audio_is_capped_at_four_seconds_but_enrollment_is_not`         | 1 test passed                       |
-| Release gate                | `cargo test --release release_ship_gate_accepts_model_a_only`                             | 1 test passed                       |
-| Fresh release build         | `cargo build --release` with no model file                                                | succeeded                           |
+Run commit: `3a71329` (`fix(spk): initialize calibration config directly`).
+
+| Check                | Command                                                                                                               | Result                             |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------- | ---------------------------------- |
+| Frontend tests       | `pnpm vitest run`                                                                                                     | 62 files / 692 tests passed        |
+| Svelte diagnostics   | `pnpm svelte-check`                                                                                                   | 0 errors / 0 warnings              |
+| Tauri Rust tests     | `cargo test --manifest-path src-tauri/Cargo.toml`                                                                     | 39 tests passed                    |
+| Tauri Rust lint      | `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings`                                      | clean                              |
+| Speaker-spike Python | `python -m unittest` in `scripts/spk-spike`                                                                           | 25 tests passed                    |
+| Replay Python        | `python -m unittest` in `scripts/replay`                                                                              | 6 tests passed                     |
+| `moe-spk` tests      | `cargo test --manifest-path src-tauri/crates/moe-spk/Cargo.toml --features dev-models --all-targets`                  | 37 tests passed                    |
+| `moe-spk` lint       | `cargo clippy --manifest-path src-tauri/crates/moe-spk/Cargo.toml --features dev-models --all-targets -- -D warnings` | clean                              |
+| App feature gate     | `pnpm check:ship-gate`                                                                                                | `dev-models` absent from app graph |
+
+The P1 full-suite run was performed after the last code commit. The
+earlier 61-file/668-test, 34-test, and 39-test stale values were replaced.
+
+### P1-P5 fix report
+
+| Item                                               | Status           | Commit                      | Command                                                                                                                                                             | Last output lines                                                                                                                  |
+| -------------------------------------------------- | ---------------- | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| Red test: f32 JSON widening                        | Fixed; test-only | `ed5b477`                   | `cargo test --manifest-path src-tauri/Cargo.toml voice_spk::tests::serialized_classification_shape_contains_no_private_profile_data -- --exact`                     | `test voice_spk::tests::serialized_classification_shape_contains_no_private_profile_data ... ok`; `test result: ok. 1 passed`      |
+| Red test: promoted profile vectors                 | Fixed; test-only | `ed5b477`                   | `cargo test --manifest-path src-tauri/crates/moe-spk/Cargo.toml profiles::tests::promoted_profile_uses_both_embeddings_and_updates_on_confident_matches -- --exact` | `test profiles::tests::promoted_profile_uses_both_embeddings_and_updates_on_confident_matches ... ok`; `test result: ok. 1 passed` |
+| P2: shadow mode costs nothing when recorder is off | Fixed            | `6945d96`                   | `pnpm vitest run src/lib/features/voice/components/__tests__/VoiceCall.silero.test.ts`                                                                              | `Test Files 1 passed (1)`; `Tests 65 passed (65)`                                                                                  |
+| P3: enrolment voiced time uses Silero VAD          | Fixed            | `6945d96`                   | `pnpm vitest run src/lib/features/voice/services/__tests__/speakerIdService.test.ts`                                                                                | `Test Files 1 passed (1)`; `Tests 4 passed (4)`                                                                                    |
+| P4: branch/file separation and K1 merge check      | Recorded         | docs commit for this change | `git merge-tree --write-tree feat/spk-setup origin/fix/voice-followup-6`                                                                                            | exit 0; two hashes, no conflict marker                                                                                             |
+| P5: owner approval and shipping record             | Recorded         | docs commit for this change | `git grep -n "resources/models/spk" src-tauri/tauri.conf.json`                                                                                                      | no output                                                                                                                          |
+| Clippy cleanup after full-suite review             | Fixed            | `3a71329`                   | `cargo clippy --manifest-path src-tauri/crates/moe-spk/Cargo.toml --features dev-models --all-targets -- -D warnings`                                               | `Finished dev profile`; no warnings                                                                                                |
+
+If the setup screen is not running inside Tauri, `vadAvailable()` is false:
+`vadProcess` is a Tauri command and is unavailable in a plain browser. The
+smallest alternative is a setup-screen-only local VAD worker that returns
+Silero frame probabilities; it should not add a second application-wide model
+path or change call-time VAD.
 
 The real model SHA-256 was
 `e6af4d4c444f3dab01d991bb9b7d5af98eb979e329f6c8880a19d5553561ed25`.
@@ -344,6 +396,45 @@ been pushed.
 Needs Windows verification: run `pnpm tauri dev` on the owner's machine and
 repeat the real-model bench with the owner's files. The current Windows
 machine's benchmark and SLR80 accuracy comparison are recorded above.
+
+## P4 branch and file separation
+
+The speaker setup branch is `feat/spk-setup`. Speaker-ID work is carried by
+the commits from `413108c` through `e04b078`, plus the follow-up fixes
+`ed5b477`, `6945d96`, and `3a71329`. The unrelated barge-in audit commit is
+`06d2d40` (`fix(voice): audit follow-ups for phone-call barge-in`) from
+`origin/fix/voice-audit-followup`. It is already present in the setup branch
+as an inherited merge, but it should remain carried by
+`origin/fix/voice-audit-followup` (or a branch based on that work), not by
+`feat/spk-setup`.
+
+The unrelated commit changes only:
+
+- `src/lib/features/settings/components/VadSettings.svelte`
+- `src/lib/features/settings/stores/callSettingsStore.svelte.ts`
+- `src/lib/features/settings/stores/__tests__/callSettingsStore.test.ts`
+- `src/lib/features/voice/components/VoiceCall.svelte`
+- `src/lib/features/voice/components/__tests__/VoiceCall.silero.test.ts`
+- `src/lib/features/voice/services/bargeInPolicy.ts`
+- `src/lib/features/voice/services/__tests__/bargeInPolicy.test.ts`
+- `src/lib/features/voice/services/echoFloor.ts`
+- `src/lib/features/voice/services/__tests__/echoFloor.test.ts`
+- `src/lib/features/voice/services/overheardBuffer.ts`
+- `src/lib/features/voice/services/__tests__/overheardBuffer.test.ts`
+
+The speaker-ID files are the `moe-spk` crate, `voice_spk.rs`,
+`speakerIdService.ts`, `SpeakerIdSettings.svelte`, speaker settings stores,
+speaker setup tests, model scripts/checks, and the speaker documentation.
+`VoiceCall.svelte` and `VoiceCall.silero.test.ts` contain both speaker-ID
+changes and unrelated barge-in audit changes; those files are not cleanly
+speaker-only.
+
+`git merge-tree --write-tree feat/spk-setup origin/fix/voice-followup-6`
+returned exit 0 and produced two hashes with no conflict marker or conflict
+exit. `origin/fix/voice-followup-6` edits `answerGuard.ts` for K1, while
+`feat/spk-setup` has no conflicting answerGuard change. The barge-in audit
+work should stay on `origin/fix/voice-audit-followup`; the K1 answerGuard
+work should stay on `origin/fix/voice-followup-6`.
 
 ## Ship path options (owner decision, not implemented)
 
