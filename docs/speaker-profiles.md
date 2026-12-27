@@ -319,6 +319,13 @@ to `0.80`. A processed owner-recorder manifest can be generated with:
 python scripts\replay\make_silero_manifest.py --recording-dir "C:\path\to\recording-day" --output silero_manifest.json
 ```
 
+The calibration binary is owned by the `moe-spk` crate and must be run from that
+crate manifest, never from the app crate:
+
+```powershell
+cargo run --release --features dev-models --manifest-path src-tauri\crates\moe-spk\Cargo.toml --bin calibrate_slr80 -- <model.onnx-or-dir> <audio-dir> <output.json> [seed]
+```
+
 The benchmark selects the single ONNX model in the directory or follows the
 filename in `selected_model.txt`; when model family metadata is unavailable for
 a development SHA, that file must also include `family=3dspeaker-campplus` or

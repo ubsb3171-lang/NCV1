@@ -7,6 +7,7 @@ license = ""
 repository = ""
 edition = "2021"
 rust-version = "1.91"
+default-run = "app"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
@@ -16,7 +17,6 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 
 [features]
 gesture-web-tab-spike = ["tauri/unstable"]
-spk-calibration = ["moe-spk/dev-models"]
 
 [build-dependencies]
 tauri-build = { version = "2.6.3", features = [] }
@@ -35,11 +35,6 @@ moe-vad = { path = "crates/moe-vad" }
 moe-spk = { path = "crates/moe-spk" }
 cpal = "0.18"
 sonora = "0.3"
-
-[[bin]]
-name = "calibrate_slr80"
-path = "crates/moe-spk/src/bin/calibrate_slr80.rs"
-required-features = ["spk-calibration"]
 
 # voice code ကို `pnpm tauri dev` မှာလည်း optimize လုပ် (မဟုတ်ရင် အသံထုတ်ရတာ နှေး)
 [profile.dev.package.moe-stt]
