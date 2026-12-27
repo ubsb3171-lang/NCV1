@@ -126,7 +126,7 @@ To copy Model A (verified against SHA-256
 `e6af4d4c444f3dab01d991bb9b7d5af98eb979e329f6c8880a19d5553561ed25`) locally:
 
 - **User/dev app-data mode (default):** copies into
-  `%APPDATA%\com.tauri.dev\models\spk\`:
+  `%APPDATA%\com.moetechnologies.nova\models\spk\`:
   `powershell -ExecutionPolicy Bypass -File scripts/copy-speaker-model.ps1`
 - **Release bundle mode (`-Bundle`):** copies into
   `src-tauri\resources\models\spk\` for installer builds (the bundled copy ships
@@ -136,6 +136,26 @@ To copy Model A (verified against SHA-256
 Before creating a release installer, run `pnpm check:bundled-models` to verify
 all bundled STT, TTS, and speaker model files are real binaries (not CI
 placeholders) and that Model A's SHA-256 matches.
+
+### Changing the identifier
+
+When moving from `com.tauri.dev` to `com.moetechnologies.nova`, Tauri moves the
+app-data folders (`%APPDATA%\com.tauri.dev` and `%LOCALAPPDATA%\com.tauri.dev`,
+which hold `speaker/owner.json`, `dev-recordings/`, WebView2 `localStorage`
+settings, and logs) to `com.moetechnologies.nova`. The Gemini API key is stored
+in Windows Credential Manager (`nova-ai` / `gemini-api-key`) and is unaffected.
+Because Model A is bundled in `resources/models/spk/`, the speaker model needs
+no manual copy after the identifier change.
+
+Close Nova and any `pnpm tauri dev` server, preview the copy, then run:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/migrate-app-data.ps1 -Apply
+```
+
+Start the new build and verify your settings, Gemini key, and voice profile are
+present. The old `com.tauri.dev` folders are not deleted automatically and stay
+until you remove them manually.
 
 The `spk_status`, `spk_enroll`, `spk_classify`, `spk_reset_call`,
 `spk_delete_owner`, and `spk_unload` commands are registered in both Tauri

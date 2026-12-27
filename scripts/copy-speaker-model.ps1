@@ -1,6 +1,6 @@
 param(
     [string]$Source = "D:\Nicetry\scripts\spk-spike\models\3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx",
-    [string]$Destination = (Join-Path $env:APPDATA "com.tauri.dev\models\spk"),
+    [string]$Destination = (Join-Path $env:APPDATA "com.moetechnologies.nova\models\spk"),
     [switch]$Bundle
 )
 

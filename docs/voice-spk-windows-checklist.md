@@ -5,9 +5,9 @@ must not be used in answers until the owner gives a separate GO.
 
 ## 1. Install Model A locally
 
-Model A is not bundled or committed. Copy the exact local file to:
+Model A is bundled in release installers via `resources/models/spk/`, so no manual copy is needed after installing or migrating the app identifier. To override it locally in app data, copy the exact local file to:
 
-`%APPDATA%\com.tauri.dev\models\spk\`
+`%APPDATA%\com.moetechnologies.nova\models\spk\`
 
 The directory must contain only this `.onnx` file:
 
