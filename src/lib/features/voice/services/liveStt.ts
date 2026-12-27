@@ -3,6 +3,11 @@ import type { LiveCallbacks, LiveConnectConfig, LiveServerMessage, Session } fro
 import { getApiKey } from '$lib/features/chat/services/geminiService';
 import { count } from './callMetrics';
 import { classifyGeminiError } from './geminiError';
+import {
+  cooldownUntilForError,
+  createModelCooldown,
+  type ModelCooldownKind,
+} from '$lib/features/chat/services/modelCooldown';
 
 /**
  * Live transcription models in the order they are tried. The first one that is not cooling down
@@ -130,6 +135,7 @@ class LiveSttError extends Error {
     message: string,
     readonly retryable: boolean,
     readonly kind: LiveFailureKind = 'network',
+    readonly source?: unknown,
   ) {
     super(message);
     this.name = 'LiveSttError';
@@ -169,6 +175,7 @@ function normalizeConnectError(error: unknown): LiveSttError {
       (status ? `Live STT connection rejected (HTTP ${status}).` : 'Live STT connection failed.'),
     kind === 'network',
     kind,
+    error,
   );
 }
 
@@ -294,7 +301,7 @@ export function createLiveStt(deps: LiveSttDependencies) {
   /** Bumped by reset() so a connect that was still starting when the call ended never opens a socket. */
   let epoch = 0;
   let backgroundTimer: ReturnType<typeof setTimeout> | null = null;
-  const modelBlockedUntil = new Map<string, number>();
+  const modelCooldown = createModelCooldown();
   const modelStrikes = new Map<string, number>();
 
   function clearPending(request: PendingTranscription) {
@@ -322,14 +329,17 @@ export function createLiveStt(deps: LiveSttDependencies) {
     }
   }
 
-  function blockModel(model: string, kind: SwitchableKind) {
-    modelBlockedUntil.set(model, Date.now() + COOLDOWN_MS[kind]);
+  function blockModel(model: string, kind: SwitchableKind, source?: unknown) {
+    modelCooldown.block(
+      model,
+      cooldownUntilForError(source, kind as ModelCooldownKind, Date.now()),
+    );
   }
 
   /** Available models in priority order. `exclude` is a preference for this call, not a block. */
   function candidateModels(exclude: ReadonlySet<string>): string[] {
     const now = Date.now();
-    const available = models.filter((model) => (modelBlockedUntil.get(model) ?? 0) <= now);
+    const available = modelCooldown.available(models);
     const preferred = available.filter((model) => !exclude.has(model));
     return preferred.length ? preferred : available;
   }
@@ -536,7 +546,7 @@ export function createLiveStt(deps: LiveSttDependencies) {
         failure.model = model;
         lastError = failure;
         if (!isSwitchable(failure.kind)) throw failure;
-        blockModel(model, failure.kind);
+        blockModel(model, failure.kind, failure.source);
         count('live_model_switch');
       }
     }
