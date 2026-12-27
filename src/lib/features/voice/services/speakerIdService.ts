@@ -38,6 +38,10 @@ export interface TrimmedSpeech {
   voicedMs: number;
 }
 
+export const MIN_ENROLLMENT_VOICED_MS = 15_000;
+export const VAD_FRAME_SAMPLES = 512;
+export const VAD_FRAME_MS = 32;
+
 type Invoke = (
   command: string,
   bytes?: Uint8Array,
@@ -58,6 +62,7 @@ export function trimSilence(
     for (let index = offset; index < offset + frameSize; index += 1) {
       sum += pcm[index] * pcm[index];
     }
+
     const rms = Math.sqrt(sum / frameSize);
     if (rms >= threshold) {
       if (first < 0) first = offset;
@@ -72,6 +77,30 @@ export function trimSilence(
     pcm: trimmed,
     voicedMs: Math.round(((last - first) / sampleRate) * 1000),
   };
+}
+
+export async function computeVadVoicedMs(
+  pcm: Float32Array,
+  infer: (pcm: Float32Array) => Promise<number[]>,
+): Promise<number> {
+  if (pcm.length === 0) return 0;
+  const frameCount = Math.ceil(pcm.length / VAD_FRAME_SAMPLES);
+  const padded = new Float32Array(frameCount * VAD_FRAME_SAMPLES);
+  padded.set(pcm);
+  const probabilities = await infer(padded);
+  if (probabilities.length !== frameCount) {
+    throw new Error(
+      `Silero VAD returned ${probabilities.length} probabilities for ${frameCount} frames`,
+    );
+  }
+  return probabilities.reduce(
+    (voicedMs, probability) => voicedMs + (probability >= 0.5 ? VAD_FRAME_MS : 0),
+    0,
+  );
+}
+
+export function isEnrollmentVoicedTimeEnough(voicedMs: number): boolean {
+  return voicedMs >= MIN_ENROLLMENT_VOICED_MS;
 }
 
 function toBytes(pcm: Float32Array): Uint8Array {
@@ -104,10 +133,7 @@ export function createSpeakerIdService(invoke: Invoke) {
       })) as SpeakerEnrollmentResponse;
     },
 
-    async classify(
-      pcm: Float32Array,
-      voicedMs: number,
-    ): Promise<SpeakerClassificationResponse> {
+    async classify(pcm: Float32Array, voicedMs: number): Promise<SpeakerClassificationResponse> {
       const capped = pcm.subarray(0, MAX_CLASSIFICATION_SAMPLES);
       const maximumVoicedMs = Math.round((capped.length / SAMPLE_RATE) * 1000);
       const cappedVoicedMs = Math.min(Math.max(0, voicedMs), maximumVoicedMs);

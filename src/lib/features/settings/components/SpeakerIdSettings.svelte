@@ -2,10 +2,13 @@
   import { onDestroy, onMount } from 'svelte';
   import { voiceSettings } from '../stores/voiceSettingsStore.svelte';
   import {
+    computeVadVoicedMs,
+    isEnrollmentVoicedTimeEnough,
     speakerIdService,
     trimSilence,
     type SpeakerStatus,
   } from '$lib/features/voice/services/speakerIdService';
+  import { vadAvailable, vadProcess, vadReset } from '$lib/features/voice/services/vadService';
 
   const SENTENCES = [
     'မင်္ဂလာပါ၊ my name is Nova.',
@@ -15,7 +18,6 @@
   ];
   const MAX_RECORD_MS = 19_000;
   const MAX_TOTAL_AUDIO_MS = 19_000;
-  const MIN_VOICED_MS = 15_000;
   const SAMPLE_RATE = 16_000;
 
   interface Clip {
@@ -43,7 +45,7 @@
     name.trim().length > 0 &&
       clips.length >= 3 &&
       clips.length <= 4 &&
-      totalVoicedMs >= MIN_VOICED_MS &&
+      isEnrollmentVoicedTimeEnough(totalVoicedMs) &&
       totalAudioMs <= MAX_TOTAL_AUDIO_MS,
   );
 
@@ -123,16 +125,24 @@
           takeError = 'No speech was detected. Please retry this take.';
           return;
         }
+        if (!vadAvailable()) {
+          takeError =
+            'Silero VAD is unavailable in this setup view. Use a setup-screen VAD worker as the smallest alternative.';
+          return;
+        }
+        await vadReset();
+        const voicedMs = await computeVadVoicedMs(trimmed.pcm, vadProcess);
         const durationMs = Math.round((trimmed.pcm.length / SAMPLE_RATE) * 1000);
         if (totalAudioMs + durationMs > MAX_TOTAL_AUDIO_MS) {
-          takeError = 'This take would exceed the 20-second audio limit. Please retry with less audio.';
+          takeError =
+            'This take would exceed the 20-second audio limit. Please retry with less audio.';
           return;
         }
         clips = [
           ...clips,
           {
             pcm: trimmed.pcm,
-            voicedMs: trimmed.voicedMs,
+            voicedMs,
             durationMs,
             sentence: currentSentence,
           },
@@ -197,7 +207,9 @@
 <div class="setting-section">
   <div class="section-header">
     <span class="section-title">Speaker ID</span>
-    <p class="section-hint">Recognize the owner on this computer. Others are forgotten at call end.</p>
+    <p class="section-hint">
+      Recognize the owner on this computer. Others are forgotten at call end.
+    </p>
   </div>
 
   <button
@@ -243,8 +255,9 @@
         <strong>{currentSentence || 'All four takes are complete.'}</strong>
       </p>
       <div class="take-summary">
-        Takes: {clips.length}/4 · voiced: {(totalVoicedMs / 1000).toFixed(1)}s ·
-        audio: {(totalAudioMs / 1000).toFixed(1)}s
+        Takes: {clips.length}/4 · voiced: {(totalVoicedMs / 1000).toFixed(1)}s · audio: {(
+          totalAudioMs / 1000
+        ).toFixed(1)}s
       </div>
       <div class="actions">
         <button

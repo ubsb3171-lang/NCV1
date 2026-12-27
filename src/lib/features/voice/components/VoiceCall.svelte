@@ -217,7 +217,14 @@
     pcm: Float32Array,
     voicedMs: number,
   ): Promise<SpeakerClassificationResponse | null> {
-    if (!voiceSettings.speakerIdEnabled || pcm.length === 0) return Promise.resolve(null);
+    if (
+      !voiceSettings.speakerIdEnabled ||
+      !devRecorder.enabled ||
+      !callRecorderStarted ||
+      pcm.length === 0
+    ) {
+      return Promise.resolve(null);
+    }
     const capped = pcm.subarray(0, MAX_SPEAKER_CLASSIFICATION_SAMPLES);
     const maxVoicedMs = Math.round((capped.length / SAMPLE_RATE) * 1000);
     return speakerIdService.classify(capped, Math.min(voicedMs, maxVoicedMs));
@@ -350,9 +357,9 @@
     captureFloorLive.inCall = true;
     callRecorderStarted = devRecorder.beginCall();
     const generation = ++callGeneration;
-    void speakerIdService.resetCall().catch((error) =>
-      console.warn('Speaker ID call reset failed', error),
-    );
+    void speakerIdService
+      .resetCall()
+      .catch((error) => console.warn('Speaker ID call reset failed', error));
     resetCloudStt();
     resetDirectAudio();
     resetLiveStt();
@@ -1745,10 +1752,7 @@
     const durationMs = (pcm.length / sampleRate) * 1000;
     const speakerPromise = skipSpeakerClassification
       ? Promise.resolve(null)
-      : classifySpeakerForUtterance(
-          pcm,
-          Math.min(recording?.voicedMs ?? durationMs, durationMs),
-        );
+      : classifySpeakerForUtterance(pcm, Math.min(recording?.voicedMs ?? durationMs, durationMs));
     const sttStartedAt = performance.now();
     setTurnAudio((pcm.length / sampleRate) * 1000);
     inflightPcm = pcm;
@@ -2167,12 +2171,12 @@
   }
 
   function teardownCall(finalPhase: 'idle' | 'error') {
-    void speakerIdService.resetCall().catch((error) =>
-      console.warn('Speaker ID call reset failed', error),
-    );
-    void speakerIdService.unload().catch((error) =>
-      console.warn('Speaker ID unload failed', error),
-    );
+    void speakerIdService
+      .resetCall()
+      .catch((error) => console.warn('Speaker ID call reset failed', error));
+    void speakerIdService
+      .unload()
+      .catch((error) => console.warn('Speaker ID unload failed', error));
     captureFloorLive.inCall = false;
     if (callRecorderStarted) {
       devRecorder.recordEvent('phase', {
