@@ -10,7 +10,11 @@ interface Stored {
   bargeInMode?: unknown;
   smartBargeInDryRun?: unknown;
   earMode?: unknown;
+  schema?: unknown;
 }
+
+/** v2: Smart barge-in became the default; stored v1 'classic' (the old default) is migrated once. */
+const SETTINGS_SCHEMA = 2;
 
 function read(): {
   bargeIn: boolean;
@@ -22,7 +26,7 @@ function read(): {
   const fallback = {
     bargeIn: true,
     vadMode: 'auto' as VadMode,
-    bargeInMode: 'classic' as BargeInMode,
+    bargeInMode: 'smart' as BargeInMode,
     smartBargeInDryRun: false,
     earMode: 'off' as EarMode,
   };
@@ -33,13 +37,17 @@ function read(): {
     return {
       bargeIn: typeof parsed?.bargeIn === 'boolean' ? parsed.bargeIn : fallback.bargeIn,
       vadMode: parsed?.vadMode === 'rms' ? 'rms' : 'auto',
-      bargeInMode: parsed?.bargeInMode === 'smart' ? 'smart' : 'classic',
+      bargeInMode:
+        parsed?.schema === SETTINGS_SCHEMA
+          ? parsed.bargeInMode === 'classic'
+            ? 'classic'
+            : 'smart'
+          : 'smart',
       smartBargeInDryRun:
         typeof parsed?.smartBargeInDryRun === 'boolean'
           ? parsed.smartBargeInDryRun
           : fallback.smartBargeInDryRun,
-      earMode:
-        parsed?.earMode === 'shadow' || parsed?.earMode === 'on' ? parsed.earMode : 'off',
+      earMode: parsed?.earMode === 'shadow' || parsed?.earMode === 'on' ? parsed.earMode : 'off',
     };
   } catch {
     return fallback;
@@ -89,6 +97,7 @@ export class CallSettingsStore {
       localStorage.setItem(
         CALL_SETTINGS_STORAGE_KEY,
         JSON.stringify({
+          schema: SETTINGS_SCHEMA,
           bargeIn: this.bargeIn,
           vadMode: this.vadMode,
           bargeInMode: this.bargeInMode,

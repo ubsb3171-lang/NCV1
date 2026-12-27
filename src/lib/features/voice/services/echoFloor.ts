@@ -7,7 +7,8 @@ export interface EchoFloorOptions {
 }
 
 export function rmsDbFromAudioLevel(audioLevel: number): number {
-  return audioLevel > 0 ? 20 * Math.log10(audioLevel / 10) : -120;
+  // audioLevel is a linear amplitude (0..1), i.e. 10 ** (rmsDb / 20).
+  return audioLevel > 0 ? Math.max(-120, 20 * Math.log10(audioLevel)) : -120;
 }
 
 export class EchoFloor {

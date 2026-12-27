@@ -59,8 +59,9 @@ describe('EchoFloor', () => {
   });
 
   it('uses the display audio level scale for the floor seed', () => {
-    expect(rmsDbFromAudioLevel(1)).toBe(-20);
-    expect(rmsDbFromAudioLevel(0.1)).toBe(-40);
+    expect(rmsDbFromAudioLevel(1)).toBe(0);
+    expect(rmsDbFromAudioLevel(0.1)).toBeCloseTo(-20, 5);
+    expect(rmsDbFromAudioLevel(10 ** (-30 / 20))).toBeCloseTo(-30, 5);
     expect(rmsDbFromAudioLevel(0)).toBe(-120);
   });
 

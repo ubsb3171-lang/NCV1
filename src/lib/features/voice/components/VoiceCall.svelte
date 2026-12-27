@@ -19,7 +19,7 @@
     since,
   } from '../services/callMetrics';
   import { SileroVad, type VadFrameInfo } from '../services/sileroVad';
-  import { BargeInPolicy } from '../services/bargeInPolicy';
+  import { BargeInPolicy, effectiveBargeInMode } from '../services/bargeInPolicy';
   import { vadAvailable, vadProcess, vadReset } from '../services/vadService';
   import { SmartBargeIn } from '../services/smartBargeIn';
   import { SmartBargeV2, type SmartBargeV2State } from '../services/smartBargeV2';
@@ -390,7 +390,7 @@
       if (event.type !== 'start') return;
       if (answerInProgress && phase !== 'speaking') phase = 'speaking';
       smartV2.novaSpeaking(tts.sessionId);
-      if (callSettings.bargeInMode === 'smart' && !smartTurnStarted && !smartDucker.isActive()) {
+      if (smartBargeActive() && !smartTurnStarted && !smartDucker.isActive()) {
         tts.setGain(SMART_BASE_GAIN);
         const initialRmsDb = rmsDbFromAudioLevel(audioLevel);
         echoFloor.startTurn(performance.now(), initialRmsDb);
@@ -591,7 +591,7 @@
         utteranceTtsSpeakingAtStart = false;
         lastUtteranceLevel = null;
         if (
-          callSettings.bargeInMode === 'smart' &&
+          smartBargeActive() &&
           shouldFinishShadowCapture(
             shadowLiveStream !== null,
             smartBarge.getState() === 'shadow-capturing',
@@ -665,7 +665,7 @@
       onMisfire: () => {
         devRecorder.recordEvent('vad.misfire', { phase });
         if (
-          callSettings.bargeInMode === 'smart' &&
+          smartBargeActive() &&
           (shadowLiveStream !== null ||
             smartBarge.getState() === 'shadow-capturing' ||
             smartBarge.getState() === 'candidate')
@@ -889,7 +889,7 @@
     );
     lastQuietMs = info.quietMs;
     if (
-      callSettings.bargeInMode === 'smart' &&
+      smartBargeActive() &&
       (phase === 'speaking' || answerInProgress || smartBarge.isMerging(now))
     ) {
       const candidate = info.state === 'speaking' && info.gateOpen;
@@ -1190,10 +1190,13 @@
       smartV2.releaseTurn(turnId);
       return;
     }
+    // If Nova already finished, there is nothing to protect: uncertain or failed classification must
+    // fail open (answer) instead of silently storing the user's speech.
+    const novaStillSpeaking = tts.isSpeaking || phase === 'speaking' || answerInProgress;
     const resolved = resolveClassification(
       classificationBuffer,
       transcript,
-      'speaking',
+      novaStillSpeaking ? 'speaking' : 'idle',
       classificationError || undefined,
     );
     devRecorder.recordEvent('classifier', {
@@ -1275,7 +1278,15 @@
   }
 
   async function answerSmartTranscript(transcript: string, generation: number, turnId: number) {
-    if (!smartV2.answering(turnId)) return;
+    // A turn that bails out early must leave the pending set, or ducking is never restored and
+    // later answers stay blocked behind it. Guard on the generation: ids restart on a new call.
+    const abandonTurn = () => {
+      if (isCurrentCall(generation)) smartV2.releaseTurn(turnId);
+    };
+    if (!smartV2.answering(turnId)) {
+      abandonTurn();
+      return;
+    }
     pendingAnswerUtterances.delete(turnId);
     for (const [otherTurnId, otherCtrl] of classifierControllers.entries()) {
       if (otherTurnId < turnId) {
@@ -1358,7 +1369,10 @@
         throw new Error('Gemini က အချိန်မီ အဖြေမပေးလို့ ရပ်လိုက်ပါတယ်။');
       }
     } catch (error) {
-      if (!live()) return;
+      if (!live()) {
+        abandonTurn();
+        return;
+      }
       count('answer_failure');
       if (!shown.trim()) {
         const message = errorText(error);
@@ -1384,10 +1398,16 @@
         classifierControllers.delete(turnId);
       }
     }
-    if (!live()) return;
+    if (!live()) {
+      abandonTurn();
+      return;
+    }
     showAnswer(answerGuard.flush());
     await waitForTtsCompletion(generation);
-    if (!live()) return;
+    if (!live()) {
+      abandonTurn();
+      return;
+    }
     lastTtsEndedAt = performance.now();
     answerInProgress = false;
     if (shown.trim()) {
@@ -1485,6 +1505,11 @@
   /** Re-reads `phase` so TypeScript does not narrow it across awaits. */
   function currentPhase(): typeof phase {
     return phase;
+  }
+
+  /** Smart barge-in needs Live STT; other STT modes fall back to Classic (see effectiveBargeInMode). */
+  function smartBargeActive(): boolean {
+    return effectiveBargeInMode(callSettings.bargeInMode, voiceSettings.sttMode) === 'smart';
   }
 
   function isCurrentCall(generation: number): boolean {

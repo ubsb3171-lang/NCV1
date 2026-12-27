@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BargeInPolicy } from '../bargeInPolicy';
+import { BargeInPolicy, effectiveBargeInMode } from '../bargeInPolicy';
 import type { VadFrameInfo } from '../sileroVad';
 
 const speaking = (voicedMs: number, quietMs = 0): VadFrameInfo => ({
@@ -59,5 +59,14 @@ describe('BargeInPolicy', () => {
   it('never acts when barge-in is not active', () => {
     const p = new BargeInPolicy();
     expect(p.step(speaking(800), false)).toBe('none');
+  });
+});
+
+describe('effectiveBargeInMode', () => {
+  it('uses smart only with Live STT', () => {
+    expect(effectiveBargeInMode('smart', 'live')).toBe('smart');
+    expect(effectiveBargeInMode('smart', 'cloud')).toBe('classic');
+    expect(effectiveBargeInMode('smart', 'local')).toBe('classic');
+    expect(effectiveBargeInMode('classic', 'live')).toBe('classic');
   });
 });

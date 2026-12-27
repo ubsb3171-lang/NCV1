@@ -1435,6 +1435,58 @@ describe('VoiceCall with Silero VAD', () => {
       finishTurn();
     });
 
+    it('answers an uncertain interruption when Nova already finished speaking', async () => {
+      await startSmartCall();
+      let releaseClassifier!: () => void;
+      const classifierGate = new Promise<void>((resolve) => (releaseClassifier = resolve));
+      classify = async (onChunk) => {
+        await classifierGate;
+        onChunk(
+          JSON.stringify({
+            decision: 'ANSWER',
+            confidence: 0.4,
+            reason: 'Unsure whether this is for Nova.',
+            transcript: 'and what about tomorrow?',
+          }),
+        );
+      };
+      let answered = '';
+      h.sendMessageStream.mockImplementation(
+        async (
+          _t: string,
+          onChunk: (c: string) => void,
+          _h: unknown,
+          opts?: { systemPrompt?: string },
+        ) => {
+          if (opts?.systemPrompt?.includes('smart barge-in classifier')) {
+            await classify(onChunk);
+            return;
+          }
+          answered = 'Tomorrow is sunny.';
+          onChunk(answered);
+        },
+      );
+
+      await feedLoud(12);
+      await settle();
+      await feed(quiet(30));
+      await settle();
+      // Nova finishes her reply while the classifier is still deciding.
+      h.ttsMock.isSpeaking = false;
+      finishTurn();
+      await settle();
+      h.ttsMock.push.mockClear();
+      shadows[0].resolve('and what about tomorrow?');
+      await settle();
+      releaseClassifier();
+      await settle();
+
+      expect(answered).toBe('Tomorrow is sunny.');
+      expect(h.ttsMock.push.mock.calls.map((call: unknown[]) => String(call[0])).join('')).toBe(
+        'Tomorrow is sunny.',
+      );
+    });
+
     it('sanitizes streamed smart answers before TTS, UI, and history', async () => {
       await startSmartCall();
       h.ttsMock.push.mockClear();
@@ -1496,20 +1548,16 @@ describe('VoiceCall with Silero VAD', () => {
       finishTurn();
     });
 
-    it('absorbs a smart capture when Live STT is unavailable and restores volume', async () => {
+    it('falls back to classic barge-in when STT is not Live, instead of dropping the interruption', async () => {
       await startSmartCall();
       voiceSettings.setSttMode('cloud');
-      h.ttsMock.setGain.mockClear();
-      h.ttsMock.setVolume.mockClear();
+      h.ttsMock.stop.mockClear();
 
       await feedLoud(12);
       await settle();
-      expect(h.ttsMock.setVolume).toHaveBeenCalledWith(0.85, 120);
-      await feed(quiet(30));
-      await settle();
 
-      expect(h.ttsMock.setGain).toHaveBeenLastCalledWith(1.15, 120);
-      expect(h.ttsMock.stop).not.toHaveBeenCalled();
+      expect(shadows).toHaveLength(0);
+      expect(h.ttsMock.stop).toHaveBeenCalled();
       finishTurn();
     });
 

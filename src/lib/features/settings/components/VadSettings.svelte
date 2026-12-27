@@ -283,6 +283,11 @@
       Interrupting needs Smart detection. It stays off while Basic is selected.
     </p>
   {/if}
+  {#if callSettings.bargeIn && callSettings.bargeInMode === 'smart' && voiceSettings.sttMode !== 'live'}
+    <p class="mode-note">
+      Smart interrupting needs STT mode Live. Classic is used while another STT mode is selected.
+    </p>
+  {/if}
   {#if callSettings.bargeInMode === 'smart'}
     <button
       class="toggle-btn gesture-hoverable"

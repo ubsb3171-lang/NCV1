@@ -8,6 +8,18 @@
  */
 import type { VadFrameInfo } from './sileroVad';
 
+/**
+ * Smart barge-in listens to the interruption with a Live STT stream while Nova speaks, so it only
+ * works with STT mode "live". With cloud/local STT the interruption would be dropped silently,
+ * so those modes use Classic barge-in instead.
+ */
+export function effectiveBargeInMode(
+  bargeInMode: 'classic' | 'smart',
+  sttMode: string,
+): 'classic' | 'smart' {
+  return bargeInMode === 'smart' && sttMode === 'live' ? 'smart' : 'classic';
+}
+
 export type BargeInAction = 'none' | 'duck' | 'interrupt' | 'unduck';
 
 export interface BargeInOptions {

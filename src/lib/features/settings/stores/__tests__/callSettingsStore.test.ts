@@ -19,9 +19,10 @@ describe('CallSettingsStore', () => {
     s.setBargeIn(true);
     s.setVadMode('rms');
     expect(JSON.parse(localStorage.getItem(CALL_SETTINGS_STORAGE_KEY) ?? '{}')).toEqual({
+      schema: 2,
       bargeIn: true,
       vadMode: 'rms',
-      bargeInMode: 'classic',
+      bargeInMode: 'smart',
       smartBargeInDryRun: false,
       earMode: 'off',
     });
@@ -48,13 +49,24 @@ describe('CallSettingsStore', () => {
     expect(s.vadMode).toBe('auto');
   });
 
-  it('defaults smart mode to classic and restores smart opt-in', () => {
+  it('defaults to smart barge-in and keeps an explicit classic choice', () => {
     const s = new CallSettingsStore();
-    expect(s.bargeInMode).toBe('classic');
-    s.setBargeInMode('smart');
+    expect(s.bargeInMode).toBe('smart');
+    s.setBargeInMode('classic');
     s.setSmartBargeInDryRun(true);
-    expect(new CallSettingsStore().bargeInMode).toBe('smart');
+    expect(new CallSettingsStore().bargeInMode).toBe('classic');
     expect(new CallSettingsStore().smartBargeInDryRun).toBe(true);
+  });
+
+  it('migrates the old stored classic default to smart once', () => {
+    localStorage.setItem(
+      CALL_SETTINGS_STORAGE_KEY,
+      JSON.stringify({ bargeIn: true, vadMode: 'auto', bargeInMode: 'classic' }),
+    );
+    const s = new CallSettingsStore();
+    expect(s.bargeInMode).toBe('smart');
+    s.setBargeInMode('classic');
+    expect(new CallSettingsStore().bargeInMode).toBe('classic');
   });
 
   it('defaults Ear Mode to off and persists valid choices', () => {
@@ -74,9 +86,10 @@ describe('CallSettingsStore', () => {
   it('keeps Ear Mode, barge-in mode, and dry-run independent', () => {
     const s = new CallSettingsStore();
     s.setEarMode('on');
-    expect(s.bargeInMode).toBe('classic');
+    expect(s.bargeInMode).toBe('smart');
     expect(s.smartBargeInDryRun).toBe(false);
 
+    s.setBargeInMode('classic');
     s.setBargeInMode('smart');
     s.setSmartBargeInDryRun(true);
     s.setEarMode('shadow');
