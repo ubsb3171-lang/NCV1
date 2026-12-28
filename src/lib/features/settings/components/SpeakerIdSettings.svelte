@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, onMount } from 'svelte';
+  import { onDestroy } from 'svelte';
   import { voiceSettings } from '../stores/voiceSettingsStore.svelte';
   import {
     computeVadVoicedMs,
@@ -50,16 +50,13 @@
       totalAudioMs <= MAX_TOTAL_AUDIO_MS,
   );
 
-  onMount(() => void refreshStatus());
-
   $effect(() => {
-    void voiceSettings.autoGainControl;
-    if (status?.ownerEnrolled) void refreshStatus();
+    void refreshStatus(voiceSettings.autoGainControl);
   });
 
-  async function refreshStatus() {
+  async function refreshStatus(autoGainControl: boolean = voiceSettings.autoGainControl) {
     try {
-      status = await speakerIdService.status(voiceSettings.autoGainControl);
+      status = await speakerIdService.status(autoGainControl);
       statusError = '';
     } catch (error) {
       statusError = error instanceof Error ? error.message : String(error);
