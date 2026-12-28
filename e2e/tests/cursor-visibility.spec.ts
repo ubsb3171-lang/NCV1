@@ -7,6 +7,10 @@ declare global {
   }
 }
 
+// The mouse dot is the single cursor over buttons, links and other non-text elements;
+// text-entry elements keep the native I-beam.
+const MOUSE_DOT = 'data:image/svg+xml';
+
 function createHandLandmarks() {
   const landmarks = Array.from({ length: 21 }, () => ({ x: 0.5, y: 0.5, z: 0 }));
   landmarks[0] = { x: 0.6, y: 0.5, z: 0 };
@@ -17,9 +21,7 @@ function createHandLandmarks() {
   return landmarks;
 }
 
-test('unifies the OS and gesture cursor without overriding native UI cursor types', async ({
-  page,
-}) => {
+test('unifies the OS and gesture cursor and keeps the I-beam on text entry', async ({ page }) => {
   await mockTauriBridge(page);
   await page.addInitScript(() => {
     Object.defineProperty(navigator, 'mediaDevices', {
@@ -96,17 +98,17 @@ test('unifies the OS and gesture cursor without overriding native UI cursor type
     x: dockBox!.x + dockBox!.width / 2,
     y: dockBox!.y + dockBox!.height / 2,
   };
-  expect((await readCursorAt(dockPoint.x, dockPoint.y)).element).toContain('url(');
+  expect((await readCursorAt(dockPoint.x, dockPoint.y)).element).toContain(MOUSE_DOT);
 
   const hub = page.getByRole('button', { name: 'AETHER Control Hub' });
   const hubBox = await hub.boundingBox();
   expect(hubBox).not.toBeNull();
   expect(
     (await readCursorAt(hubBox!.x + hubBox!.width / 2, hubBox!.y + hubBox!.height / 2)).element,
-  ).toContain('url(');
+  ).toContain(MOUSE_DOT);
 
   await dockButton.click();
-  const chatInput = page.locator('.chat-window-wrapper textarea:not(.compact-mirror)');
+  const chatInput = page.getByPlaceholder('Write a message...');
   await expect(chatInput).toBeVisible();
   const chatBox = await chatInput.boundingBox();
   expect(chatBox).not.toBeNull();
@@ -116,56 +118,54 @@ test('unifies the OS and gesture cursor without overriding native UI cursor type
   };
   expect((await readCursorAt(chatPoint.x, chatPoint.y)).element).toBe('text');
 
-  // Verify cursor policy across representative elements under mouse vs gesture.
-  await page.evaluate(() => {
-    const probe = document.createElement('div');
-    probe.id = 'cursor-policy-probe';
-    probe.style.cssText = 'position:fixed;top:16px;left:16px;z-index:99999;display:flex;gap:4px;';
-    probe.innerHTML = `
-      <button type="button" data-probe="button">Btn</button>
-      <a href="#probe" data-probe="link">Link</a>
-      <select data-probe="select"><option>A</option></select>
-      <input type="text" value="abc" data-probe="text-input" />
-      <textarea data-probe="textarea">abc</textarea>
-      <div contenteditable="true" data-probe="contenteditable">abc</div>
-      <input type="checkbox" data-probe="checkbox" />
-      <div data-probe="plain">Plain</div>
-    `;
-    document.body.appendChild(probe);
+  // Cursor per element type under the mouse pointer source (cascade check on injected elements).
+  const cursors = await page.evaluate(() => {
+    const host = document.createElement('div');
+    host.innerHTML = `
+      <button id="c-button">b</button>
+      <a id="c-link" href="#x">l</a>
+      <div id="c-role" role="button" tabindex="0">r</div>
+      <label id="c-label">label</label>
+      <select id="c-select"><option>a</option></select>
+      <input id="c-text" type="text" />
+      <input id="c-search" type="search" />
+      <textarea id="c-textarea"></textarea>
+      <div id="c-editable" contenteditable="true">e</div>
+      <div id="c-not-editable" contenteditable="false">n</div>
+      <input id="c-checkbox" type="checkbox" />
+      <input id="c-submit" type="submit" value="s" />
+      <div id="c-plain">p</div>`;
+    document.body.appendChild(host);
+    const result: Record<string, string> = {};
+    for (const el of Array.from(host.querySelectorAll('[id^="c-"]'))) {
+      result[el.id] = getComputedStyle(el).cursor;
+    }
+    host.remove();
+    return result;
   });
-
-  const readProbeCursors = async () =>
-    page.evaluate(() => {
-      const read = (sel: string) => {
-        const el = document.querySelector(`[data-probe="${sel}"]`);
-        return el ? getComputedStyle(el).cursor : 'missing';
-      };
-      return {
-        button: read('button'),
-        link: read('link'),
-        select: read('select'),
-        textInput: read('text-input'),
-        textarea: read('textarea'),
-        contenteditable: read('contenteditable'),
-        checkbox: read('checkbox'),
-        plain: read('plain'),
-      };
-    });
-
-  const mouseProbe = await readProbeCursors();
-  expect(mouseProbe.button).toContain('url(');
-  expect(mouseProbe.link).toContain('url(');
-  expect(mouseProbe.select).toContain('url(');
-  expect(mouseProbe.textInput).toBe('text');
-  expect(mouseProbe.textarea).toBe('text');
-  expect(mouseProbe.contenteditable).toBe('text');
-  expect(mouseProbe.checkbox).toContain('url(');
-  expect(mouseProbe.plain).toContain('url(');
+  for (const id of [
+    'c-button',
+    'c-link',
+    'c-role',
+    'c-label',
+    'c-select',
+    'c-checkbox',
+    'c-submit',
+    'c-plain',
+    'c-not-editable',
+  ]) {
+    expect(cursors[id], id).toContain(MOUSE_DOT);
+  }
+  for (const id of ['c-text', 'c-search', 'c-textarea', 'c-editable']) {
+    expect(cursors[id], id).toBe('text');
+  }
 
   await page.mouse.move(dockPoint.x, dockPoint.y);
-  expect((await readCursorAt(dockPoint.x, dockPoint.y)).element).toContain('url(');
+  expect((await readCursorAt(dockPoint.x, dockPoint.y)).element).toContain(MOUSE_DOT);
 
   const handButton = page.getByRole('button', { name: 'Hand' });
+  const handBox = await handButton.boundingBox();
+  expect(handBox).not.toBeNull();
   await handButton.click();
   await expect(handButton).toHaveClass(/active/);
   await page.evaluate(
@@ -173,31 +173,15 @@ test('unifies the OS and gesture cursor without overriding native UI cursor type
     createHandLandmarks(),
   );
   await expect(page.locator('html')).toHaveAttribute('data-pointer-source', 'gesture');
-  await expect(page.locator('.cursor-arrow')).toBeVisible();
+  await expect(page.locator('.virtual-cursor .cursor-dot')).toBeVisible();
   expect((await readCursorAt(10, 100)).element).toBe('none');
   expect((await readCursorAt(dockPoint.x, dockPoint.y)).element).toBe('none');
   expect((await readCursorAt(chatPoint.x, chatPoint.y)).element).toBe('none');
 
-  const gestureProbe = await readProbeCursors();
-  expect(gestureProbe).toEqual({
-    button: 'none',
-    link: 'none',
-    select: 'none',
-    textInput: 'none',
-    textarea: 'none',
-    contenteditable: 'none',
-    checkbox: 'none',
-    plain: 'none',
-  });
-  await page.evaluate(() => document.getElementById('cursor-policy-probe')?.remove());
-
-  const gesturePosition = await page.locator('.cursor-arrow').evaluate((arrow) => ({
-    x: Number.parseFloat((arrow as HTMLElement).style.getPropertyValue('--x')),
-    y: Number.parseFloat((arrow as HTMLElement).style.getPropertyValue('--y')),
-  }));
-  await page.mouse.move(gesturePosition.x + 9, gesturePosition.y);
+  // Small 2px mouse jitter from the current mouse position stays below the 6px takeover threshold.
+  await page.mouse.move(handBox!.x + handBox!.width / 2 + 2, handBox!.y + handBox!.height / 2);
   await expect(page.locator('html')).toHaveAttribute('data-pointer-source', 'gesture');
-  await expect(page.locator('.cursor-arrow')).toBeVisible();
+  await expect(page.locator('.virtual-cursor .cursor-dot')).toBeVisible();
 
   await page.evaluate(() => {
     window.dispatchEvent(
@@ -213,7 +197,7 @@ test('unifies the OS and gesture cursor without overriding native UI cursor type
 
   await page.evaluate(() => window.dispatchEvent(new Event('blur')));
   await expect(page.locator('html')).toHaveAttribute('data-pointer-source', 'mouse');
-  await expect(page.locator('.cursor-arrow')).toHaveCount(0);
+  await expect(page.locator('.virtual-cursor')).toHaveCount(0);
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   await expect(page.locator('html')).toHaveAttribute('data-pointer-source', 'gesture');
 
@@ -236,7 +220,7 @@ test('unifies the OS and gesture cursor without overriding native UI cursor type
 
   await page.mouse.move(10, 100);
   await expect(page.locator('html')).toHaveAttribute('data-pointer-source', 'mouse');
-  await expect(page.locator('.cursor-arrow')).toHaveCount(0);
+  await expect(page.locator('.virtual-cursor')).toHaveCount(0);
   expect((await readCursorAt(10, 100)).element).toContain('url(');
 
   await handButton.evaluate((button: HTMLButtonElement) => button.click());
