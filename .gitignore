@@ -19,6 +19,7 @@ vite.config.ts.timestamp-*
 
 # Tauri / Rust build artifacts
 core/target/
+src-tauri/crates/moe-spk/target/
 
 # IDE / Editor folders
 .vscode/
