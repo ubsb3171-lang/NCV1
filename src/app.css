@@ -42,6 +42,16 @@ html[data-pointer-source='mouse'] [tabindex] {
     auto !important;
 }
 
+/* Text-entry elements keep the native I-beam so editable areas stay recognisable.
+   Placed after the dot rule above; same or higher specificity, both !important. */
+html[data-pointer-source='mouse'] textarea,
+html[data-pointer-source='mouse'] [contenteditable]:not([contenteditable='false']),
+html[data-pointer-source='mouse']
+  input:not([type='button']):not([type='submit']):not([type='reset']):not([type='checkbox']):not(
+    [type='radio']
+  ):not([type='range']):not([type='color']):not([type='file']):not([type='image']) {
+  cursor: text !important;
+}
 body {
   margin: 0;
   padding: 0;
