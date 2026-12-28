@@ -59,4 +59,28 @@ describe('speakerIdService', () => {
       latencyMs: 0,
     });
   });
+
+  it('passes capture AGC setting in status and enroll headers', async () => {
+    const invoke = vi
+      .fn()
+      .mockResolvedValueOnce({
+        modelInstalled: true,
+        modelSha256: 'abc',
+        ownerEnrolled: true,
+        ownerName: 'Owner',
+        needsReenroll: false,
+        captureMismatch: true,
+      })
+      .mockResolvedValueOnce({ ok: true, reason: null, voicedMs: 16_000 });
+    const service = createSpeakerIdService(invoke);
+
+    const status = await service.status(false);
+    expect(status.captureMismatch).toBe(true);
+    expect(invoke.mock.calls[0][0]).toBe('spk_status');
+    expect(invoke.mock.calls[0][1]).toEqual({ agc: false });
+
+    await service.enroll('Owner', [{ pcm: new Float32Array(16_000), voicedMs: 1_000 }], false);
+    expect(invoke.mock.calls[1][0]).toBe('spk_enroll');
+    expect(invoke.mock.calls[1][2]?.headers?.['x-spk-capture-agc']).toBe('false');
+  });
 });

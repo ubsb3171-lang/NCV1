@@ -27,6 +27,7 @@ const MAX_CLASSIFICATION_SECONDS: usize = 4;
 const MAX_CLASSIFICATION_SAMPLES: usize = SAMPLE_RATE * MAX_CLASSIFICATION_SECONDS;
 const MINIMUM_ENROLLMENT_LEVEL_DBFS: f32 = -55.0;
 const OWNER_SCHEMA_VERSION: u32 = 1;
+const CAPTURE_PROFILE_SCHEMA_VERSION: u32 = 1;
 static NEXT_TEMP_FILE: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone)]
@@ -54,6 +55,13 @@ struct SpeakerInner {
     owner_record: Option<OwnerProfileRecord>,
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct CaptureProfile {
+    schema_version: u32,
+    agc: bool,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct OwnerProfileRecord {
@@ -62,6 +70,8 @@ struct OwnerProfileRecord {
     centroid: Vec<f32>,
     model_sha256: String,
     created_at_unix_ms: u128,
+    #[serde(default)]
+    capture_profile: Option<CaptureProfile>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -79,6 +89,7 @@ pub struct SpeakerStatus {
     owner_enrolled: bool,
     owner_name: Option<String>,
     needs_reenroll: bool,
+    capture_mismatch: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -183,7 +194,7 @@ impl SpeakerState {
             .ok_or_else(|| "speaker model could not be loaded".to_owned())
     }
 
-    fn status_sync(&self) -> Result<SpeakerStatus, String> {
+    fn status_sync(&self, current_agc: Option<bool>) -> Result<SpeakerStatus, String> {
         let model_path = match self.resolve_model_path() {
             Ok(path) => path,
             Err(error) => {
@@ -210,12 +221,17 @@ impl SpeakerState {
         let owner_record = inner.owner_record.as_ref();
         let needs_reenroll =
             owner_record.is_some_and(|owner| owner_needs_reenroll(owner, hash.as_deref()));
+        let capture_mismatch = match (owner_record.and_then(|o| o.capture_profile.as_ref()), current_agc) {
+            (Some(profile), Some(agc)) => profile.agc != agc,
+            _ => false,
+        };
         Ok(SpeakerStatus {
             model_installed,
             model_sha256: hash,
             owner_enrolled: owner_record.is_some(),
             owner_name: owner_record.map(|owner| owner.name.clone()),
             needs_reenroll,
+            capture_mismatch,
         })
     }
 
@@ -291,6 +307,7 @@ impl SpeakerState {
         name: &str,
         metadata: &[EnrollmentClipMetadata],
         bytes: &[u8],
+        capture_agc: Option<bool>,
     ) -> Result<EnrollmentResponse, String> {
         let samples = decode_pcm(bytes)?;
         validate_enrollment_metadata(metadata, samples.len())?;
@@ -359,6 +376,10 @@ impl SpeakerState {
                 .duration_since(UNIX_EPOCH)
                 .map_err(|error| error.to_string())?
                 .as_millis(),
+            capture_profile: capture_agc.map(|agc| CaptureProfile {
+                schema_version: CAPTURE_PROFILE_SCHEMA_VERSION,
+                agc,
+            }),
         };
         write_owner_record(&self.owner_path, &record)?;
         inner.profiles = profiles;
@@ -448,9 +469,12 @@ pub struct EnrollmentResponse {
 }
 
 #[tauri::command]
-pub async fn spk_status(state: State<'_, SpeakerState>) -> Result<SpeakerStatus, String> {
+pub async fn spk_status(
+    agc: Option<bool>,
+    state: State<'_, SpeakerState>,
+) -> Result<SpeakerStatus, String> {
     let state = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || state.status_sync())
+    tauri::async_runtime::spawn_blocking(move || state.status_sync(agc))
         .await
         .map_err(|error| error.to_string())?
 }
@@ -470,9 +494,19 @@ pub async fn spk_enroll(
     let name = percent_decode_header(name)?;
     let metadata_text = required_header(&request, "x-spk-clips")?;
     let metadata: Vec<EnrollmentClipMetadata> = parse_header_json(metadata_text)?;
+    let capture_agc = match request
+        .headers()
+        .get("x-spk-capture-agc")
+        .and_then(|value| value.to_str().ok())
+    {
+        Some("true") => Some(true),
+        Some("false") => Some(false),
+        Some(_) => return Err("x-spk-capture-agc must be true or false".into()),
+        None => None,
+    };
     let body = bytes.to_vec();
     let state = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || state.enroll_sync(&name, &metadata, &body))
+    tauri::async_runtime::spawn_blocking(move || state.enroll_sync(&name, &metadata, &body, capture_agc))
         .await
         .map_err(|error| error.to_string())?
 }

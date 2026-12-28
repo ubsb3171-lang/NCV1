@@ -8,6 +8,7 @@ export interface SpeakerStatus {
   ownerEnrolled: boolean;
   ownerName: string | null;
   needsReenroll: boolean;
+  captureMismatch?: boolean;
 }
 
 export interface SpeakerEnrollmentClip {
@@ -44,7 +45,7 @@ export const VAD_FRAME_MS = 32;
 
 type Invoke = (
   command: string,
-  bytes?: Uint8Array,
+  bodyOrArgs?: Uint8Array | Record<string, unknown>,
   options?: { headers?: Record<string, string> },
 ) => Promise<unknown>;
 
@@ -109,11 +110,15 @@ function toBytes(pcm: Float32Array): Uint8Array {
 
 export function createSpeakerIdService(invoke: Invoke) {
   return {
-    async status(): Promise<SpeakerStatus> {
-      return (await invoke('spk_status')) as SpeakerStatus;
+    async status(agc?: boolean): Promise<SpeakerStatus> {
+      return (await invoke('spk_status', agc === undefined ? undefined : { agc })) as SpeakerStatus;
     },
 
-    async enroll(name: string, clips: SpeakerEnrollmentClip[]): Promise<SpeakerEnrollmentResponse> {
+    async enroll(
+      name: string,
+      clips: SpeakerEnrollmentClip[],
+      agc?: boolean,
+    ): Promise<SpeakerEnrollmentResponse> {
       const totalSamples = clips.reduce((sum, clip) => sum + clip.pcm.length, 0);
       const pcm = new Float32Array(totalSamples);
       let offset = 0;
@@ -125,11 +130,15 @@ export function createSpeakerIdService(invoke: Invoke) {
         samples: clip.pcm.length,
         voicedMs: clip.voicedMs,
       }));
+      const headers: Record<string, string> = {
+        'x-spk-owner-name': encodeURIComponent(name),
+        'x-spk-clips': JSON.stringify(metadata),
+      };
+      if (agc !== undefined) {
+        headers['x-spk-capture-agc'] = String(agc);
+      }
       return (await invoke('spk_enroll', toBytes(pcm), {
-        headers: {
-          'x-spk-owner-name': encodeURIComponent(name),
-          'x-spk-clips': JSON.stringify(metadata),
-        },
+        headers,
       })) as SpeakerEnrollmentResponse;
     },
 
