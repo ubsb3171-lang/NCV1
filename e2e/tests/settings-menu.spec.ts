@@ -36,7 +36,8 @@ test('settings opens to Keys / Phone and navigates with a back arrow', async ({ 
   await expect(local).toHaveAttribute('aria-pressed', 'false');
   await cloud.click();
   await expect(cloud).toHaveAttribute('aria-pressed', 'true');
-  await expect(card.getByText(/Cloud is tried first/)).toBeVisible();
+  await expect(card.getByText(/Cloud ကို ဦးစားပေးစမ်းပြီး/)).toBeVisible();
+  await expect(card.getByText('Cloud STT အသုံးပြုခွင့်')).toBeVisible();
 
   // Back goes up one level at a time: STT -> Phone -> root
   await card.getByRole('button', { name: 'Back' }).click();

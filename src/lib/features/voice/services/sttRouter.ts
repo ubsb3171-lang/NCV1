@@ -6,14 +6,15 @@ import type { LiveSttStream } from './liveStt';
 import { count } from './callMetrics';
 import { liveStt } from './liveStt';
 import { transcribePcm } from './sttService';
-import { speechToText, transcribeCloudOnly } from './speechToText';
+import { transcribeCloudOnly } from './speechToText';
 import { voiceSettings } from '$lib/features/settings/stores/voiceSettingsStore.svelte';
 
 export type SttProvider = 'live' | 'cloud' | 'local';
 export type SttMode = SttProvider;
 
+/** Live gets 6 s after endpointing to deliver its final; then cloud/local take the buffered segment. */
 export const STT_TIMEOUT_MS = {
-  live: 15_000,
+  live: 6_000,
   cloud: 8_000,
   local: 20_000,
 } as const;
@@ -24,6 +25,12 @@ export interface SttSegmentResult {
   provider: SttProvider;
   latencyMs: number;
   fallbackFrom?: SttProvider[];
+  live?: {
+    model: string;
+    connectMs: number;
+    firstInterimMs?: number;
+    finalMs: number;
+  };
 }
 
 export type SttProviderFunction = (
@@ -59,43 +66,77 @@ export interface SttRouter {
     onInterim?: (text: string) => void;
   }): LiveSttStream | null;
   reset(): void;
+  finishStreamingSession(
+    stream: LiveSttStream,
+    pcm: Float32Array,
+    rate: number,
+    signal?: AbortSignal,
+  ): Promise<SttSegmentResult>;
 }
 
-function timeoutWithSignal<T>(promise: Promise<T>, ms: number, signal?: AbortSignal): Promise<T> {
+function abortError(): Error {
+  return Object.assign(new Error('The STT request was cancelled.'), { name: 'AbortError' });
+}
+
+function timeoutWithSignal<T>(
+  operation: (signal: AbortSignal) => Promise<T>,
+  ms: number,
+  callerSignal: AbortSignal | undefined,
+  controllers: Set<AbortController>,
+): Promise<T> {
   return new Promise<T>((resolve, reject) => {
-    if (signal?.aborted) {
-      reject(Object.assign(new Error('The STT request was cancelled.'), { name: 'AbortError' }));
+    if (callerSignal?.aborted) {
+      reject(abortError());
       return;
     }
-    const timer = setTimeout(() => {
-      cleanup();
-      reject(new Error('STT provider timed out.'));
-    }, ms);
-    const onAbort = () => {
+    const controller = new AbortController();
+    controllers.add(controller);
+    const onCallerAbort = () => controller.abort();
+    let timer: ReturnType<typeof setTimeout>;
+    let cleanup = () => {};
+    const onControllerAbort = () => {
       clearTimeout(timer);
       cleanup();
-      reject(Object.assign(new Error('The STT request was cancelled.'), { name: 'AbortError' }));
+      reject(abortError());
     };
-    const cleanup = () => signal?.removeEventListener('abort', onAbort);
-    signal?.addEventListener('abort', onAbort, { once: true });
-    promise.then(
-      (value) => {
-        clearTimeout(timer);
-        cleanup();
-        resolve(value);
-      },
-      (error) => {
-        clearTimeout(timer);
-        cleanup();
-        reject(error);
-      },
-    );
+    cleanup = () => {
+      clearTimeout(timer);
+      callerSignal?.removeEventListener('abort', onCallerAbort);
+      controller.signal.removeEventListener('abort', onControllerAbort);
+      controllers.delete(controller);
+    };
+    callerSignal?.addEventListener('abort', onCallerAbort, { once: true });
+    timer = setTimeout(() => {
+      cleanup();
+      controller.abort();
+      reject(new Error('STT provider timed out.'));
+    }, ms);
+    if (callerSignal?.aborted) {
+      controller.abort();
+      cleanup();
+      reject(abortError());
+      return;
+    }
+    controller.signal.addEventListener('abort', onControllerAbort, { once: true });
+    Promise.resolve()
+      .then(() => operation(controller.signal))
+      .then(
+        (value) => {
+          cleanup();
+          resolve(value);
+        },
+        (error) => {
+          cleanup();
+          reject(error);
+        },
+      );
   });
 }
 
 export function createSttRouter(deps: SttRouterDependencies): SttRouter {
   const clock = deps.clock ?? (() => Date.now());
   const health = createModelCooldown(clock);
+  const activeControllers = new Set<AbortController>();
 
   function chain(): SttProvider[] {
     const allowCloud = deps.getAllowCloudStt();
@@ -113,6 +154,8 @@ export function createSttRouter(deps: SttRouterDependencies): SttRouter {
   ): Promise<SttSegmentResult> {
     const fallbackFrom: SttProvider[] = [];
     let lastError: unknown;
+    let lastEmpty: SttSegmentResult | undefined;
+    let thrownCount = 0;
     for (const provider of chain()) {
       if (exclude.includes(provider)) continue;
       if (health.isBlocked(provider)) continue;
@@ -121,13 +164,22 @@ export function createSttRouter(deps: SttRouterDependencies): SttRouter {
       const started = performance.now();
       try {
         const raw = await timeoutWithSignal(
-          fn(pcm, rate, signal),
+          (attemptSignal) => fn(pcm, rate, attemptSignal),
           STT_TIMEOUT_MS[provider],
           signal,
+          activeControllers,
         );
         const text = raw.text.trim();
         if (!text) {
-          throw new Error(`Provider returned an empty transcript after speech.`);
+          fallbackFrom.push(provider);
+          count('stt_fallback');
+          lastEmpty = {
+            text: '',
+            provider,
+            latencyMs: Math.round(performance.now() - started),
+            fallbackFrom: [...fallbackFrom],
+          };
+          continue;
         }
         return {
           text,
@@ -136,15 +188,21 @@ export function createSttRouter(deps: SttRouterDependencies): SttRouter {
           ...(fallbackFrom.length ? { fallbackFrom: [...fallbackFrom] } : {}),
         };
       } catch (error) {
-        if (signal?.aborted) throw error;
+        if (signal?.aborted || (error instanceof Error && error.name === 'AbortError')) throw error;
         lastError = error;
+        thrownCount += 1;
         fallbackFrom.push(provider);
         count('stt_fallback');
         const kind =
           error instanceof Error && /quota|429|resource/i.test(error.message) ? 'quota' : 'server';
-        health.block(provider, cooldownUntilForError(error, kind, clock()));
+        const retryAt =
+          kind === 'quota'
+            ? cooldownUntilForError(error, kind, clock())
+            : clock() + STT_COOLDOWN_MS;
+        health.block(provider, retryAt);
       }
     }
+    if (lastEmpty && thrownCount === 0) return lastEmpty;
     const error = new Error('stt_all_failed');
     count('stt_all_failed');
     (error as Error & { cause?: unknown }).cause = lastError;
@@ -163,10 +221,50 @@ export function createSttRouter(deps: SttRouterDependencies): SttRouter {
     return deps.liveStream(options);
   }
 
+  async function finishStreamingSession(
+    stream: LiveSttStream,
+    pcm: Float32Array,
+    rate: number,
+    signal?: AbortSignal,
+  ): Promise<SttSegmentResult> {
+    let live: Awaited<ReturnType<LiveSttStream['finish']>> | undefined;
+    try {
+      live = await timeoutWithSignal(
+        (attemptSignal) => stream.finish(attemptSignal),
+        STT_TIMEOUT_MS.live,
+        signal,
+        activeControllers,
+      );
+    } catch (error) {
+      if (signal?.aborted || (error instanceof Error && error.name === 'AbortError')) throw error;
+      health.block('live', clock() + STT_COOLDOWN_MS);
+    }
+    if (live?.text.trim()) {
+      return {
+        text: live.text.trim(),
+        provider: 'live',
+        latencyMs: live.finalMs,
+        live: {
+          model: live.model,
+          connectMs: live.connectMs,
+          firstInterimMs: live.firstInterimMs,
+          finalMs: live.finalMs,
+        },
+      };
+    }
+    const fallback = await transcribeSegment(pcm, rate, signal, ['live']);
+    return { ...fallback, fallbackFrom: ['live', ...(fallback.fallbackFrom ?? [])] };
+  }
+
   return {
     transcribeSegment,
     beginStreamingSession,
-    reset: () => health.reset(),
+    finishStreamingSession,
+    reset: () => {
+      for (const controller of activeControllers) controller.abort();
+      activeControllers.clear();
+      health.reset();
+    },
   };
 }
 
@@ -182,16 +280,15 @@ export const sttRouter = createSttRouter({
       onInterim: options.onInterim,
     }),
   cloud: async (pcm, rate, signal) => {
-    const result =
-      typeof transcribeCloudOnly === 'function'
-        ? await transcribeCloudOnly(pcm, rate, signal)
-        : await speechToText(pcm, rate, signal);
+    const result = await transcribeCloudOnly(pcm, rate, signal);
     return { text: result.text, provider: 'cloud' };
   },
-  local: async (pcm, rate) => ({
-    text: await transcribePcm(pcm, rate),
-    provider: 'local',
-  }),
+  local: async (pcm, rate, signal) => {
+    if (signal?.aborted) throw abortError();
+    const text = await transcribePcm(pcm, rate);
+    if (signal?.aborted) throw abortError();
+    return { text, provider: 'local' };
+  },
   getSttMode: () => voiceSettings.sttMode,
   getAllowCloudStt: () => voiceSettings.allowCloudStt,
 });

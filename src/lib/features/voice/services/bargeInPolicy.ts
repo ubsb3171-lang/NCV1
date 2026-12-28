@@ -12,6 +12,7 @@ export function effectiveBargeInMode(
   bargeInMode: 'classic' | 'smart',
   _sttMode: string,
 ): 'classic' | 'smart' {
+  void _sttMode;
   return bargeInMode;
 }
 

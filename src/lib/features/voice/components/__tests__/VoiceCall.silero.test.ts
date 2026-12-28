@@ -25,6 +25,10 @@ const h = vi.hoisted(() => {
     liveTranscribe: vi.fn(),
     liveBeginStream: vi.fn(),
     speechToText: vi.fn(),
+    transcribeCloudOnly: vi.fn(),
+    transcribeLocal: vi.fn(),
+    routerTranscribe: vi.fn(),
+    routerBeginStream: vi.fn(),
     sendMessageStream: vi.fn(),
     vadReset: vi.fn(),
     vadProcess: vi.fn(),
@@ -49,6 +53,34 @@ vi.mock('../../services/liveStt', () => ({
   },
   resetLiveStt: vi.fn(),
   warmupLiveStt: h.liveWarmup,
+}));
+vi.mock('../../services/sttRouter', () => ({
+  sttRouter: {
+    transcribeSegment: h.routerTranscribe,
+    beginStreamingSession: h.routerBeginStream,
+    finishStreamingSession: async (
+      stream: { finish: (signal?: AbortSignal) => Promise<{ text: string; finalMs: number }> },
+      pcm: Float32Array,
+      rate: number,
+      signal?: AbortSignal,
+    ) => {
+      try {
+        const result = await stream.finish(signal);
+        if (result.text.trim()) {
+          return {
+            text: result.text.trim(),
+            provider: 'live',
+            latencyMs: result.finalMs,
+            fallbackFrom: [],
+          };
+        }
+      } catch {
+        // The mock router exercises the same cloud/local fallback path as production.
+      }
+      return h.routerTranscribe(pcm, rate, signal, ['live']);
+    },
+    reset: vi.fn(),
+  },
 }));
 vi.mock('$lib/features/chat/services/chatService', () => ({
   chatService: { sendMessageStream: h.sendMessageStream },
@@ -142,6 +174,7 @@ describe('VoiceCall with Silero VAD', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
+    voiceSettings.setAllowCloudStt(true);
     voiceSettings.setSttMode('cloud');
     callSettings.setBargeInMode('classic');
     callSettings.setBargeIn(false);
@@ -167,6 +200,59 @@ describe('VoiceCall with Silero VAD', () => {
       }),
       abort: vi.fn(),
     }));
+    h.transcribeCloudOnly.mockImplementation(
+      async (pcm: Float32Array, rate: number, signal?: AbortSignal) => {
+        const result = await h.speechToText(pcm, rate, signal);
+        return { text: result.text, provider: 'cloud' };
+      },
+    );
+    h.transcribeLocal.mockResolvedValue('local transcript');
+    h.routerBeginStream.mockImplementation((options?: { onInterim?: (text: string) => void }) => {
+      const stored = JSON.parse(localStorage.getItem('nova-voice-settings') ?? '{}') as {
+        sttMode?: string;
+        allowCloudStt?: boolean;
+      };
+      return stored.sttMode === 'live' && stored.allowCloudStt !== false
+        ? h.liveBeginStream(options)
+        : null;
+    });
+    h.routerTranscribe.mockImplementation(
+      async (pcm: Float32Array, rate: number, signal?: AbortSignal, exclude: string[] = []) => {
+        const stored = JSON.parse(localStorage.getItem('nova-voice-settings') ?? '{}') as {
+          sttMode?: string;
+          allowCloudStt?: boolean;
+        };
+        if (stored.allowCloudStt === false) {
+          return {
+            text: await h.transcribeLocal(pcm, rate, signal),
+            provider: 'local',
+            latencyMs: 1,
+          };
+        }
+        if (stored.sttMode === 'live' && !exclude.includes('live')) {
+          try {
+            const result = await h.liveTranscribe(pcm, rate, signal);
+            return { ...result, provider: 'live', latencyMs: result.finalMs };
+          } catch {
+            return h.routerTranscribe(pcm, rate, signal, ['live']);
+          }
+        }
+        if (stored.sttMode === 'local' && !exclude.includes('local')) {
+          return {
+            text: await h.transcribeLocal(pcm, rate, signal),
+            provider: 'local',
+            latencyMs: 1,
+          };
+        }
+        const result = await h.transcribeCloudOnly(pcm, rate, signal);
+        if (signal?.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' });
+        return {
+          ...result,
+          latencyMs: 1,
+          ...(exclude.includes('live') ? { fallbackFrom: ['live'] } : {}),
+        };
+      },
+    );
     h.vadReset.mockResolvedValue(undefined);
     h.vadProcess.mockImplementation(async (frames: Float32Array) =>
       Array.from({ length: frames.length / FRAME }, (_, i) => frames[i * FRAME]),
@@ -853,14 +939,15 @@ describe('VoiceCall with Silero VAD', () => {
     expect(classifierSignal?.aborted).toBe(true);
   });
 
-  it('does not route non-Live STT through the idle classifier', async () => {
+  it('routes cloud STT through the idle classifier when Ear mode is on', async () => {
     callSettings.setEarMode('on');
     await startCall();
     await feed([...speech(12), ...quiet(30)]);
     await settle();
 
-    expect(h.sendMessageStream).toHaveBeenCalledTimes(1);
-    expect(h.sendMessageStream.mock.calls[0][3].systemPrompt).toMatch(/phone call/i);
+    expect(h.sendMessageStream).toHaveBeenCalledTimes(2);
+    expect(h.sendMessageStream.mock.calls[0][3].systemPrompt).toMatch(/idle-listening classifier/i);
+    expect(h.sendMessageStream.mock.calls[1][3].systemPrompt).toMatch(/phone call/i);
   });
 
   it('clears stored speech when the call ends', async () => {
@@ -959,6 +1046,19 @@ describe('VoiceCall with Silero VAD', () => {
     expect(h.liveBeginStream).toHaveBeenCalledTimes(1);
     expect(h.speechToText).toHaveBeenCalledTimes(1);
     expect(document.querySelector('[role="alert"]')?.textContent).toContain('Live STT မအောင်မြင်');
+  });
+
+  it('uses only local STT during a call when cloud STT is disabled', async () => {
+    voiceSettings.setSttMode('live');
+    voiceSettings.setAllowCloudStt(false);
+    await startCall();
+    await feed([...speech(12), ...quiet(30)]);
+    await settle();
+
+    expect(h.liveBeginStream).not.toHaveBeenCalled();
+    expect(h.liveTranscribe).not.toHaveBeenCalled();
+    expect(h.transcribeCloudOnly).not.toHaveBeenCalled();
+    expect(h.transcribeLocal).toHaveBeenCalledTimes(1);
   });
 
   it('falls back to the RMS detector when Silero returns an unexpected result', async () => {
@@ -1196,7 +1296,7 @@ describe('VoiceCall with Silero VAD', () => {
     finishAnswer();
   });
 
-  it('returns silently for an empty Live transcript without calling direct audio', async () => {
+  it('falls back from an empty Live transcript without calling direct audio', async () => {
     voiceSettings.setSttMode('live');
     h.liveBeginStream.mockImplementation(() => ({
       push: vi.fn(),
@@ -1213,8 +1313,9 @@ describe('VoiceCall with Silero VAD', () => {
     await settle();
 
     expect(h.liveBeginStream).toHaveBeenCalledTimes(1);
+    expect(h.speechToText).toHaveBeenCalledTimes(1);
     expect(h.directAudio).not.toHaveBeenCalled();
-    expect(h.sendMessageStream).not.toHaveBeenCalled();
+    expect(h.sendMessageStream).toHaveBeenCalledTimes(1);
   });
 
   it('barge-in: a short blip restores the volume and does not interrupt', async () => {
@@ -1604,6 +1705,79 @@ describe('VoiceCall with Silero VAD', () => {
 
       expect(shadows).toHaveLength(0);
       expect(h.ttsMock.stop).not.toHaveBeenCalled();
+      finishTurn();
+    });
+
+    it('falls back from a failed Live stream once and makes a normal STORE decision', async () => {
+      await startSmartCall();
+      classify = async (onChunk) =>
+        onChunk(
+          JSON.stringify({
+            decision: 'STORE',
+            confidence: 0.99,
+            reason: 'Nearby appointment detail.',
+            transcript: 'appointment tomorrow',
+          }),
+        );
+      await feedLoud(12);
+      await settle();
+      expect(shadows).toHaveLength(1);
+      shadows[0].finish.mockRejectedValueOnce(new Error('socket failed'));
+      await feed(quiet(30));
+      await settle();
+
+      expect(h.routerTranscribe).toHaveBeenCalledTimes(1);
+      expect(h.routerTranscribe.mock.calls[0]?.[3]).toEqual(['live']);
+      expect(document.body.textContent).toContain('overheard memory (1)');
+      finishTurn();
+    });
+
+    it('transcribed hard-stop words from a non-streaming provider stop Nova', async () => {
+      await startSmartCall();
+      voiceSettings.setSttMode('local');
+      h.transcribeLocal.mockResolvedValue('wait');
+      h.ttsMock.stop.mockClear();
+
+      await feedLoud(12);
+      await settle();
+      await feed(quiet(30));
+      await settle();
+
+      expect(h.transcribeLocal).toHaveBeenCalled();
+      expect(h.ttsMock.stop).toHaveBeenCalledTimes(1);
+      finishTurn();
+    });
+
+    it('transcribed cloud hard-stop words stop Nova without a Live stream', async () => {
+      await startSmartCall();
+      voiceSettings.setSttMode('cloud');
+      h.speechToText.mockResolvedValue({ text: 'stop', note: '' });
+      h.ttsMock.stop.mockClear();
+
+      await feedLoud(12);
+      await settle();
+      await feed(quiet(30));
+      await settle();
+
+      expect(h.transcribeCloudOnly).toHaveBeenCalled();
+      expect(h.ttsMock.stop).toHaveBeenCalledTimes(1);
+      finishTurn();
+    });
+
+    it('restores volume and keeps Nova speaking when all interruption STT providers fail', async () => {
+      await startSmartCall();
+      voiceSettings.setSttMode('local');
+      h.routerTranscribe.mockRejectedValue(new Error('stt_all_failed'));
+      h.ttsMock.setGain.mockClear();
+
+      await feedLoud(12);
+      await settle();
+      await feed(quiet(30));
+      await settle();
+
+      expect(h.ttsMock.stop).not.toHaveBeenCalled();
+      expect(h.ttsMock.isSpeaking).toBe(true);
+      expect(h.ttsMock.setGain).toHaveBeenLastCalledWith(1.15, 120);
       finishTurn();
     });
 

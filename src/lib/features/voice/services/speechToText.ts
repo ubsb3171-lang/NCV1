@@ -42,7 +42,10 @@ export async function transcribeCloudOnly(
   return cloudOnly.transcribe(pcm, rate, signal);
 }
 
-export const resetCloudStt = () => cloud.reset();
+export const resetCloudStt = () => {
+  cloud.reset();
+  cloudOnly.reset();
+};
 
 export async function speechToText(pcm: Float32Array, rate: number, signal?: AbortSignal) {
   if (voiceSettings.sttMode === 'local') {
