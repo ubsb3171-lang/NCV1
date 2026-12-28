@@ -11,7 +11,10 @@ use std::{
 
 use moe_spk::{
     embedder::{model_sha256, selected_model_path, SpeakerEmbedder, MAX_INPUT_SAMPLES},
-    profiles::{EnrollmentClip, PitchBand, ProfileLabel, Profiles, UnknownReason, SAMPLE_RATE},
+    profiles::{
+        EnrollmentClip, PitchBand, ProfileConfig, ProfileLabel, Profiles, UnknownReason,
+        SAMPLE_RATE,
+    },
 };
 use serde::{Deserialize, Serialize};
 use tauri::ipc::{InvokeBody, Request};
@@ -124,13 +127,21 @@ pub fn init<R: Runtime>(app: &tauri::App<R>) -> Result<(), Box<dyn std::error::E
         }
     };
     let owner_record = match owner_record {
-        Some(record) => match profiles.restore_owner(&record.name, record.centroid.clone()) {
-            Ok(()) => Some(record),
-            Err(error) => {
-                log::error!("Ignoring invalid speaker owner profile: {error}");
+        Some(record) => {
+            if let Err(error) = profiles.set_config(ProfileConfig::for_model(&record.model_sha256))
+            {
+                log::error!("Ignoring invalid speaker profile configuration: {error}");
                 None
+            } else {
+                match profiles.restore_owner(&record.name, record.centroid.clone()) {
+                    Ok(()) => Some(record),
+                    Err(error) => {
+                        log::error!("Ignoring invalid speaker owner profile: {error}");
+                        None
+                    }
+                }
             }
-        },
+        }
         None => None,
     };
 
@@ -345,6 +356,7 @@ impl SpeakerState {
             });
         }
         let mut profiles = inner.profiles.clone();
+        profiles.set_config(ProfileConfig::for_model(&model_hash))?;
         let total_voiced_ms = enrollment_clips
             .iter()
             .map(|clip| u64::from(clip.voiced_ms))
@@ -405,6 +417,9 @@ impl SpeakerState {
         if let Some(record) = inner.owner_record.as_ref() {
             require_owner_model_match(record, &model_hash)?;
         }
+        inner
+            .profiles
+            .set_config(ProfileConfig::for_model(&model_hash))?;
         let embedding = self
             .ensure_embedder(&mut inner, model_path.as_deref())?
             .embed(samples)?;

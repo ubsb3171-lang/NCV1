@@ -608,8 +608,13 @@ fn threshold_configs() -> Vec<ProfileConfig> {
                             continue;
                         }
                         for min_pairwise_cosine in pairwise {
+                            if other_match > candidate_match {
+                                continue;
+                            }
                             let config = ProfileConfig {
                                 owner_match,
+                                owner_match_short: Some(owner_match),
+                                owner_match_long: owner_match,
                                 owner_grey_zone_floor: owner_floor,
                                 other_match,
                                 candidate_match,
@@ -617,7 +622,9 @@ fn threshold_configs() -> Vec<ProfileConfig> {
                                 min_pairwise_cosine,
                                 ..ProfileConfig::default()
                             };
-                            configs.push(config);
+                            if config.validate().is_ok() {
+                                configs.push(config);
+                            }
                         }
                     }
                 }

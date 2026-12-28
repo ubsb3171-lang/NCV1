@@ -390,6 +390,57 @@ threshold. Proposed thresholds are based on a 1% FAR target and are not applied.
 The 2 s proposal is only a measured candidate; no threshold change is made
 until the owner approves it.
 
+## Q3 calibration (R1 & R3, UNVALIDATED)
+
+> **UNVALIDATED:** All calibrated Model A values below come from OpenSLR SLR80
+> (`my_mm_female`), which is clean, female-only read speech with one session per
+> speaker. Household members and children score higher against the owner than
+> unrelated adult SLR80 speakers. Every threshold below is **UNVALIDATED** until
+> measured against real owner, household, and noisy call recordings.
+
+### R1 channel-mismatch experiment
+
+Standalone `ffmpeg` CLI was unavailable on `PATH`, so `scripts/spk-spike/channel_mismatch.py`
+used PyAV (`av 15.1.0`, `libopus` in `webm` at 48 kHz mono, 128 kbps — Chromium/WebView2
+`MediaRecorder` default) plus alternating `±10 dB` gain (clipped to `[-1.0, 1.0]`) to
+imitate AGC across all 20 SLR80 speakers (5 enrollment clips, 24–25 test clips per speaker).
+
+| Clip mode | Condition      | Same-speaker mean | Same-speaker p5 | FRR at clean 1% FAR | Observed FAR |
+| --------- | -------------- | ----------------: | --------------: | ------------------: | -----------: |
+| 4 s cap   | clean/clean    |            0.8356 |          0.7569 |             0.0000% |      0.9915% |
+| 4 s cap   | degraded/clean |            0.8270 |          0.7446 |             0.0000% |      0.8543% |
+| 4 s cap   | clean/degraded |            0.8249 |          0.7271 |             0.0000% |      0.9176% |
+| full      | clean/clean    |            0.8622 |          0.7808 |             0.0000% |      0.9915% |
+| full      | degraded/clean |            0.8543 |          0.7698 |             0.0000% |      1.0231% |
+| full      | clean/degraded |            0.8516 |          0.7522 |             0.0000% |      0.9704% |
+
+Clean 1% FAR thresholds: `0.58112` (4 s cap) and `0.59044` (full). Opus-only (`0 dB`) lost
+`< 0.001` mean score; adding `±10 dB` reduced mean by `~0.008–0.011` and p5 by `~0.011–0.030`
+(`+10 dB` clipping accounted for most of the drop, raising 4 s FRR to `0.2004%`). Channel
+mismatch alone did not explain owner clips failing `0.80`, though keeping R2 PCM parity
+removes this variable.
+
+### R3 Model A `ProfileConfig::for_model` thresholds (UNVALIDATED)
+
+Selected via speaker-disjoint 2-fold evaluation (`profile_eval`) using the lowest
+threshold per bucket with held-out `FAR <= 1%` and `owner accept >= 95%` in both folds,
+plus data-derived percentiles for `other-*` / grey-zone rules:
+
+| Parameter                | Value (UNVALIDATED) | Data justification & trade-off                                                                                                             |
+| ------------------------ | ------------------: | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `min_classify_voiced_ms` |            2,000 ms | Below 2 s returns `Unknown(TooShort)` while still logging similarities.                                                                    |
+| `owner_match_short`      |              0.5391 | 2–4 s (`first_2s`): Fold 0 accept 99.20% [0.971, 0.998] / FAR 0.76%; Fold 1 accept 98.40% [0.960, 0.994] / FAR 0.98%.                      |
+| `owner_match_long`       |              0.5728 | >=4 s (`first_4s`, runtime cap 4 s): Fold 0 accept 100.0% [0.982, 1.000] / FAR 0.99%; Fold 1 accept 100.0% [0.983, 1.000] / FAR 0.77%.     |
+| `owner_grey_zone_floor`  |              0.4803 | 2 s impostor centroid-vs-test p95: 5.06% of 2 s (8.44% of 4 s) unrelated voices cannot become `other-N`; 0.00% of 4 s owner clips < floor. |
+| `grey_zone_floor`        |              0.4718 | 4 s different-speaker pairwise p95: 95.0% of 4 s (98.0% of 2 s) unrelated pairs pass to `Candidate` instead of stalling in `GreyZone`.     |
+| `other_match`            |              0.5460 | 4 s different-speaker pairwise p99 (1.0% false match at 4 s, ~0.3% at 2 s; below 4 s same-speaker p1 = 0.5756).                            |
+| `candidate_match`        |              0.5686 | 4 s different-speaker pairwise p99.5 (0.5% false promotion at 4 s; accepts ~99% of 4 s and ~63% of 2 s same-speaker pairs).                |
+| `refine_match`           |              0.8131 | 4 s same-speaker centroid-vs-test p25 (above 4 s impostor max 0.6648; updates owner centroid only on cleanest 75% of 4 s owner speech).    |
+
+Phantom-other counts (`Candidate` or `Other` on owner trials) with these thresholds:
+`first_2s`: 3/499 (3 `Candidate`, 0 `Other`; 2 are leading-silence clips at `-60` to `-72 dBFS` and 1 at `0.4258`);
+`first_4s`: 0/429; `full`: 0/429.
+
 ## M5 verification record
 
 The local `feat/spk-setup` branch contains the P1-P5 work and has not been
