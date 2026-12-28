@@ -261,6 +261,7 @@ describe('gesture store mouse activity tracking', () => {
     invokeTrustedPointerMove(listener!, 2402, 1700, 2, 0);
     expect(gestureStore.cursorSource).toBe('gesture');
 
+    const { x, y } = gestureStore.lastGesturePos;
     const untrustedMove = {
       isTrusted: false,
       pointerType: 'mouse',
