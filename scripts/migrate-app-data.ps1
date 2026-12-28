@@ -3,6 +3,7 @@ param(
     [string]$NewId = "com.moetechnologies.nova",
     [switch]$Apply,
     [switch]$Force,
+    [switch]$BackupExistingDest,
     [string]$SourceRoot = "",
     [string]$DestRoot = ""
 )
@@ -15,6 +16,10 @@ if ([string]::IsNullOrWhiteSpace($OldId) -or [string]::IsNullOrWhiteSpace($NewId
 if ($OldId -eq $NewId) {
     throw "OldId and NewId must differ ($OldId)."
 }
+if ($Force -and $BackupExistingDest) {
+    throw "Use either -Force or -BackupExistingDest, not both."
+}
+$stamp = Get-Date -Format "yyyyMMdd-HHmmss"
 
 # Refuse to run while Nova (app.exe, including pnpm tauri dev) is running.
 $runningApp = @(Get-Process -Name "app" -ErrorAction SilentlyContinue)
@@ -62,14 +67,19 @@ foreach ($pair in $pairs) {
     Write-Host "[$($pair.Label)] Source: $src ($($stats.Count) files, $($stats.Bytes) bytes)"
     Write-Host "[$($pair.Label)] Dest:   $dst"
 
+    $backup = $null
     if (Test-NonEmptyDir -Path $dst) {
-        if (-not $Force) {
-            throw "Destination already exists and is not empty: $dst. Re-run with -Force to copy only missing files without overwriting."
+        if ($BackupExistingDest) {
+            $backup = "$dst-empty-backup-$stamp"
+            Write-Host "[$($pair.Label)] Destination already exists (probably created by launching the new build first). It will be renamed to: $backup"
+        } elseif ($Force) {
+            Write-Host "[$($pair.Label)] Destination is non-empty; -Force enabled (existing files will not be overwritten; a half-created WebView2 profile can end up mixed, prefer -BackupExistingDest)."
+        } else {
+            throw "Destination already exists and is not empty: $dst. If you launched the new build before migrating, re-run with -BackupExistingDest (renames the new folder, deletes nothing). -Force only copies missing files and is not recommended for the WebView2 profile."
         }
-        Write-Host "[$($pair.Label)] Destination is non-empty; -Force enabled (existing files will not be overwritten)."
     }
 
-    $work += @{ Label = $pair.Label; Src = $src; Dst = $dst; Stats = $stats }
+    $work += @{ Label = $pair.Label; Src = $src; Dst = $dst; Backup = $backup; Stats = $stats }
 }
 
 if ($work.Count -eq 0) {
@@ -84,6 +94,13 @@ if (-not $Apply) {
 }
 
 foreach ($item in $work) {
+    if ($item.Backup) {
+        if (Test-Path -LiteralPath $item.Backup) {
+            throw "Backup folder already exists: $($item.Backup)"
+        }
+        Move-Item -LiteralPath $item.Dst -Destination $item.Backup
+        Write-Host "[$($item.Label)] Renamed existing destination to $($item.Backup)."
+    }
     New-Item -ItemType Directory -Force -Path $item.Dst | Out-Null
     $roboArgs = @($item.Src, $item.Dst, "/E", "/COPY:DAT", "/R:1", "/W:1", "/NFL", "/NDL")
     if ($Force -and (Test-NonEmptyDir -Path $item.Dst)) {
