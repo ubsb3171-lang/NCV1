@@ -1594,7 +1594,7 @@ describe('VoiceCall with Silero VAD', () => {
       finishTurn();
     });
 
-    it('falls back to classic barge-in when STT is not Live, instead of dropping the interruption', async () => {
+    it('keeps smart barge-in for cloud STT instead of silently falling back to classic', async () => {
       await startSmartCall();
       voiceSettings.setSttMode('cloud');
       h.ttsMock.stop.mockClear();
@@ -1603,7 +1603,7 @@ describe('VoiceCall with Silero VAD', () => {
       await settle();
 
       expect(shadows).toHaveLength(0);
-      expect(h.ttsMock.stop).toHaveBeenCalled();
+      expect(h.ttsMock.stop).not.toHaveBeenCalled();
       finishTurn();
     });
 

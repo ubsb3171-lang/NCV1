@@ -97,10 +97,19 @@
     {/each}
   </div>
 
+  <label class="cloud-toggle">
+    <input
+      type="checkbox"
+      checked={voiceSettings.allowCloudStt}
+      onchange={(event) => voiceSettings.setAllowCloudStt(event.currentTarget.checked)}
+    />
+    <span>Allow cloud STT</span>
+  </label>
+
   {#if voiceSettings.sttMode === 'live'}
     <p class="mode-note">
-      Live က ပုံမှန်သုံးမည့် STT ဖြစ်သည်။ မရလျှင် Cloud၊ ထို့နောက် Local STT သို့ အလိုအလျောက် ပြောင်းသုံးမည်။
-      အသံကို Google သို့ ပို့သည်။
+      The selected provider is tried first, then Live, Cloud, and Local are used as fallbacks. When
+      Allow cloud STT is off, only Local runs. Cloud audio is sent to Google.
     </p>
     <button class="test-button" type="button" disabled={testingLive} onclick={testLiveStt}>
       {testingLive ? 'Live စမ်းသပ်နေသည်…' : 'Live မိုက်ခရိုဖုန်း စမ်းရန်'}
@@ -110,11 +119,12 @@
     {/if}
   {:else if voiceSettings.sttMode === 'local'}
     <p class="mode-note">
-      Moe STT runs on this computer. Only the text of what you said is sent to Gemini for the reply.
+      Local (moe_stt_r1) is tried first, then the remaining providers follow. Cloud audio is sent to
+      Google when enabled.
     </p>
   {:else}
     <p class="mode-note">
-      Your audio is sent to Gemini to be turned into text. On desktop, Local takes over if that fails.
+      Cloud is tried first, then Live and Local follow. Cloud audio is sent to Google when enabled.
     </p>
   {/if}
 </div>

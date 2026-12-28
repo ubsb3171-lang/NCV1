@@ -63,10 +63,10 @@ describe('BargeInPolicy', () => {
 });
 
 describe('effectiveBargeInMode', () => {
-  it('uses smart only with Live STT', () => {
+  it('returns the explicit barge-in setting for every STT mode', () => {
     expect(effectiveBargeInMode('smart', 'live')).toBe('smart');
-    expect(effectiveBargeInMode('smart', 'cloud')).toBe('classic');
-    expect(effectiveBargeInMode('smart', 'local')).toBe('classic');
+    expect(effectiveBargeInMode('smart', 'cloud')).toBe('smart');
+    expect(effectiveBargeInMode('smart', 'local')).toBe('smart');
     expect(effectiveBargeInMode('classic', 'live')).toBe('classic');
   });
 });
