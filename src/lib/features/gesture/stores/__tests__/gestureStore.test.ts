@@ -254,7 +254,6 @@ describe('gesture store mouse activity tracking', () => {
     const addEventListener = vi.spyOn(window, 'addEventListener');
     const worker = startMockGesture();
     sendLandmarks(worker, [createHandLandmarks(0.4)]);
-    const { x, y } = gestureStore.lastGesturePos;
     const listener = addEventListener.mock.calls.find(([type]) => type === 'pointermove')?.[1];
     expect(listener).toBeDefined();
 
@@ -278,7 +277,6 @@ describe('gesture store mouse activity tracking', () => {
     const addEventListener = vi.spyOn(window, 'addEventListener');
     const worker = startMockGesture();
     sendLandmarks(worker, [createHandLandmarks(0.4)]);
-    const { x, y } = gestureStore.lastGesturePos;
     const listener = addEventListener.mock.calls.find(([type]) => type === 'pointermove')?.[1];
     expect(listener).toBeDefined();
 
@@ -334,7 +332,6 @@ describe('gesture store mouse activity tracking', () => {
     const addEventListener = vi.spyOn(window, 'addEventListener');
     const worker = startMockGesture();
     sendLandmarks(worker, [createHandLandmarks(0.4)]);
-    const { x, y } = gestureStore.lastGesturePos;
     const listener = addEventListener.mock.calls.find(([type]) => type === 'pointermove')?.[1];
     expect(listener).toBeDefined();
     const mouseLeave = vi.fn();

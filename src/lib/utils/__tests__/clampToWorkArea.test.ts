@@ -2,7 +2,6 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import {
   clampToWorkArea,
   clampTranslate,
-  getTopBoundary,
   EDGE_MARGIN,
   type WorkAreaRect,
 } from '../clampToWorkArea';

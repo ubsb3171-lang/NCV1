@@ -126,10 +126,3 @@ function distToRect(px: number, py: number, rect: DOMRect): number {
   const clampedY = Math.max(rect.top, Math.min(rect.bottom, py));
   return Math.hypot(px - clampedX, py - clampedY);
 }
-
-/** Returns the distance from point (px, py) to the CENTER of rect. */
-function distToCenter(px: number, py: number, rect: DOMRect): number {
-  const cx = (rect.left + rect.right) / 2;
-  const cy = (rect.top + rect.bottom) / 2;
-  return Math.hypot(px - cx, py - cy);
-}

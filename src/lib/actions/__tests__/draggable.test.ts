@@ -218,7 +218,7 @@ describe('draggable – titlebar clamp', () => {
     pointerup(50, 5);
 
     expect(onEnd).toHaveBeenCalledOnce();
-    const [x, y] = onEnd.mock.calls[0];
+    const [, y] = onEnd.mock.calls[0];
     // y must be clamped to >= 32
     expect(y).toBeGreaterThanOrEqual(32);
 

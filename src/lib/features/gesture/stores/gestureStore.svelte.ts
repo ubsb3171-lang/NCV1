@@ -19,7 +19,6 @@ import { findScrollableTargetAtPoint, scrollElementVertically } from '../utils/s
 import { isTrustedMousePointerMove } from '../utils/trackCursorMousePosition';
 import {
   getActiveRegionMargins,
-  isHandNearFrameEdge,
   isHandNearFrameEdgeHysteresis,
   mapToActiveRegion,
   marginsFromCalibrationCorners,

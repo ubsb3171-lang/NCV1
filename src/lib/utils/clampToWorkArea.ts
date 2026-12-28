@@ -34,7 +34,6 @@ export function clampToWorkArea(
 ): { left: number; top: number } {
   const tb = topBoundary ?? getTopBoundary();
   const vw = typeof window !== 'undefined' ? window.innerWidth : 1920;
-  const vh = typeof window !== 'undefined' ? window.innerHeight : 1080;
 
   // Top: element top must be >= tb (never under the bar)
   const top = Math.max(tb, proposed.top);
@@ -70,7 +69,6 @@ export function clampTranslate(
   // We want screenTop >= topBoundary => ty >= topBoundary - nodeRect.top
   const tb = topBoundary ?? getTopBoundary();
   const vw = typeof window !== 'undefined' ? window.innerWidth : 1920;
-  const vh = typeof window !== 'undefined' ? window.innerHeight : 1080;
 
   const minTy = tb - nodeRect.top;
   const clampedTy = Math.max(minTy, ty);
