@@ -26,12 +26,14 @@ test('settings opens to Keys / Phone and navigates with a back arrow', async ({ 
   await expect(card.getByRole('button', { name: /^TTS/ })).toBeVisible();
   await expect(card.getByRole('button', { name: /^Model/ })).toBeVisible();
 
-  // STT -> Cloud / Local, Local is the default and the choice sticks
+  // STT -> Live / Cloud / Local, Live is the default and the choice sticks
   await card.getByRole('button', { name: /^STT/ }).click();
+  const live = card.getByRole('button', { name: 'Live', exact: true });
   const local = card.getByRole('button', { name: 'Local', exact: true });
   const cloud = card.getByRole('button', { name: 'Cloud', exact: true });
-  await expect(local).toHaveAttribute('aria-pressed', 'true');
+  await expect(live).toHaveAttribute('aria-pressed', 'true');
   await expect(cloud).toHaveAttribute('aria-pressed', 'false');
+  await expect(local).toHaveAttribute('aria-pressed', 'false');
   await cloud.click();
   await expect(cloud).toHaveAttribute('aria-pressed', 'true');
   await expect(card.getByText('Your audio is sent to Gemini')).toBeVisible();
