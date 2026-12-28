@@ -13,6 +13,22 @@ export interface PcmCaptureSession {
   stop: () => Promise<Float32Array>;
 }
 
+export function buildCaptureConstraints(options: {
+  autoGainControl: boolean;
+  deviceId?: string;
+}): MediaTrackConstraints {
+  const constraints: MediaTrackConstraints = {
+    echoCancellation: true,
+    noiseSuppression: true,
+    autoGainControl: options.autoGainControl,
+    sampleRate: TARGET_SAMPLE_RATE,
+  };
+  if (options.deviceId) {
+    constraints.deviceId = { exact: options.deviceId };
+  }
+  return constraints;
+}
+
 /**
  * Captures mono 16 kHz Float32Array PCM using the same getUserMedia constraints,
  * AudioWorklet (/worklets/capture.js) + ScriptProcessor fallback, and resamplePcm
@@ -24,15 +40,7 @@ export async function startPcmCapture(options: PcmCaptureOptions): Promise<PcmCa
   }
 
   const context = new AudioContext({ sampleRate: TARGET_SAMPLE_RATE });
-  const constraints: MediaTrackConstraints = {
-    echoCancellation: true,
-    noiseSuppression: true,
-    autoGainControl: options.autoGainControl,
-    sampleRate: TARGET_SAMPLE_RATE,
-  };
-  if (options.deviceId) {
-    constraints.deviceId = { exact: options.deviceId };
-  }
+  const constraints = buildCaptureConstraints(options);
 
   let stream: MediaStream | null = null;
   let source: MediaStreamAudioSourceNode | null = null;

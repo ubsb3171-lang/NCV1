@@ -1,5 +1,23 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { startPcmCapture } from '../pcmCapture';
+import { buildCaptureConstraints, startPcmCapture } from '../pcmCapture';
+
+describe('buildCaptureConstraints', () => {
+  it('builds consistent 16 kHz mono capture constraints with optional deviceId', () => {
+    expect(buildCaptureConstraints({ autoGainControl: true })).toEqual({
+      echoCancellation: true,
+      noiseSuppression: true,
+      autoGainControl: true,
+      sampleRate: 16_000,
+    });
+    expect(buildCaptureConstraints({ autoGainControl: false, deviceId: 'mic-2' })).toEqual({
+      echoCancellation: true,
+      noiseSuppression: true,
+      autoGainControl: false,
+      sampleRate: 16_000,
+      deviceId: { exact: 'mic-2' },
+    });
+  });
+});
 
 describe('startPcmCapture', () => {
   afterEach(() => {
