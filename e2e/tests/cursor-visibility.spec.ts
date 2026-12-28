@@ -96,17 +96,17 @@ test('unifies the OS and gesture cursor without overriding native UI cursor type
     x: dockBox!.x + dockBox!.width / 2,
     y: dockBox!.y + dockBox!.height / 2,
   };
-  expect((await readCursorAt(dockPoint.x, dockPoint.y)).element).toBe('pointer');
+  expect((await readCursorAt(dockPoint.x, dockPoint.y)).element).toContain('url(');
 
   const hub = page.getByRole('button', { name: 'AETHER Control Hub' });
   const hubBox = await hub.boundingBox();
   expect(hubBox).not.toBeNull();
   expect(
     (await readCursorAt(hubBox!.x + hubBox!.width / 2, hubBox!.y + hubBox!.height / 2)).element,
-  ).toBe('pointer');
+  ).toContain('url(');
 
   await dockButton.click();
-  const chatInput = page.getByPlaceholder('Type command...');
+  const chatInput = page.locator('.chat-window-wrapper textarea:not(.compact-mirror)');
   await expect(chatInput).toBeVisible();
   const chatBox = await chatInput.boundingBox();
   expect(chatBox).not.toBeNull();
@@ -116,8 +116,54 @@ test('unifies the OS and gesture cursor without overriding native UI cursor type
   };
   expect((await readCursorAt(chatPoint.x, chatPoint.y)).element).toBe('text');
 
+  // Verify cursor policy across representative elements under mouse vs gesture.
+  await page.evaluate(() => {
+    const probe = document.createElement('div');
+    probe.id = 'cursor-policy-probe';
+    probe.style.cssText = 'position:fixed;top:16px;left:16px;z-index:99999;display:flex;gap:4px;';
+    probe.innerHTML = `
+      <button type="button" data-probe="button">Btn</button>
+      <a href="#probe" data-probe="link">Link</a>
+      <select data-probe="select"><option>A</option></select>
+      <input type="text" value="abc" data-probe="text-input" />
+      <textarea data-probe="textarea">abc</textarea>
+      <div contenteditable="true" data-probe="contenteditable">abc</div>
+      <input type="checkbox" data-probe="checkbox" />
+      <div data-probe="plain">Plain</div>
+    `;
+    document.body.appendChild(probe);
+  });
+
+  const readProbeCursors = async () =>
+    page.evaluate(() => {
+      const read = (sel: string) => {
+        const el = document.querySelector(`[data-probe="${sel}"]`);
+        return el ? getComputedStyle(el).cursor : 'missing';
+      };
+      return {
+        button: read('button'),
+        link: read('link'),
+        select: read('select'),
+        textInput: read('text-input'),
+        textarea: read('textarea'),
+        contenteditable: read('contenteditable'),
+        checkbox: read('checkbox'),
+        plain: read('plain'),
+      };
+    });
+
+  const mouseProbe = await readProbeCursors();
+  expect(mouseProbe.button).toContain('url(');
+  expect(mouseProbe.link).toContain('url(');
+  expect(mouseProbe.select).toContain('url(');
+  expect(mouseProbe.textInput).toBe('text');
+  expect(mouseProbe.textarea).toBe('text');
+  expect(mouseProbe.contenteditable).toBe('text');
+  expect(mouseProbe.checkbox).toContain('url(');
+  expect(mouseProbe.plain).toContain('url(');
+
   await page.mouse.move(dockPoint.x, dockPoint.y);
-  expect((await readCursorAt(dockPoint.x, dockPoint.y)).element).toBe('pointer');
+  expect((await readCursorAt(dockPoint.x, dockPoint.y)).element).toContain('url(');
 
   const handButton = page.getByRole('button', { name: 'Hand' });
   await handButton.click();
@@ -131,6 +177,19 @@ test('unifies the OS and gesture cursor without overriding native UI cursor type
   expect((await readCursorAt(10, 100)).element).toBe('none');
   expect((await readCursorAt(dockPoint.x, dockPoint.y)).element).toBe('none');
   expect((await readCursorAt(chatPoint.x, chatPoint.y)).element).toBe('none');
+
+  const gestureProbe = await readProbeCursors();
+  expect(gestureProbe).toEqual({
+    button: 'none',
+    link: 'none',
+    select: 'none',
+    textInput: 'none',
+    textarea: 'none',
+    contenteditable: 'none',
+    checkbox: 'none',
+    plain: 'none',
+  });
+  await page.evaluate(() => document.getElementById('cursor-policy-probe')?.remove());
 
   const gesturePosition = await page.locator('.cursor-arrow').evaluate((arrow) => ({
     x: Number.parseFloat((arrow as HTMLElement).style.getPropertyValue('--x')),
