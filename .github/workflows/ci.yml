@@ -99,8 +99,25 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libasound2-dev
 
+      # Pinned to match rust-gates.
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.93.1
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Create placeholder bundle resources (models are gitignored)
+        run: |
+          mkdir -p src-tauri/resources/models/stt src-tauri/resources/models/tts
+          echo "placeholder" > src-tauri/resources/models/stt/ci-placeholder.txt
+          echo "placeholder" > src-tauri/resources/models/tts/ci-placeholder.txt
+
       - name: Build Tauri app
-        run: pnpm tauri build
+        run: pnpm tauri build --no-bundle
 
   rust-gates:
     runs-on: windows-latest
