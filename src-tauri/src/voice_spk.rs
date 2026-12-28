@@ -221,10 +221,9 @@ impl SpeakerState {
         let owner_record = inner.owner_record.as_ref();
         let needs_reenroll =
             owner_record.is_some_and(|owner| owner_needs_reenroll(owner, hash.as_deref()));
-        let capture_mismatch = match (owner_record.and_then(|o| o.capture_profile.as_ref()), current_agc) {
-            (Some(profile), Some(agc)) => profile.agc != agc,
-            _ => false,
-        };
+        let capture_mismatch = owner_record
+            .and_then(|owner| owner.capture_profile.as_ref())
+            .is_some_and(|profile| capture_profile_mismatch(profile, current_agc));
         Ok(SpeakerStatus {
             model_installed,
             model_sha256: hash,
@@ -376,10 +375,7 @@ impl SpeakerState {
                 .duration_since(UNIX_EPOCH)
                 .map_err(|error| error.to_string())?
                 .as_millis(),
-            capture_profile: capture_agc.map(|agc| CaptureProfile {
-                schema_version: CAPTURE_PROFILE_SCHEMA_VERSION,
-                agc,
-            }),
+            capture_profile: capture_profile_for(capture_agc),
         };
         write_owner_record(&self.owner_path, &record)?;
         inner.profiles = profiles;
@@ -494,21 +490,19 @@ pub async fn spk_enroll(
     let name = percent_decode_header(name)?;
     let metadata_text = required_header(&request, "x-spk-clips")?;
     let metadata: Vec<EnrollmentClipMetadata> = parse_header_json(metadata_text)?;
-    let capture_agc = match request
-        .headers()
-        .get("x-spk-capture-agc")
-        .and_then(|value| value.to_str().ok())
-    {
-        Some("true") => Some(true),
-        Some("false") => Some(false),
-        Some(_) => return Err("x-spk-capture-agc must be true or false".into()),
-        None => None,
-    };
+    let capture_agc = parse_capture_agc_header(
+        request
+            .headers()
+            .get("x-spk-capture-agc")
+            .map(|value| value.to_str().unwrap_or("")),
+    )?;
     let body = bytes.to_vec();
     let state = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || state.enroll_sync(&name, &metadata, &body, capture_agc))
-        .await
-        .map_err(|error| error.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        state.enroll_sync(&name, &metadata, &body, capture_agc)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -702,6 +696,28 @@ fn pitch_band_name(band: PitchBand) -> &'static str {
         PitchBand::Low => "Low",
         PitchBand::Mid => "Mid",
         PitchBand::High => "High",
+    }
+}
+
+fn capture_profile_for(capture_agc: Option<bool>) -> Option<CaptureProfile> {
+    capture_agc.map(|agc| CaptureProfile {
+        schema_version: CAPTURE_PROFILE_SCHEMA_VERSION,
+        agc,
+    })
+}
+
+/// A mismatch is only reported when both the enrolment settings and the current call
+/// setting are known; an old `owner.json` without `captureProfile` is treated as unknown.
+fn capture_profile_mismatch(profile: &CaptureProfile, current_agc: Option<bool>) -> bool {
+    current_agc.is_some_and(|agc| profile.agc != agc)
+}
+
+fn parse_capture_agc_header(value: Option<&str>) -> Result<Option<bool>, String> {
+    match value {
+        None => Ok(None),
+        Some("true") => Ok(Some(true)),
+        Some("false") => Ok(Some(false)),
+        Some(_) => Err("x-spk-capture-agc must be true or false".into()),
     }
 }
 
@@ -1290,5 +1306,73 @@ mod tests {
                 "latencyMs": 0.0
             })
         );
+    }
+
+    #[test]
+    fn owner_record_without_capture_profile_loads_as_unknown() {
+        let directory = temporary_directory();
+        let path = directory.join(OWNER_FILE);
+        let json = format!(
+            r#"{{"schemaVersion":1,"name":"owner-parker","centroid":[0.6,0.8],"modelSha256":"{}","createdAtUnixMs":123}}"#,
+            "a".repeat(64)
+        );
+        fs::write(&path, json).unwrap();
+        let loaded = load_owner_record(&path).unwrap().unwrap();
+        assert!(loaded.capture_profile.is_none());
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn capture_profile_serialises_in_camel_case_and_round_trips() {
+        let directory = temporary_directory();
+        let path = directory.join(OWNER_FILE);
+        let mut record = test_record(&"a".repeat(64));
+        record.capture_profile = capture_profile_for(Some(false));
+        write_owner_record(&path, &record).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains(r#""captureProfile""#));
+        assert!(text.contains(r#""schemaVersion""#));
+        assert!(text.contains(r#""agc""#));
+        let loaded = load_owner_record(&path).unwrap().unwrap();
+        assert_eq!(
+            loaded.capture_profile,
+            Some(CaptureProfile {
+                schema_version: CAPTURE_PROFILE_SCHEMA_VERSION,
+                agc: false,
+            })
+        );
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn status_reports_capture_mismatch_only_when_both_settings_are_known() {
+        let directory = temporary_directory();
+        let state = test_state(&directory, None);
+        assert!(!state.status_sync(Some(true)).unwrap().capture_mismatch);
+        state
+            .inner
+            .lock()
+            .unwrap()
+            .owner_record
+            .as_mut()
+            .unwrap()
+            .capture_profile = capture_profile_for(Some(false));
+        assert!(state.status_sync(Some(true)).unwrap().capture_mismatch);
+        assert!(!state.status_sync(Some(false)).unwrap().capture_mismatch);
+        assert!(!state.status_sync(None).unwrap().capture_mismatch);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn capture_agc_header_accepts_true_false_absent_and_rejects_the_rest() {
+        assert_eq!(parse_capture_agc_header(None).unwrap(), None);
+        assert_eq!(parse_capture_agc_header(Some("true")).unwrap(), Some(true));
+        assert_eq!(
+            parse_capture_agc_header(Some("false")).unwrap(),
+            Some(false)
+        );
+        assert!(parse_capture_agc_header(Some("1")).is_err());
+        assert!(parse_capture_agc_header(Some("")).is_err());
+        assert!(parse_capture_agc_header(Some("TRUE")).is_err());
     }
 }
