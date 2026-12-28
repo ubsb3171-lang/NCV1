@@ -881,6 +881,7 @@ mod tests {
             centroid: vec![0.6, 0.8],
             model_sha256: model_sha256.into(),
             created_at_unix_ms: 123,
+            capture_profile: None,
         }
     }
 
@@ -996,7 +997,7 @@ mod tests {
         let model_path = directory.join("model.onnx");
         fs::write(&model_path, b"test file; status checks path and gate only").unwrap();
         let state = test_state(&directory, Some(model_path.clone()));
-        let status = state.status_sync().unwrap();
+        let status = state.status_sync(None).unwrap();
         let hash = moe_spk::embedder::model_sha256(&model_path).unwrap();
         let expected_installed = moe_spk::embedder::check_model_ship_gate(
             &hash,
@@ -1016,7 +1017,7 @@ mod tests {
     fn status_keeps_owner_details_without_a_model_and_does_not_load() {
         let directory = temporary_directory();
         let state = test_state(&directory, None);
-        let status = state.status_sync().unwrap();
+        let status = state.status_sync(None).unwrap();
         assert!(!status.model_installed);
         assert!(status.model_sha256.is_none());
         assert!(status.owner_enrolled);
@@ -1134,7 +1135,7 @@ mod tests {
             })),
             model_hash_cache: Arc::default(),
         };
-        let status = state.status_sync().unwrap();
+        let status = state.status_sync(None).unwrap();
         assert!(!status.model_installed);
         assert!(status.model_sha256.is_none());
         assert!(!status.owner_enrolled);
@@ -1169,7 +1170,7 @@ mod tests {
 
         let resolved = state.resolve_model_path().unwrap();
         assert_eq!(resolved, Some(bundled_model.clone()));
-        let status = state.status_sync().unwrap();
+        let status = state.status_sync(None).unwrap();
         let hash = moe_spk::embedder::model_sha256(&bundled_model).unwrap();
         assert_eq!(status.model_sha256.as_deref(), Some(hash.as_str()));
         fs::remove_dir_all(directory).unwrap();
