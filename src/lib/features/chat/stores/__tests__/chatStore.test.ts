@@ -67,6 +67,24 @@ describe('ChatStore', () => {
       await promise;
     });
 
+    it('stores pasted content separately and sends the combined content to the model', async () => {
+      vi.mocked(chatService.sendMessageStream).mockResolvedValueOnce(undefined);
+
+      await chatState.sendMessage('Typed prompt', ['pasted one', 'pasted two']);
+
+      expect(chatState.messages[0]).toMatchObject({
+        type: 'user',
+        text: 'Typed prompt',
+        pastes: ['pasted one', 'pasted two'],
+      });
+      expect(chatService.sendMessageStream).toHaveBeenCalledWith(
+        'Typed prompt\n\npasted one\npasted two',
+        expect.any(Function),
+        [],
+        expect.objectContaining({ signal: expect.any(AbortSignal) }),
+      );
+    });
+
     it('should not send an empty or whitespace-only message', async () => {
       await chatState.sendMessage('   ');
 
@@ -221,12 +239,12 @@ describe('ChatStore', () => {
         .mockImplementationOnce(async (_input, onChunk) => onChunk('first answer'))
         .mockImplementationOnce(async (_input, onChunk) => onChunk('retried answer'));
 
-      await chatState.sendMessage('Retry this');
+      await chatState.sendMessage('Retry this', ['source excerpt']);
       await chatState.retryLastAnswer();
 
       expect(chatService.sendMessageStream).toHaveBeenNthCalledWith(
         2,
-        'Retry this',
+        'Retry this\n\nsource excerpt',
         expect.any(Function),
         [],
         expect.objectContaining({ signal: expect.any(AbortSignal) }),
@@ -258,6 +276,21 @@ describe('ChatStore', () => {
         { role: 'assistant', text: 'completed response' },
         { role: 'user', text: 'stopped prompt' },
         { role: 'assistant', text: 'stopped partial' },
+      ]);
+    });
+
+    it('includes separated paste text in conversation history', async () => {
+      chatState.messages = [
+        { type: 'user', text: 'typed', pastes: ['pasted content'] },
+        { type: 'assistant', text: 'answer' },
+      ];
+      vi.mocked(chatService.sendMessageStream).mockResolvedValueOnce(undefined);
+
+      await chatState.sendMessage('next prompt');
+
+      expect(vi.mocked(chatService.sendMessageStream).mock.calls[0][2]).toEqual([
+        { role: 'user', text: 'typed\n\npasted content' },
+        { role: 'assistant', text: 'answer' },
       ]);
     });
 

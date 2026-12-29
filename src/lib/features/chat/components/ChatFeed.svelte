@@ -4,6 +4,7 @@
   import MarkdownRenderer from './MarkdownRenderer.svelte';
   import { chatState } from '$lib/features/chat/stores/chatStore.svelte';
   import { uiState } from '$lib/stores/uiStore.svelte';
+  import { getCombinedUserText } from '$lib/features/chat/messageContent';
 
   let { messages, isLoading }: { messages: ChatMessage[]; isLoading: boolean } = $props();
 
@@ -157,13 +158,13 @@
         <div class="msg-block user-block">
           <div class="user-msg">
             <span class="label">You:</span>
-            <span class="user-text">{msg.text}</span>
+            <span class="user-text">{getCombinedUserText(msg)}</span>
           </div>
           <div class="msg-actions user-actions">
             <button
               class="action-btn gesture-hoverable"
               class:copied={copiedIdx === i}
-              onclick={() => copyText(msg.text, i)}
+              onclick={() => copyText(getCombinedUserText(msg), i)}
               title="Copy message"
               aria-label="Copy message"
             >

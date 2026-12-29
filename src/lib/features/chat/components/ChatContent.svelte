@@ -11,13 +11,10 @@
   let contentEl = $state<HTMLDivElement | null>(null);
   let previewCloseButton = $state<HTMLButtonElement | null>(null);
 
-  function sendMessage(pastedText: string | null) {
+  function sendMessage(typedText: string, pastedTexts: string[]) {
     if (chatState.isLoading) return;
-    const message = [inputValue.trim(), pastedText?.trim() ? pastedText : '']
-      .filter(Boolean)
-      .join('\n\n');
-    if (!message) return;
-    chatState.sendMessage(message);
+    if (!typedText.trim() && !pastedTexts.some((text) => text.trim())) return;
+    chatState.sendMessage(typedText, pastedTexts);
     inputValue = '';
   }
 

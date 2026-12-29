@@ -12,7 +12,7 @@
   let { inputValue, isLoading, onSend, onInputChange, onStop, onOpenPaste } = $props<{
     inputValue: string;
     isLoading: boolean;
-    onSend: (pastedText: string | null) => void;
+    onSend: (typedText: string, pastedTexts: string[]) => void;
     onInputChange: (value: string) => void;
     onStop: () => void;
     onOpenPaste: (text: string) => void;
@@ -278,9 +278,9 @@
 
   function handleSend() {
     if (isLoading) return;
-    const pastedText = pastedAttachments.map((attachment) => attachment.text).join('\n');
-    if (!inputValue.trim() && !pastedText.trim()) return;
-    onSend(pastedText || null);
+    const pastedTexts = pastedAttachments.map((attachment) => attachment.text);
+    if (!inputValue.trim() && !pastedTexts.some((text) => text.trim())) return;
+    onSend(inputValue, pastedTexts);
     pastedAttachments = [];
     pasteEditUndo = null;
     conversionNotice = null;

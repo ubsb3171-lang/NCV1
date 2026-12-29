@@ -2,6 +2,7 @@
 import type { ChatMessage } from '$lib/types';
 import { chatService } from '$lib/features/chat/services/chatService';
 import { getChatErrorMessage } from '$lib/features/chat/messages';
+import { combineUserText, getCombinedUserText } from '$lib/features/chat/messageContent';
 
 type ConversationTurn = { role: 'user' | 'assistant'; text: string };
 
@@ -35,10 +36,19 @@ class ChatStore {
    * Send a user message and stream the AI response.
    * Each chunk updates the last assistant message reactively.
    */
-  async sendMessage(userInput: string) {
-    if (!userInput.trim() || this.isLoading) return;
+  async sendMessage(typedText: string, pastes: string[] = []) {
+    const userInput = combineUserText(typedText, pastes);
+    if (!userInput || this.isLoading) return;
 
-    this.messages = [...this.messages, { type: 'user', text: userInput, timestamp: Date.now() }];
+    this.messages = [
+      ...this.messages,
+      {
+        type: 'user',
+        text: typedText,
+        ...(pastes.length > 0 ? { pastes: [...pastes] } : {}),
+        timestamp: Date.now(),
+      },
+    ];
     const assistantIndex = this.messages.length;
     this.messages = [...this.messages, { type: 'assistant', text: '', timestamp: Date.now() }];
     await this.generateResponse(
@@ -79,7 +89,7 @@ class ChatStore {
 
     this.error = null;
     await this.generateResponse(
-      this.messages[userIndex].text,
+      getCombinedUserText(this.messages[userIndex]),
       assistantIndex,
       this.buildConversationHistory(userIndex),
     );
@@ -206,7 +216,8 @@ class ChatStore {
     for (let index = 0; index < beforeIndex; index++) {
       const message = this.messages[index];
       if (message.type === 'user') {
-        unansweredUser = message.text.trim() ? message.text : null;
+        const userText = getCombinedUserText(message);
+        unansweredUser = userText || null;
         continue;
       }
       if (message.type !== 'assistant' || unansweredUser === null) continue;
