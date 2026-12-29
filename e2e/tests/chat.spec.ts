@@ -297,6 +297,56 @@ test.describe('Chat Feature', () => {
     await expect(dialog).toHaveCount(0);
   });
 
+  test('sent pastes render as scrollable chips above a typed message bubble', async ({ page }) => {
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Chat' }).click();
+
+    const chatWindow = page.locator('.chat-window-wrapper');
+    const textarea = chatWindow.locator('.composer-controls > textarea:not(.compact-mirror)');
+    const pastedText = Array.from({ length: 5 }, (_, index) => `Source line ${index + 1}`).join(
+      '\n',
+    );
+    await textarea.fill('Question');
+
+    for (let index = 0; index < 5; index += 1) {
+      await textarea.evaluate((element, text) => {
+        const clipboardData = new DataTransfer();
+        clipboardData.setData('text/plain', text);
+        element.dispatchEvent(
+          new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }),
+        );
+      }, pastedText);
+    }
+
+    await chatWindow.getByRole('button', { name: 'Send message' }).click();
+    const userBlock = chatWindow.locator('.user-block').last();
+    const chips = userBlock.locator('.sent-paste-chip');
+    await expect(chips).toHaveCount(5);
+    await expect(userBlock.locator('.user-text')).toHaveText('Question');
+
+    const layout = await userBlock.evaluate((block) => {
+      const chipList = block.querySelector('.sent-paste-list');
+      const bubble = block.querySelector('.user-msg');
+      return {
+        chipsBeforeBubble: Boolean(
+          chipList &&
+          bubble &&
+          chipList.compareDocumentPosition(bubble) & Node.DOCUMENT_POSITION_FOLLOWING,
+        ),
+        overflowsHorizontally: Boolean(chipList && chipList.scrollWidth > chipList.clientWidth),
+        bubbleTextAlign: bubble ? getComputedStyle(bubble).textAlign : '',
+        bubbleMaxWidth: bubble ? getComputedStyle(bubble).maxWidth : '',
+      };
+    });
+    expect(layout.chipsBeforeBubble).toBe(true);
+    expect(layout.overflowsHorizontally).toBe(true);
+    expect(layout.bubbleTextAlign).toBe('left');
+    expect(layout.bubbleMaxWidth).toBe('85%');
+
+    await chips.first().click();
+    await expect(chatWindow.getByRole('dialog')).toContainText(pastedText);
+  });
+
   test('converts only confident pasted Myanmar lines and lets the user restore Zawgyi', async ({
     page,
   }) => {

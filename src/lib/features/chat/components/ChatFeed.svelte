@@ -6,7 +6,15 @@
   import { uiState } from '$lib/stores/uiStore.svelte';
   import { getCombinedUserText } from '$lib/features/chat/messageContent';
 
-  let { messages, isLoading }: { messages: ChatMessage[]; isLoading: boolean } = $props();
+  let {
+    messages,
+    isLoading,
+    onOpenPaste = () => {},
+  }: {
+    messages: ChatMessage[];
+    isLoading: boolean;
+    onOpenPaste?: (text: string) => void;
+  } = $props();
 
   let feedEl = $state<HTMLDivElement | null>(null);
   let userScrolledUp = $state(false);
@@ -156,10 +164,31 @@
         </div>
       {:else}
         <div class="msg-block user-block">
-          <div class="user-msg">
-            <span class="label">You:</span>
-            <span class="user-text">{getCombinedUserText(msg)}</span>
-          </div>
+          {#if msg.pastes?.length}
+            <div class="sent-paste-list" aria-label="Pasted text">
+              {#each msg.pastes as paste, pasteIndex}
+                <button
+                  class="sent-paste-chip"
+                  type="button"
+                  aria-label="Open pasted text {pasteIndex + 1}"
+                  onclick={() => onOpenPaste(paste)}
+                >
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
+                    <path d="M7 3h7l5 5v13H7z" />
+                    <path d="M14 3v6h5M9 14h8M9 17h8" />
+                  </svg>
+                  <span class="sent-paste-type">TXT</span>
+                  <span class="sent-paste-name">Pasted text</span>
+                </button>
+              {/each}
+            </div>
+          {/if}
+          {#if msg.text.trim()}
+            <div class="user-msg">
+              <span class="label">You:</span>
+              <span class="user-text">{msg.text}</span>
+            </div>
+          {/if}
           <div class="msg-actions user-actions">
             <button
               class="action-btn gesture-hoverable"
@@ -411,8 +440,10 @@
   }
 
   .user-msg {
+    align-self: flex-end;
+    max-width: 85%;
     color: #a0c0d0;
-    text-align: right;
+    text-align: left;
     border-right: 2px solid rgba(160, 192, 208, 0.3);
     padding: 6px 10px;
     border-radius: 4px 0 0 4px;
@@ -427,13 +458,74 @@
     margin-bottom: 3px;
   }
   .user-msg .label {
-    text-align: right;
+    text-align: left;
   }
 
   .user-text {
     display: block;
+    text-align: left;
     white-space: pre-wrap;
     word-break: break-word;
+  }
+
+  .sent-paste-list {
+    align-self: flex-end;
+    display: flex;
+    flex-wrap: nowrap;
+    gap: 7px;
+    width: max-content;
+    max-width: 100%;
+    overflow-x: auto;
+    overflow-y: hidden;
+    padding: 2px 2px 4px;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(0, 243, 255, 0.24) transparent;
+  }
+  .sent-paste-list::-webkit-scrollbar {
+    height: 3px;
+  }
+  .sent-paste-list::-webkit-scrollbar-thumb {
+    background: rgba(0, 243, 255, 0.24);
+    border-radius: 2px;
+  }
+  .sent-paste-chip {
+    flex: 0 0 124px;
+    display: grid;
+    grid-template-columns: 24px auto 1fr;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+    padding: 6px 8px;
+    border: 1px solid rgba(0, 243, 255, 0.23);
+    border-radius: 5px;
+    background: rgba(0, 16, 25, 0.78);
+    color: #c8eeff;
+    text-align: left;
+    font: inherit;
+    font-size: 0.68rem;
+    cursor: pointer;
+  }
+  .sent-paste-chip:hover,
+  .sent-paste-chip:focus-visible {
+    border-color: rgba(0, 243, 255, 0.58);
+    outline: none;
+  }
+  .sent-paste-chip svg {
+    grid-row: 1 / 3;
+    width: 22px;
+    height: 22px;
+    color: #00f3ff;
+  }
+  .sent-paste-type {
+    color: rgba(0, 243, 255, 0.7);
+    font-size: 0.56rem;
+    line-height: 1;
+  }
+  .sent-paste-name {
+    grid-column: 2 / 4;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   /* ── Action bar under each bubble ─────────────────────────── */

@@ -73,7 +73,11 @@
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div bind:this={contentEl} class="window-body" onkeydown={handleKeydown}>
-  <ChatFeed messages={chatState.messages} isLoading={chatState.isLoading} />
+  <ChatFeed
+    messages={chatState.messages}
+    isLoading={chatState.isLoading}
+    onOpenPaste={(text) => (pastedContent = text)}
+  />
   <ChatInput
     {inputValue}
     isLoading={chatState.isLoading}
