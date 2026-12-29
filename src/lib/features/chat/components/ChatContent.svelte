@@ -10,6 +10,7 @@
   let draftPastes = $state<string[]>([]);
   let draftLoadRequest = $state<{ revision: number; pastes: string[] } | null>(null);
   let editingMessageIndex = $state<number | null>(null);
+  let scrollRequest = $state(0);
   let draftBeforeEdit: { text: string; pastes: string[] } | null = null;
   let draftRevision = 0;
   let wasLoading = false;
@@ -35,6 +36,7 @@
     }
     inputValue = '';
     draftPastes = [];
+    scrollRequest += 1;
   }
 
   function startEditing(index: number, message: ChatMessage) {
@@ -153,6 +155,7 @@
   <ChatFeed
     messages={chatState.messages}
     isLoading={chatState.isLoading}
+    {scrollRequest}
     onOpenPaste={(text) => openPastePreview(text, 'Pasted text.txt', true)}
     onEdit={startEditing}
   />

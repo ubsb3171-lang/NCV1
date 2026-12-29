@@ -9,11 +9,13 @@
   let {
     messages,
     isLoading,
+    scrollRequest = 0,
     onOpenPaste = () => {},
     onEdit = () => {},
   }: {
     messages: ChatMessage[];
     isLoading: boolean;
+    scrollRequest?: number;
     onOpenPaste?: (text: string) => void;
     onEdit?: (index: number, message: ChatMessage) => void;
   } = $props();
@@ -22,6 +24,7 @@
   let userScrolledUp = $state(false);
   // index of message whose copy button was just pressed (for ✓ flash)
   let copiedIdx = $state<number | null>(null);
+  let lastScrollRequest = 0;
 
   function handleScroll() {
     if (!feedEl) return;
@@ -57,9 +60,16 @@
 
   $effect(() => {
     void messages;
-    if (feedEl && !userScrolledUp) {
+    const request = scrollRequest;
+    const forceScroll = request !== lastScrollRequest;
+    lastScrollRequest = request;
+    if (forceScroll) userScrolledUp = false;
+    if (feedEl && (forceScroll || !userScrolledUp)) {
       requestAnimationFrame(() => {
-        if (feedEl && !userScrolledUp) feedEl.scrollTop = feedEl.scrollHeight;
+        if (feedEl && (forceScroll || !userScrolledUp)) {
+          feedEl.scrollTop = feedEl.scrollHeight;
+          handleScroll();
+        }
       });
     }
   });
