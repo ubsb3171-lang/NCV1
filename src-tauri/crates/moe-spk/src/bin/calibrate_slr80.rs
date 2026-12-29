@@ -567,11 +567,7 @@ fn phantom_owner_report(
                 let limit = (seconds * SAMPLE_RATE).min(samples.len());
                 let trial = &samples[..limit];
                 let embedding = embedder.embed(trial)?;
-                let voiced_ms = if bucket_name == "first_2s" {
-                    measure_voiced_ms(trial)
-                } else {
-                    measure_voiced_ms(trial)
-                };
+                let voiced_ms = measure_voiced_ms(trial);
                 let level_dbfs = rms_dbfs(trial);
                 levels.push(level_dbfs);
                 owner_total += 1;
