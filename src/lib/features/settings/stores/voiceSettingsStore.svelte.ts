@@ -41,6 +41,17 @@ function readStoredSpeakerIdEnabled(): boolean {
   }
 }
 
+function readStoredAllowCloudStt(): boolean {
+  try {
+    const raw = localStorage.getItem(VOICE_SETTINGS_STORAGE_KEY);
+    if (!raw) return true;
+    const parsed = JSON.parse(raw) as { allowCloudStt?: unknown } | null;
+    return typeof parsed?.allowCloudStt === 'boolean' ? parsed.allowCloudStt : true;
+  } catch {
+    return true;
+  }
+}
+
 function readStoredMicrophoneSettings(): MicrophoneSettings {
   const fallback: MicrophoneSettings = {
     deviceId: '',
@@ -91,6 +102,7 @@ function readStoredMicrophoneSettings(): MicrophoneSettings {
  */
 export class VoiceSettingsStore {
   sttMode = $state<SttMode>(readStoredSttMode());
+  allowCloudStt = $state<boolean>(readStoredAllowCloudStt());
   speakerIdEnabled = $state<boolean>(readStoredSpeakerIdEnabled());
   private microphone = $state<MicrophoneSettings>(readStoredMicrophoneSettings());
 
@@ -133,6 +145,20 @@ export class VoiceSettingsStore {
       );
     } catch {
       // Storage can be unavailable (private mode, blocked data); the choice then lasts for this session only.
+    }
+  }
+
+  setAllowCloudStt(enabled: boolean) {
+    this.allowCloudStt = enabled;
+    try {
+      const raw = localStorage.getItem(VOICE_SETTINGS_STORAGE_KEY);
+      const existing = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+      localStorage.setItem(
+        VOICE_SETTINGS_STORAGE_KEY,
+        JSON.stringify({ ...existing, allowCloudStt: enabled }),
+      );
+    } catch {
+      // Storage can be unavailable; the choice lasts for this session only.
     }
   }
 

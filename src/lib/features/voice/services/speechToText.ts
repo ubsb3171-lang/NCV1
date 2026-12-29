@@ -19,7 +19,33 @@ const cloud = createCloudStt({
   },
 });
 
-export const resetCloudStt = () => cloud.reset();
+const cloudOnly = createCloudStt({
+  models: STT_MODELS,
+  timeoutMs: 8000,
+  local: async () => {
+    throw new Error('Local fallback is handled by the STT router.');
+  },
+  generate: async (request) => {
+    count('stt_gemini_request');
+    const apiKey = await getApiKey();
+    if (!apiKey) throw Object.assign(new Error('API Key is missing'), { status: 401 });
+    const ai = new GoogleGenAI({ apiKey });
+    return ai.models.generateContent(request as Parameters<typeof ai.models.generateContent>[0]);
+  },
+});
+
+export async function transcribeCloudOnly(
+  pcm: Float32Array,
+  rate: number,
+  signal?: AbortSignal,
+): Promise<{ text: string }> {
+  return cloudOnly.transcribe(pcm, rate, signal);
+}
+
+export const resetCloudStt = () => {
+  cloud.reset();
+  cloudOnly.reset();
+};
 
 export async function speechToText(pcm: Float32Array, rate: number, signal?: AbortSignal) {
   if (voiceSettings.sttMode === 'local') {

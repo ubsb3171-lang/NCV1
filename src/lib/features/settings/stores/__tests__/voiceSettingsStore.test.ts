@@ -10,8 +10,16 @@ describe('VoiceSettingsStore', () => {
   it('defaults to Live STT', () => {
     const store = new VoiceSettingsStore();
     expect(store.sttMode).toBe('live');
+    expect(store.allowCloudStt).toBe(true);
     expect(store.captureFloorEnabled).toBe(false);
     expect(store.speakerIdEnabled).toBe(false);
+  });
+
+  it('persists allowCloudStt independently', () => {
+    const store = new VoiceSettingsStore();
+    store.setAllowCloudStt(false);
+    expect(store.allowCloudStt).toBe(false);
+    expect(new VoiceSettingsStore().allowCloudStt).toBe(false);
   });
 
   it('persists the chosen STT mode and restores it', () => {

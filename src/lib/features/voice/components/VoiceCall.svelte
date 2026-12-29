@@ -4,6 +4,7 @@
   import { resetCloudStt } from '../services/speechToText';
   import { directAudio, resetDirectAudio } from '../services/directAudio';
   import { liveStt, resetLiveStt, warmupLiveStt, type LiveSttStream } from '../services/liveStt';
+  import { sttRouter } from '../services/sttRouter';
   import { chatService } from '$lib/features/chat/services/chatService';
   import { tts } from '../services/ttsService';
   import { VoiceActivityDetector } from '../services/voiceActivity';
@@ -17,6 +18,7 @@
     recordLiveTurn,
     setTurnAudio,
     since,
+    recordSttMetric,
   } from '../services/callMetrics';
   import { SileroVad, type VadFrameInfo } from '../services/sileroVad';
   import { BargeInPolicy, effectiveBargeInMode } from '../services/bargeInPolicy';
@@ -480,7 +482,7 @@
       await applyMicrophoneSettings();
       attachTrackEndedHandlers(stream, generation);
       // Open the Live STT socket while the audio graph starts, so the first utterance does not pay for it.
-      if (voiceSettings.sttMode === 'live') void warmupLiveStt();
+      if (voiceSettings.allowCloudStt && voiceSettings.sttMode === 'live') void warmupLiveStt();
 
       if (context.state === 'suspended') {
         await context.resume();
@@ -539,21 +541,18 @@
   }
 
   function startLiveSpeechStream(initialPcm: Float32Array, generation: number) {
-    if (
-      voiceSettings.sttMode !== 'live' ||
-      carryAudio ||
-      typeof liveStt.beginStream !== 'function'
-    ) {
+    if (carryAudio || !voiceSettings.allowCloudStt) {
       return;
     }
     cancelActiveLiveStream();
-    const stream = liveStt.beginStream({
+    const stream = sttRouter.beginStreamingSession({
       sampleRate: SAMPLE_RATE,
       onInterim: (text) => {
         if (!isCurrentCall(generation) || activeLiveStream !== stream) return;
         liveInterimText = text;
       },
     });
+    if (!stream) return;
     if (initialPcm.length > 0) stream.push(initialPcm);
     activeLiveStream = stream;
   }
@@ -988,14 +987,17 @@
             sourceKind: 'pending',
           };
           shadowPcm = silero?.currentPcm() ?? new Float32Array(0);
-          if (voiceSettings.sttMode === 'live' && typeof liveStt.beginStream === 'function') {
+          if (voiceSettings.allowCloudStt) {
             shadowHardStopFired = false;
             shadowStreamTurnId = turnId;
-            shadowLiveStream = liveStt.beginStream({
+            const liveStream = sttRouter.beginStreamingSession({
               sampleRate: SAMPLE_RATE,
               onInterim: (text) => handleShadowInterim(text, generation),
             });
-            if (shadowPcm.length) shadowLiveStream.push(shadowPcm);
+            if (liveStream) {
+              shadowLiveStream = liveStream;
+              if (shadowPcm.length) shadowLiveStream.push(shadowPcm);
+            }
           }
         }
       } else if (candidate) {
@@ -1100,15 +1102,21 @@
       isPending: true,
       sourceKind: 'pending',
     };
-    if (!stream || !isCurrentCall(generation)) {
-      if (isCurrentCall(generation)) absorbSmart(turnId);
-      else abortSmartTurnResources();
+    if (!isCurrentCall(generation)) {
+      abortSmartTurnResources();
       return;
     }
     try {
-      const result = await stream.finish();
+      const result = stream
+        ? await sttRouter.finishStreamingSession(stream, pcm, SAMPLE_RATE)
+        : await sttRouter.transcribeSegment(pcm, SAMPLE_RATE);
       if (!isCurrentCall(generation)) return;
       const transcript = cleanSttTranscript(result.text);
+      recordSttMetric({
+        provider: result.provider,
+        latencyMs: result.latencyMs,
+        fallbackFrom: result.fallbackFrom ?? [],
+      });
       if (!isMeaningfulTranscript(transcript)) {
         count('shadow_empty');
         if (alreadyStopped) {
@@ -1839,54 +1847,56 @@
       let liveFailed = false;
       if (transcriptOverride) {
         liveTranscript = cleanSttTranscript(transcriptOverride);
-      } else if (voiceSettings.sttMode === 'live') {
+      } else {
         try {
-          const live = liveStream
-            ? await liveStream.finish(turn.signal)
-            : await liveStt.transcribe(pcm, sampleRate, turn.signal);
-          liveTranscript = cleanSttTranscript(live.text);
-          recordLiveTurn({
-            model: live.model,
-            connectMs: live.connectMs,
-            firstInterimMs: live.firstInterimMs,
-            finalMs: live.finalMs,
+          const routed = liveStream
+            ? await sttRouter.finishStreamingSession(liveStream, pcm, sampleRate, turn.signal)
+            : await sttRouter.transcribeSegment(pcm, sampleRate, turn.signal);
+          liveTranscript = cleanSttTranscript(routed.text);
+          recordSttMetric({
+            provider: routed.provider,
+            latencyMs: routed.latencyMs,
+            fallbackFrom: routed.fallbackFrom ?? [],
           });
+          if (routed.live) recordLiveTurn(routed.live);
+          if (routed.fallbackFrom?.length) {
+            const fallbackProvider = routed.provider === 'local' ? 'Local' : 'Cloud';
+            liveFallbackNote = `Live STT မအောင်မြင်လို့ ${fallbackProvider} STT သို့ ပြောင်းသုံးထားသည်`;
+          }
         } catch (error) {
           if (!isLive()) return;
           liveFailed = true;
-          liveFallbackNote = `Live STT မအောင်မြင်လို့ Cloud STT သို့ ပြောင်းသုံးထားသည်: ${errorText(error)}`;
+          liveFallbackNote = 'STT အားလုံး မအောင်မြင်ပါ';
+          if (!(error instanceof Error && error.message === 'stt_all_failed')) throw error;
         }
       }
 
-      if (
-        voiceSettings.sttMode === 'live' &&
-        !liveFailed &&
-        !liveTranscript.trim() &&
-        !LIVE_EMPTY_FALLBACK
-      ) {
+      if (!liveFailed && !liveTranscript.trim() && !LIVE_EMPTY_FALLBACK) {
         if (recording) {
           recording.sttText = null;
           recording.sttEmpty = true;
           recording.route = 'other';
-          recording.dropReason = 'live_stt_empty';
+          recording.dropReason = 'stt_empty';
         }
-        count('live_empty');
+        count('stt_empty');
         phase = 'listening';
         resumeCarry(generation);
         return;
       }
 
-      if (
-        liveTranscript.trim() &&
-        voiceSettings.sttMode === 'live' &&
-        !transcriptOverride &&
-        phaseAtStart === 'listening'
-      ) {
+      if (liveTranscript.trim() && !transcriptOverride && phaseAtStart === 'listening') {
         const route = await routeIdleUtterance(liveTranscript, turn, generation);
         if (route !== 'answer') {
           if (isCurrentCall(generation) && currentPhase() === 'classifying') phase = 'listening';
           return;
         }
+      }
+
+      if (liveFailed && !liveTranscript.trim()) {
+        errorMessage = liveFallbackNote || 'STT အားလုံး မအောင်မြင်ပါ';
+        phase = 'listening';
+        resumeCarry(generation);
+        return;
       }
 
       const result = liveTranscript.trim()
@@ -1933,7 +1943,7 @@
       const tail = answerGuard.flush();
       if (tail) callbacks.onAnswer(tail);
       if (!transcript) transcript = result.transcript;
-      errorMessage = [liveFallbackNote, result.note].filter(Boolean).join(' ');
+      errorMessage = [...new Set([liveFallbackNote, result.note].filter(Boolean))].join(' ');
       if (!transcript) {
         phase = 'listening';
         resumeCarry(generation);

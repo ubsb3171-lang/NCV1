@@ -97,10 +97,19 @@
     {/each}
   </div>
 
+  <label class="cloud-toggle">
+    <input
+      type="checkbox"
+      checked={voiceSettings.allowCloudStt}
+      onchange={(event) => voiceSettings.setAllowCloudStt(event.currentTarget.checked)}
+    />
+    <span>Cloud STT အသုံးပြုခွင့်</span>
+  </label>
+
   {#if voiceSettings.sttMode === 'live'}
     <p class="mode-note">
-      Live က ပုံမှန်သုံးမည့် STT ဖြစ်သည်။ မရလျှင် Cloud၊ ထို့နောက် Local STT သို့ အလိုအလျောက် ပြောင်းသုံးမည်။
-      အသံကို Google သို့ ပို့သည်။
+      ရွေးထားသော provider ကို အရင်စမ်းပြီး မရပါက ကျန် provider များကို ဆက်စမ်းမည်။ Cloud STT
+      ပိတ်ထားလျှင် Local သာ သုံးမည်။ Cloud ဖွင့်ထားပါက အသံကို Google သို့ ပို့မည်။
     </p>
     <button class="test-button" type="button" disabled={testingLive} onclick={testLiveStt}>
       {testingLive ? 'Live စမ်းသပ်နေသည်…' : 'Live မိုက်ခရိုဖုန်း စမ်းရန်'}
@@ -110,11 +119,13 @@
     {/if}
   {:else if voiceSettings.sttMode === 'local'}
     <p class="mode-note">
-      Moe STT runs on this computer. Only the text of what you said is sent to Gemini for the reply.
+      Local (moe_stt_r1) ကို အရင်စမ်းပြီး မရပါက ကျန် provider များကို ဆက်စမ်းမည်။ Cloud STT
+      ပိတ်ထားလျှင် Local သာ သုံးမည်။ Cloud ဖွင့်ထားပါက အသံကို Google သို့ ပို့မည်။
     </p>
   {:else}
     <p class="mode-note">
-      Your audio is sent to Gemini to be turned into text. On desktop, Local takes over if that fails.
+      Cloud ကို ဦးစားပေးစမ်းပြီး မရပါက ကျန် provider များကို ဆက်စမ်းမည်။ Cloud STT ပိတ်ထားလျှင်
+      Local သာ သုံးမည်။ အသံကို Google သို့ ပို့မည်။
     </p>
   {/if}
 </div>
@@ -172,6 +183,21 @@
     background: rgba(0, 243, 255, 0.2);
     border-color: #00f3ff;
     box-shadow: 0 0 10px rgba(0, 243, 255, 0.3);
+  }
+
+  .cloud-toggle {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    color: #00f3ff;
+    font-size: 0.8rem;
+    cursor: pointer;
+  }
+
+  .cloud-toggle input {
+    width: 18px;
+    height: 18px;
+    accent-color: #00f3ff;
   }
 
   .mode-note {

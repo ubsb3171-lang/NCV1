@@ -78,6 +78,23 @@ export interface LiveTurnInfo {
   finalMs: number;
 }
 
+export interface SttMetricInfo {
+  provider: 'live' | 'cloud' | 'local';
+  latencyMs: number;
+  fallbackFrom: readonly string[];
+}
+
+const sttMetrics: SttMetricInfo[] = [];
+
+export function recordSttMetric(info: SttMetricInfo): void {
+  if (!enabled) return;
+  sttMetrics.push({ ...info, fallbackFrom: [...info.fallbackFrom] });
+  if (sttMetrics.length > MAX_LIVE_TURNS) sttMetrics.shift();
+  console.debug(
+    `[call-metrics] sttProvider=${info.provider} sttLatencyMs=${info.latencyMs} sttFallbackFrom=${info.fallbackFrom.join(',') || 'none'}`,
+  );
+}
+
 const MAX_LIVE_TURNS = 200;
 const liveTurns: LiveTurnInfo[] = [];
 
@@ -217,6 +234,7 @@ const ms = (v: number | undefined) =>
 export interface ReportExtras {
   live?: readonly LiveTurnInfo[];
   daily?: DailyUsage;
+  stt?: readonly SttMetricInfo[];
 }
 
 export function formatReport(
@@ -264,6 +282,12 @@ export function formatReport(
       lines.push(
         `${index + 1} | ${t.model} | ${ms(t.connectMs)} | ${ms(t.firstInterimMs)} | ${ms(t.finalMs)}`,
       );
+    });
+  }
+  if (extras.stt?.length) {
+    lines.push('STT router: provider | latency_ms | fallback_from');
+    extras.stt.forEach((t) => {
+      lines.push(`${t.provider} | ${ms(t.latencyMs)} | ${t.fallbackFrom.join(',') || 'none'}`);
     });
   }
   lines.push(
@@ -319,12 +343,14 @@ export function resetMetrics(): void {
   sinceSamples.clear();
   turns.length = 0;
   liveTurns.length = 0;
+  sttMetrics.length = 0;
   current = null;
   turnNumber = 0;
 }
 
 const api = {
-  report: () => formatReport(turns, counters, { live: liveTurns, daily: readDailyUsage() }),
+  report: () =>
+    formatReport(turns, counters, { live: liveTurns, stt: sttMetrics, daily: readDailyUsage() }),
   turns: () => turns.map((t) => ({ ...t, stages: { ...t.stages } })),
   reset: resetMetrics,
 };
