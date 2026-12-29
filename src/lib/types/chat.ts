@@ -4,6 +4,10 @@ export interface ChatMessage {
   type: 'system' | 'assistant' | 'user';
   text: string;
   timestamp?: number;
+  status?: 'stopped' | 'error';
+  notice?: string;
+  errorDetails?: string;
+  requiresSettings?: boolean;
 }
 
 export interface ChatConfig {

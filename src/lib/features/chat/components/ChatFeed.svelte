@@ -56,6 +56,13 @@
     return chatState.isStreaming && msg.type === 'assistant' && index === messages.length - 1;
   }
 
+  function isLatestAssistant(index: number): boolean {
+    for (let currentIndex = messages.length - 1; currentIndex >= 0; currentIndex--) {
+      if (messages[currentIndex].type === 'assistant') return currentIndex === index;
+    }
+    return false;
+  }
+
   async function copyText(text: string, idx: number) {
     try {
       await navigator.clipboard.writeText(text);
@@ -88,6 +95,9 @@
           <div class="assistant-msg">
             <span class="label">AI:</span>
             <MarkdownRenderer content={msg.text} isStreaming={isLastStreamingMessage(i, msg)} />
+            {#if msg.notice}
+              <p class="response-notice">{msg.notice}</p>
+            {/if}
           </div>
           <div class="msg-actions">
             <button
@@ -113,8 +123,9 @@
             </button>
             <button
               class="action-btn ghost gesture-hoverable"
-              disabled
-              title="Retry (coming soon)"
+              disabled={isLoading || !isLatestAssistant(i)}
+              onclick={() => void chatState.retryLastAnswer()}
+              title="Retry"
               aria-label="Retry"
             >
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
@@ -348,6 +359,10 @@
     padding: 6px 10px;
     background: linear-gradient(90deg, rgba(0, 243, 255, 0.05) 0%, transparent 100%);
     border-radius: 0 4px 4px 0;
+  }
+
+  .response-notice {
+    margin: 6px 0 0;
   }
 
   .user-msg {

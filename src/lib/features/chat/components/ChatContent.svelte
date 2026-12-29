@@ -19,15 +19,23 @@
   function handleInputChange(value: string) {
     inputValue = value;
   }
+
+  function handleKeydown(event: KeyboardEvent) {
+    if (event.key !== 'Escape' || !chatState.isLoading) return;
+    event.preventDefault();
+    chatState.stopGeneration();
+  }
 </script>
 
-<div class="window-body">
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<div class="window-body" onkeydown={handleKeydown}>
   <ChatFeed messages={chatState.messages} isLoading={chatState.isLoading} />
   <ChatInput
     {inputValue}
     isLoading={chatState.isLoading}
     onSend={sendMessage}
     onInputChange={handleInputChange}
+    onStop={() => chatState.stopGeneration()}
   />
 </div>
 

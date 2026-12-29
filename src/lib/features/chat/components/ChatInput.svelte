@@ -2,11 +2,12 @@
 <script lang="ts">
   import { tick } from 'svelte';
 
-  let { inputValue, isLoading, onSend, onInputChange } = $props<{
+  let { inputValue, isLoading, onSend, onInputChange, onStop } = $props<{
     inputValue: string;
     isLoading: boolean;
     onSend: (pastedText: string | null) => void;
     onInputChange: (value: string) => void;
+    onStop: () => void;
   }>();
 
   let textarea = $state<HTMLTextAreaElement | null>(null);
@@ -287,9 +288,7 @@
             title="Stop generation"
             aria-label="Stop generation"
             type="button"
-            onclick={() => {
-              /* future: stop stream */
-            }}
+            onclick={onStop}
           >
             <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
               <rect x="6" y="6" width="12" height="12" rx="1" />

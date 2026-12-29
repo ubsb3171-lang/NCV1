@@ -32,6 +32,14 @@ vi.mock('$lib/features/chat/services/chatService', () => {
 import { chatState } from '$lib/features/chat/stores/chatStore.svelte';
 import { chatService } from '$lib/features/chat/services/chatService';
 
+function deferred<T>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  const promise = new Promise<T>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
 describe('ChatStore', () => {
   beforeEach(() => {
     // Reset store to clean state before each test
@@ -107,6 +115,103 @@ describe('ChatStore', () => {
 
       expect(chatState.isLoading).toBe(false);
       expect(chatState.isStreaming).toBe(false);
+    });
+
+    it('stops immediately and ignores late chunks and completion from an older request', async () => {
+      const first = deferred<void>();
+      const second = deferred<void>();
+      let firstChunk = (_chunk: string) => {};
+      let secondChunk = (_chunk: string) => {};
+      let firstSignal: AbortSignal | undefined;
+
+      vi.mocked(chatService.sendMessageStream)
+        .mockImplementationOnce((_input, onChunk, _history, options) => {
+          firstChunk = onChunk;
+          firstSignal = options?.signal;
+          return first.promise;
+        })
+        .mockImplementationOnce((_input, onChunk) => {
+          secondChunk = onChunk;
+          return second.promise;
+        });
+
+      const firstRequest = chatState.sendMessage('First');
+      firstChunk('partial answer');
+
+      chatState.stopGeneration();
+
+      expect(firstSignal?.aborted).toBe(true);
+      expect(chatState.isLoading).toBe(false);
+      expect(chatState.isStreaming).toBe(false);
+      expect(chatState.messages[chatState.messages.length - 1]).toMatchObject({
+        type: 'assistant',
+        text: 'partial answer',
+        status: 'stopped',
+        notice: 'အဖြေကို ရပ်လိုက်ပါပြီ',
+      });
+
+      const secondRequest = chatState.sendMessage('Second');
+      firstChunk('late chunk');
+      first.resolve();
+      await firstRequest;
+
+      expect(chatState.isLoading).toBe(true);
+      expect(chatState.messages[chatState.messages.length - 1]).toMatchObject({
+        type: 'assistant',
+        text: '',
+      });
+      secondChunk('second answer');
+      second.resolve();
+      await secondRequest;
+
+      expect(chatState.messages[chatState.messages.length - 1]).toMatchObject({
+        type: 'assistant',
+        text: 'second answer',
+      });
+      expect(chatState.isLoading).toBe(false);
+    });
+
+    it('keeps the user message and stop notice when stopped before the first chunk', async () => {
+      const request = deferred<void>();
+      vi.mocked(chatService.sendMessageStream).mockImplementationOnce(() => request.promise);
+
+      const pending = chatState.sendMessage('No answer yet');
+      chatState.stopGeneration();
+
+      expect(chatState.messages).toHaveLength(2);
+      expect(chatState.messages[0]).toMatchObject({ type: 'user', text: 'No answer yet' });
+      expect(chatState.messages[1]).toMatchObject({
+        type: 'assistant',
+        text: '',
+        status: 'stopped',
+        notice: 'အဖြေကို ရပ်လိုက်ပါပြီ',
+      });
+      expect(chatState.isLoading).toBe(false);
+
+      request.resolve();
+      await pending;
+    });
+
+    it('retries the latest answer without duplicating its user message', async () => {
+      vi.mocked(chatService.sendMessageStream)
+        .mockImplementationOnce(async (_input, onChunk) => onChunk('first answer'))
+        .mockImplementationOnce(async (_input, onChunk) => onChunk('retried answer'));
+
+      await chatState.sendMessage('Retry this');
+      await chatState.retryLastAnswer();
+
+      expect(chatService.sendMessageStream).toHaveBeenNthCalledWith(
+        2,
+        'Retry this',
+        expect.any(Function),
+        [],
+        expect.objectContaining({ signal: expect.any(AbortSignal) }),
+      );
+      expect(chatState.messages.filter((message) => message.type === 'user')).toHaveLength(1);
+      expect(chatState.messages[chatState.messages.length - 1]).toMatchObject({
+        type: 'assistant',
+        text: 'retried answer',
+      });
     });
   });
 

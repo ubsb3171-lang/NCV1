@@ -2,12 +2,28 @@
 import type { ChatMessage } from '$lib/types';
 import { chatService } from '$lib/features/chat/services/chatService';
 
+function findLastIndex(
+  messages: ChatMessage[],
+  predicate: (message: ChatMessage, index: number) => boolean,
+): number {
+  for (let index = messages.length - 1; index >= 0; index--) {
+    if (predicate(messages[index], index)) return index;
+  }
+  return -1;
+}
+
 class ChatStore {
   // Core state
   messages = $state<ChatMessage[]>(chatService.getInitialMessages());
   isLoading = $state(false);
   isStreaming = $state(false);
   error = $state<string | null>(null);
+  private requestSequence = 0;
+  private activeRequest: {
+    id: number;
+    controller: AbortController;
+    assistantIndex: number;
+  } | null = null;
 
   /**
    * Send a user message and stream the AI response.
@@ -16,30 +32,106 @@ class ChatStore {
   async sendMessage(userInput: string) {
     if (!userInput.trim() || this.isLoading) return;
 
-    // Add user message
     this.messages = [...this.messages, { type: 'user', text: userInput, timestamp: Date.now() }];
+    const assistantIndex = this.messages.length;
+    this.messages = [...this.messages, { type: 'assistant', text: '', timestamp: Date.now() }];
+    await this.generateResponse(userInput, assistantIndex);
+  }
+
+  async retryLastAnswer() {
+    if (this.isLoading) return;
+    const userIndex = findLastIndex(this.messages, (message) => message.type === 'user');
+    if (userIndex < 0) return;
+
+    let assistantIndex = findLastIndex(
+      this.messages,
+      (message, index) => index > userIndex && message.type === 'assistant',
+    );
+    if (assistantIndex < 0) {
+      assistantIndex = this.messages.length;
+      this.messages = [...this.messages, { type: 'assistant', text: '', timestamp: Date.now() }];
+    } else {
+      const previous = this.messages[assistantIndex];
+      if (previous?.type !== 'assistant') return;
+      this.messages = this.messages.map((message, index) =>
+        index === assistantIndex
+          ? {
+              ...message,
+              text: '',
+              status: undefined,
+              notice: undefined,
+              errorDetails: undefined,
+              requiresSettings: undefined,
+            }
+          : message,
+      );
+    }
+
+    this.error = null;
+    await this.generateResponse(this.messages[userIndex].text, assistantIndex);
+  }
+
+  stopGeneration() {
+    const request = this.activeRequest;
+    if (!request) return;
+
+    request.controller.abort();
+    const message = this.messages[request.assistantIndex];
+    if (message?.type === 'assistant') {
+      this.messages = this.messages.map((current, index) =>
+        index === request.assistantIndex
+          ? { ...current, status: 'stopped', notice: 'အဖြေကို ရပ်လိုက်ပါပြီ' }
+          : current,
+      );
+    }
+    this.activeRequest = null;
+    this.isLoading = false;
+    this.isStreaming = false;
+    this.error = null;
+  }
+
+  private async generateResponse(userInput: string, assistantIndex: number) {
+    const request = {
+      id: ++this.requestSequence,
+      controller: new AbortController(),
+      assistantIndex,
+    };
+    this.activeRequest = request;
     this.isLoading = true;
     this.isStreaming = true;
     this.error = null;
 
-    // Create a placeholder streaming message
-    this.messages = [...this.messages, { type: 'assistant', text: '', timestamp: Date.now() }];
-
     try {
-      await chatService.sendMessageStream(userInput, (chunk: string) => {
-        this.appendStreamChunk(chunk);
-      });
+      await chatService.sendMessageStream(
+        userInput,
+        (chunk: string) => {
+          if (this.activeRequest?.id !== request.id || request.controller.signal.aborted) return;
+          this.appendChunkAt(request.assistantIndex, chunk);
+        },
+        [],
+        { signal: request.controller.signal },
+      );
     } catch (err) {
+      if (this.activeRequest?.id !== request.id) return;
+      if (
+        request.controller.signal.aborted ||
+        (err instanceof Error && err.name === 'AbortError')
+      ) {
+        return;
+      }
+
       const errorText = err instanceof Error ? err.message : 'Unknown error';
       this.error = errorText;
-      // Replace the empty placeholder with an error
       this.messages = [
-        ...this.messages.slice(0, -1),
+        ...this.messages,
         { type: 'system', text: `[ERROR]: ${errorText}`, timestamp: Date.now() },
       ];
     } finally {
-      this.isLoading = false;
-      this.isStreaming = false;
+      if (this.activeRequest?.id === request.id) {
+        this.activeRequest = null;
+        this.isLoading = false;
+        this.isStreaming = false;
+      }
     }
   }
 
@@ -47,6 +139,8 @@ class ChatStore {
    * Clear all messages and reset to initial state.
    */
   reset() {
+    this.activeRequest?.controller.abort();
+    this.activeRequest = null;
     this.messages = chatService.getInitialMessages();
     this.isLoading = false;
     this.isStreaming = false;
@@ -70,6 +164,14 @@ class ChatStore {
       // Create new assistant message
       this.messages = [...this.messages, { type: 'assistant', text: chunk, timestamp: Date.now() }];
     }
+  }
+
+  private appendChunkAt(index: number, chunk: string) {
+    const message = this.messages[index];
+    if (message?.type !== 'assistant') return;
+    this.messages = this.messages.map((current, currentIndex) =>
+      currentIndex === index ? { ...current, text: current.text + chunk } : current,
+    );
   }
 }
 
