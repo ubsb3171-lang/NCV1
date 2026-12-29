@@ -4,16 +4,32 @@
   import { convertZawgyiLines } from '$lib/features/chat/zawgyi';
 
   type PasteAttachment = { id: number; text: string; originalText?: string };
+  type DraftLoadRequest = { revision: number; pastes: string[] };
   type ConversionNotice =
     | { kind: 'typed'; originalText: string; convertedText: string }
     | { kind: 'inline'; originalText: string; convertedText: string; start: number }
     | { kind: 'attachment'; attachmentId: number; originalText: string };
 
-  let { inputValue, isLoading, onSend, onInputChange, onStop, onOpenPaste } = $props<{
+  let {
+    inputValue,
+    isLoading,
+    isEditing = false,
+    draftLoad = null,
+    onSend,
+    onInputChange,
+    onDraftChange = () => {},
+    onCancelEdit = () => {},
+    onStop,
+    onOpenPaste,
+  } = $props<{
     inputValue: string;
     isLoading: boolean;
+    isEditing?: boolean;
+    draftLoad?: DraftLoadRequest | null;
     onSend: (typedText: string, pastedTexts: string[]) => void;
     onInputChange: (value: string) => void;
+    onDraftChange?: (typedText: string, pastedTexts: string[]) => void;
+    onCancelEdit?: () => void;
     onStop: () => void;
     onOpenPaste: (text: string) => void;
   }>();
@@ -33,6 +49,7 @@
     previousConversionNotice: ConversionNotice | null;
   } | null = null;
   let nextPasteId = 0;
+  let appliedDraftRevision = 0;
   let isExpanded = $state(false);
   let textareaHeight = $state(24);
   let resizeRequestId = 0;
@@ -44,6 +61,16 @@
 
   onMount(() => {
     textarea?.focus();
+  });
+
+  $effect(() => {
+    const request = draftLoad;
+    if (!request || request.revision === appliedDraftRevision) return;
+    appliedDraftRevision = request.revision;
+    pastedAttachments = request.pastes.map((text: string) => ({ id: nextPasteId++, text }));
+    conversionNotice = null;
+    pasteEditUndo = null;
+    void tick().then(() => textarea?.focus());
   });
 
   $effect(() => {
@@ -63,6 +90,13 @@
 
   function getPastedPreview(value: string) {
     return (value.split(/\r\n?|\n/).find((line) => line.trim()) ?? '').slice(0, 60);
+  }
+
+  function notifyDraftChange(typedText = inputValue) {
+    onDraftChange(
+      typedText,
+      pastedAttachments.map((attachment) => attachment.text),
+    );
   }
 
   function updateCompactWidth() {
@@ -142,6 +176,7 @@
       pastedAttachments = restored;
       onInputChange(pasteEditUndo.previousInputValue);
       conversionNotice = pasteEditUndo.previousConversionNotice;
+      notifyDraftChange(pasteEditUndo.previousInputValue);
       pasteEditUndo = null;
       return;
     }
@@ -174,6 +209,7 @@
       conversionNotice = null;
     }
     onInputChange(attachment.text);
+    notifyDraftChange(attachment.text);
     void tick().then(() => {
       textarea?.focus();
       const end = attachment.text.length;
@@ -198,6 +234,7 @@
         ...(conversion.changed ? { originalText } : {}),
       };
       pastedAttachments = [...pastedAttachments, attachment];
+      notifyDraftChange();
       if (conversion.changed) {
         conversionNotice = {
           kind: 'attachment',
@@ -212,6 +249,7 @@
     const end = textarea?.selectionEnd ?? start;
     const nextValue = `${inputValue.slice(0, start)}${text}${inputValue.slice(end)}`;
     onInputChange(nextValue);
+    notifyDraftChange(nextValue);
     if (conversion.changed) {
       conversionNotice = { kind: 'inline', originalText, convertedText: text, start };
     }
@@ -228,6 +266,7 @@
     }
     pasteEditUndo = null;
     onInputChange(value);
+    notifyDraftChange(value);
   }
 
   function convertTypedText() {
@@ -240,12 +279,14 @@
     };
     typedUnicodeText = '';
     onInputChange(conversion.text);
+    notifyDraftChange(conversion.text);
   }
 
   function restoreOriginalText() {
     const notice = conversionNotice;
     if (!notice) return;
     pasteEditUndo = null;
+    let restoredTypedText = inputValue;
 
     if (notice.kind === 'attachment') {
       pastedAttachments = pastedAttachments.map((attachment) =>
@@ -254,16 +295,17 @@
           : attachment,
       );
     } else if (notice.kind === 'typed' && inputValue === notice.convertedText) {
-      onInputChange(notice.originalText);
+      restoredTypedText = notice.originalText;
+      onInputChange(restoredTypedText);
     } else if (notice.kind === 'inline') {
       const end = notice.start + notice.convertedText.length;
       if (inputValue.slice(notice.start, end) === notice.convertedText) {
-        onInputChange(
-          `${inputValue.slice(0, notice.start)}${notice.originalText}${inputValue.slice(end)}`,
-        );
+        restoredTypedText = `${inputValue.slice(0, notice.start)}${notice.originalText}${inputValue.slice(end)}`;
+        onInputChange(restoredTypedText);
       }
     }
     conversionNotice = null;
+    notifyDraftChange(restoredTypedText);
   }
 
   function handleAttachmentWheel(event: WheelEvent) {
@@ -284,6 +326,7 @@
     pastedAttachments = [];
     pasteEditUndo = null;
     conversionNotice = null;
+    notifyDraftChange('');
   }
 </script>
 
@@ -293,6 +336,12 @@
   class:multiline={isMultiline}
   style="--textarea-height: {textareaHeight}px"
 >
+  {#if isEditing}
+    <div class="composer-editing">
+      <span>Editing message</span>
+      <button type="button" class="composer-edit-cancel" onclick={onCancelEdit}>Cancel edit</button>
+    </div>
+  {/if}
   {#if pastedAttachments.length > 0}
     <div class="pasted-attachments" onwheel={handleAttachmentWheel}>
       {#each pastedAttachments as attachment (attachment.id)}
@@ -338,6 +387,7 @@
                   conversionNotice = null;
                 }
                 pasteEditUndo = null;
+                notifyDraftChange();
               }}
             >
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -445,8 +495,8 @@
           <button
             class="send-btn gesture-hoverable"
             onclick={handleSend}
-            aria-label="Send message"
-            title="Send message"
+            aria-label={isEditing ? 'Update message' : 'Send message'}
+            title={isEditing ? 'Update message' : 'Send message'}
             type="button"
           >
             <svg
@@ -499,6 +549,25 @@
     font-size: 0.68rem;
   }
   .conversion-notice button {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: #00f3ff;
+    font: inherit;
+    text-decoration: underline;
+    cursor: pointer;
+  }
+
+  .composer-editing {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 10px 0;
+    color: #c8eeff;
+    font-size: 0.72rem;
+  }
+  .composer-edit-cancel {
     padding: 0;
     border: 0;
     background: transparent;

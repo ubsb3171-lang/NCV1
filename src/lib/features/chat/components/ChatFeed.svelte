@@ -10,10 +10,12 @@
     messages,
     isLoading,
     onOpenPaste = () => {},
+    onEdit = () => {},
   }: {
     messages: ChatMessage[];
     isLoading: boolean;
     onOpenPaste?: (text: string) => void;
+    onEdit?: (index: number, message: ChatMessage) => void;
   } = $props();
 
   let feedEl = $state<HTMLDivElement | null>(null);
@@ -69,6 +71,13 @@
   function isLatestAssistant(index: number): boolean {
     for (let currentIndex = messages.length - 1; currentIndex >= 0; currentIndex--) {
       if (messages[currentIndex].type === 'assistant') return currentIndex === index;
+    }
+    return false;
+  }
+
+  function isLatestUser(index: number): boolean {
+    for (let currentIndex = messages.length - 1; currentIndex >= 0; currentIndex--) {
+      if (messages[currentIndex].type === 'user') return currentIndex === index;
     }
     return false;
   }
@@ -231,19 +240,21 @@
                   Copy
                 {/if}
               </button>
-              <button
-                class="action-btn ghost gesture-hoverable"
-                disabled
-                title="Edit (coming soon)"
-                aria-label="Edit"
-              >
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
-                  ><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7" /><path
-                    d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"
-                  /></svg
+              {#if isLatestUser(i)}
+                <button
+                  class="action-btn ghost gesture-hoverable"
+                  onclick={() => onEdit(i, msg)}
+                  title="Edit"
+                  aria-label="Edit"
                 >
-                Edit
-              </button>
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                    ><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7" /><path
+                      d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"
+                    /></svg
+                  >
+                  Edit
+                </button>
+              {/if}
             </div>
           {/if}
         </div>

@@ -58,6 +58,50 @@ class ChatStore {
     );
   }
 
+  async editLastUserMessage(userIndex: number, typedText: string, pastes: string[] = []) {
+    if (this.isLoading || this.messages[userIndex]?.type !== 'user') return;
+    if (findLastIndex(this.messages, (message) => message.type === 'user') !== userIndex) return;
+
+    const userInput = combineUserText(typedText, pastes);
+    if (!userInput) return;
+
+    let assistantIndex = -1;
+    for (let index = userIndex + 1; index < this.messages.length; index++) {
+      if (this.messages[index].type === 'user') break;
+      if (this.messages[index].type === 'assistant') {
+        assistantIndex = index;
+        break;
+      }
+    }
+
+    const updatedMessages = [...this.messages];
+    updatedMessages[userIndex] = {
+      type: 'user',
+      text: typedText,
+      ...(pastes.length > 0 ? { pastes: [...pastes] } : {}),
+      timestamp: Date.now(),
+    };
+    const assistantPlaceholder: ChatMessage = {
+      type: 'assistant',
+      text: '',
+      timestamp: Date.now(),
+    };
+    if (assistantIndex < 0) {
+      assistantIndex = updatedMessages.length;
+      updatedMessages.push(assistantPlaceholder);
+    } else {
+      updatedMessages[assistantIndex] = assistantPlaceholder;
+    }
+
+    this.messages = updatedMessages;
+    this.error = null;
+    await this.generateResponse(
+      userInput,
+      assistantIndex,
+      this.buildConversationHistory(userIndex),
+    );
+  }
+
   async retryLastAnswer() {
     if (this.isLoading) return;
     const userIndex = findLastIndex(this.messages, (message) => message.type === 'user');

@@ -1,11 +1,17 @@
 ﻿<!-- src/lib/components/chat/ChatContent.svelte -->
 <script lang="ts">
   import { tick } from 'svelte';
+  import type { ChatMessage } from '$lib/types';
   import ChatFeed from './ChatFeed.svelte';
   import ChatInput from './ChatInput.svelte';
   import { chatState } from '$lib/features/chat/stores/chatStore.svelte';
 
   let inputValue = $state('');
+  let draftPastes = $state<string[]>([]);
+  let draftLoadRequest = $state<{ revision: number; pastes: string[] } | null>(null);
+  let editingMessageIndex = $state<number | null>(null);
+  let draftBeforeEdit: { text: string; pastes: string[] } | null = null;
+  let draftRevision = 0;
   let wasLoading = false;
   let pastedContent = $state<{
     text: string;
@@ -20,12 +26,46 @@
   function sendMessage(typedText: string, pastedTexts: string[]) {
     if (chatState.isLoading) return;
     if (!typedText.trim() && !pastedTexts.some((text) => text.trim())) return;
-    chatState.sendMessage(typedText, pastedTexts);
+    if (editingMessageIndex !== null) {
+      void chatState.editLastUserMessage(editingMessageIndex, typedText, pastedTexts);
+      editingMessageIndex = null;
+      draftBeforeEdit = null;
+    } else {
+      void chatState.sendMessage(typedText, pastedTexts);
+    }
     inputValue = '';
+    draftPastes = [];
+  }
+
+  function startEditing(index: number, message: ChatMessage) {
+    if (chatState.isLoading || message.type !== 'user') return;
+    const lastUserIndex = chatState.messages.map((item) => item.type).lastIndexOf('user');
+    if (index !== lastUserIndex) return;
+
+    draftBeforeEdit = { text: inputValue, pastes: [...draftPastes] };
+    editingMessageIndex = index;
+    inputValue = message.text;
+    draftPastes = [...(message.pastes ?? [])];
+    draftLoadRequest = { revision: ++draftRevision, pastes: [...draftPastes] };
+  }
+
+  function cancelEditing() {
+    const draft = draftBeforeEdit;
+    editingMessageIndex = null;
+    draftBeforeEdit = null;
+    if (!draft) return;
+    inputValue = draft.text;
+    draftPastes = [...draft.pastes];
+    draftLoadRequest = { revision: ++draftRevision, pastes: [...draft.pastes] };
   }
 
   function handleInputChange(value: string) {
     inputValue = value;
+  }
+
+  function handleDraftChange(typedText: string, pastedTexts: string[]) {
+    inputValue = typedText;
+    draftPastes = [...pastedTexts];
   }
 
   function openPastePreview(text: string, title: string, downloadable = false) {
@@ -114,12 +154,17 @@
     messages={chatState.messages}
     isLoading={chatState.isLoading}
     onOpenPaste={(text) => openPastePreview(text, 'Pasted text.txt', true)}
+    onEdit={startEditing}
   />
   <ChatInput
     {inputValue}
     isLoading={chatState.isLoading}
+    isEditing={editingMessageIndex !== null}
+    draftLoad={draftLoadRequest}
     onSend={sendMessage}
     onInputChange={handleInputChange}
+    onDraftChange={handleDraftChange}
+    onCancelEdit={cancelEditing}
     onStop={() => chatState.stopGeneration()}
     onOpenPaste={(text) => openPastePreview(text, 'Pasted content')}
   />

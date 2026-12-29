@@ -256,6 +256,40 @@ describe('ChatStore', () => {
       });
     });
 
+    it('replaces only the latest user turn and regenerates it with its pastes', async () => {
+      vi.mocked(chatService.sendMessageStream)
+        .mockImplementationOnce(async (_input, onChunk) => onChunk('first answer'))
+        .mockImplementationOnce(async (_input, onChunk) => onChunk('old answer'))
+        .mockImplementationOnce(async (_input, onChunk) => onChunk('new answer'));
+
+      await chatState.sendMessage('First turn');
+      await chatState.sendMessage('Old question', ['old source']);
+
+      const lastUserIndex = chatState.messages.map((message) => message.type).lastIndexOf('user');
+      await chatState.editLastUserMessage(lastUserIndex, 'Revised question', ['new source']);
+
+      expect(chatService.sendMessageStream).toHaveBeenNthCalledWith(
+        3,
+        'Revised question\n\nnew source',
+        expect.any(Function),
+        [
+          { role: 'user', text: 'First turn' },
+          { role: 'assistant', text: 'first answer' },
+        ],
+        expect.objectContaining({ signal: expect.any(AbortSignal) }),
+      );
+      expect(chatState.messages.filter((message) => message.type === 'user')).toHaveLength(2);
+      expect(chatState.messages[lastUserIndex]).toMatchObject({
+        type: 'user',
+        text: 'Revised question',
+        pastes: ['new source'],
+      });
+      expect(chatState.messages[lastUserIndex + 1]).toMatchObject({
+        type: 'assistant',
+        text: 'new answer',
+      });
+    });
+
     it('sends only completed prior pairs and keeps stopped partial answers', async () => {
       chatState.messages = [
         { type: 'system', text: 'system context must not be sent' },
