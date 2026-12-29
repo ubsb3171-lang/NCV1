@@ -53,6 +53,7 @@ export interface DevRecorderUtteranceMetadata {
   bestOtherSimilarity?: number | null;
   unknownReason?: string | null;
   speakerLatencyMs?: number | null;
+  speakerReliable?: boolean;
 }
 
 type Invoke = (

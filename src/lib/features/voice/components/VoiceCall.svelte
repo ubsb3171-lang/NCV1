@@ -244,6 +244,7 @@
     recording.bestOtherSimilarity = result.bestOtherSimilarity;
     recording.unknownReason = result.unknownReason;
     recording.speakerLatencyMs = result.latencyMs;
+    recording.speakerReliable = !recording.ttsOverlap;
     devRecorder.recordEvent('speaker.shadow', {
       utteranceId: recording.utteranceId ?? null,
       label: result.label,
