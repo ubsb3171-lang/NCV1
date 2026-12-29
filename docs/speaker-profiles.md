@@ -379,7 +379,10 @@ SHA-256. Other hashes are rejected by release builds.
 
 The real Model A SLR80 profile_eval run used the current owner threshold
 `0.80`. Scores below are mean / p50 / p95; FRR and FAR are at the current
-threshold. Proposed thresholds are based on a 1% FAR target and are not applied.
+threshold. Speaker-disjoint proposed thresholds are now applied by
+`ProfileConfig::for_model` for **shadow labels only**. They remain
+UNVALIDATED. Moving any value into advice or decisions requires the owner's GO
+and the R5 verdict.
 
 | Clip | Same-speaker score       | Different-speaker score  | Current FRR / FAR | Proposed threshold | Proposed FRR / FAR |
 | ---- | ------------------------ | ------------------------ | ----------------- | ------------------ | ------------------ |
@@ -387,8 +390,8 @@ threshold. Proposed thresholds are based on a 1% FAR target and are not applied.
 | 4 s  | 0.8302 / 0.8362 / 0.8930 | 0.3307 / 0.3250 / 0.4898 | 0.24215 / 0.00000 | 0.54451            | 0.00000 / 0.00997  |
 | Full | 0.8566 / 0.8649 / 0.9144 | 0.3454 / 0.3400 / 0.5020 | 0.10039 / 0.00000 | 0.55324            | 0.00000 / 0.00987  |
 
-The 2 s proposal is only a measured candidate; no threshold change is made
-until the owner approves it.
+The 2 s proposal is a measured candidate; the `owner_match_short` value is
+applied only to shadow classification, not to advice or decisions.
 
 ## Q3 calibration (R1 & R3, UNVALIDATED)
 
@@ -421,6 +424,11 @@ mismatch alone did not explain owner clips failing `0.80`, though keeping R2 PCM
 removes this variable.
 
 ### R3 Model A `ProfileConfig::for_model` thresholds (UNVALIDATED)
+
+For Model A, `ProfileConfig::owner_match` equals `owner_match_long`.
+`owner_match` remains in the API for compatibility/default code; duration-aware
+classification reads `owner_match_short` and `owner_match_long` directly.
+No outside `profiles.rs` consumer reads `owner_match` today.
 
 Selected via speaker-disjoint 2-fold evaluation (`profile_eval`) using the lowest
 threshold per bucket with held-out `FAR <= 1%` and `owner accept >= 95%` in both folds,
