@@ -128,6 +128,7 @@
   }
 
   function handleSend() {
+    if (isLoading) return;
     const pastedText = pastedAttachments.map((attachment) => attachment.text).join('\n');
     if (!inputValue.trim() && !pastedText.trim()) return;
     onSend(pastedText || null);
@@ -223,12 +224,11 @@
       bind:this={textarea}
       rows="1"
       wrap="soft"
-      placeholder={isLoading ? 'Processing…' : 'Write a message...'}
+      placeholder="Write a message..."
       value={inputValue}
       oninput={(e) => onInputChange(e.currentTarget.value)}
       onpaste={handlePaste}
       onkeydown={handleKeydown}
-      disabled={isLoading}
       spellcheck="false"
       autocomplete="off"></textarea>
 
@@ -293,7 +293,6 @@
             <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
               <rect x="6" y="6" width="12" height="12" rx="1" />
             </svg>
-            Stop
           </button>
         {:else if hasText}
           <button
@@ -669,17 +668,14 @@
   .stop-btn {
     display: inline-flex;
     align-items: center;
-    gap: 5px;
+    justify-content: center;
+    width: 32px;
+    height: 32px;
+    padding: 0;
     background: rgba(255, 60, 60, 0.08);
     border: 1px solid rgba(255, 80, 80, 0.3);
     border-radius: 4px;
     color: rgba(255, 120, 120, 0.9);
-    font-family: inherit;
-    font-size: 0.68rem;
-    font-weight: 600;
-    letter-spacing: 1px;
-    text-transform: uppercase;
-    padding: 4px 12px 4px 9px;
     cursor: pointer;
     transition:
       background 0.15s,
@@ -688,8 +684,8 @@
     -webkit-user-select: none;
   }
   .stop-btn svg {
-    width: 10px;
-    height: 10px;
+    width: 13px;
+    height: 13px;
     flex-shrink: 0;
   }
   :global(html:not([data-pointer-source='gesture'])) .stop-btn:hover,
