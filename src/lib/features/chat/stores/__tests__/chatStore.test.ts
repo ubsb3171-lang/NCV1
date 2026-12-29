@@ -144,8 +144,8 @@ describe('ChatStore', () => {
     it('stops immediately and ignores late chunks and completion from an older request', async () => {
       const first = deferred<void>();
       const second = deferred<void>();
-      let firstChunk = (_chunk: string) => {};
-      let secondChunk = (_chunk: string) => {};
+      let firstChunk!: (chunk: string) => void;
+      let secondChunk!: (chunk: string) => void;
       let firstSignal: AbortSignal | undefined;
 
       vi.mocked(chatService.sendMessageStream)
