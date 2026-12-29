@@ -13,6 +13,7 @@ describe('ChatInput', () => {
       onSend: vi.fn(),
       onInputChange: vi.fn(),
       onStop,
+      onOpenPaste: vi.fn(),
     });
 
     const stopButton = container.querySelector<HTMLButtonElement>('.stop-btn');
@@ -35,6 +36,7 @@ describe('ChatInput', () => {
       onSend,
       onInputChange,
       onStop: vi.fn(),
+      onOpenPaste: vi.fn(),
     });
 
     const textarea = container.querySelector<HTMLTextAreaElement>(

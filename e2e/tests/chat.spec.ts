@@ -252,6 +252,49 @@ test.describe('Chat Feature', () => {
     ).toBeVisible();
   });
 
+  test('pasted content opens in a contained read-only preview and Esc closes it', async ({
+    page,
+  }) => {
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Chat' }).click();
+
+    const chatWindow = page.locator('.chat-window-wrapper');
+    const textarea = chatWindow.locator('.composer-controls > textarea:not(.compact-mirror)');
+    const pastedText = Array.from({ length: 100 }, (_, index) => `Line ${index + 1}`).join('\n');
+    await textarea.evaluate((element, text) => {
+      const clipboardData = new DataTransfer();
+      clipboardData.setData('text/plain', text);
+      element.dispatchEvent(
+        new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }),
+      );
+    }, pastedText);
+
+    await chatWindow.getByRole('button', { name: 'View pasted content' }).click();
+    const dialog = chatWindow.getByRole('dialog', { name: 'Pasted content' });
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toContainText(/\d+\.\d kB · 100 lines/);
+    await expect(dialog.locator('pre')).toHaveText(pastedText);
+    await expect(dialog.locator('textarea')).toHaveCount(0);
+    await expect(dialog.locator('pre')).toHaveCSS('overflow-y', 'auto');
+
+    const windowBox = await chatWindow.boundingBox();
+    const dialogBox = await dialog.boundingBox();
+    expect(windowBox).not.toBeNull();
+    expect(dialogBox).not.toBeNull();
+    expect(dialogBox!.x).toBeGreaterThanOrEqual(windowBox!.x);
+    expect(dialogBox!.y).toBeGreaterThanOrEqual(windowBox!.y);
+    expect(dialogBox!.x + dialogBox!.width).toBeLessThanOrEqual(windowBox!.x + windowBox!.width);
+    expect(dialogBox!.y + dialogBox!.height).toBeLessThanOrEqual(windowBox!.y + windowBox!.height);
+
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    await expect(chatWindow).toBeVisible();
+
+    await chatWindow.getByRole('button', { name: 'View pasted content' }).click();
+    await chatWindow.getByRole('button', { name: 'Close pasted content' }).last().click();
+    await expect(dialog).toHaveCount(0);
+  });
+
   test('plain Enter sends and Shift+Enter expands the composer', async ({ page }) => {
     await page.goto('/');
     await page.getByRole('button', { name: 'Chat' }).click();

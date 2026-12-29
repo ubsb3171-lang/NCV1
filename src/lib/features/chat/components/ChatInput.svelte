@@ -2,12 +2,13 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
 
-  let { inputValue, isLoading, onSend, onInputChange, onStop } = $props<{
+  let { inputValue, isLoading, onSend, onInputChange, onStop, onOpenPaste } = $props<{
     inputValue: string;
     isLoading: boolean;
     onSend: (pastedText: string | null) => void;
     onInputChange: (value: string) => void;
     onStop: () => void;
+    onOpenPaste: (text: string) => void;
   }>();
 
   let textarea = $state<HTMLTextAreaElement | null>(null);
@@ -190,11 +191,18 @@
         {@const pastedLineCount = getLineCount(attachment.text)}
         {@const pastedPreview = getPastedPreview(attachment.text)}
         <div class="pasted-attachment">
-          <div class="pasted-preview" title={attachment.text}>{pastedPreview}</div>
-          <div class="pasted-meta">
-            Pasted · {pastedLineCount}
-            {pastedLineCount === 1 ? 'line' : 'lines'}
-          </div>
+          <button
+            class="pasted-content-button"
+            type="button"
+            aria-label="View pasted content"
+            onclick={() => onOpenPaste(attachment.text)}
+          >
+            <span class="pasted-preview" title={attachment.text}>{pastedPreview}</span>
+            <span class="pasted-meta">
+              Pasted · {pastedLineCount}
+              {pastedLineCount === 1 ? 'line' : 'lines'}
+            </span>
+          </button>
 
           <div class="paste-actions">
             <button
@@ -613,6 +621,17 @@
     border: 1px solid rgba(0, 243, 255, 0.22);
     border-radius: 8px;
     background: rgba(0, 243, 255, 0.035);
+  }
+  .pasted-content-button {
+    display: grid;
+    min-width: 0;
+    gap: 2px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    text-align: left;
+    cursor: pointer;
   }
   .pasted-preview {
     min-width: 0;
