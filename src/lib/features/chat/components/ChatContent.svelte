@@ -7,7 +7,13 @@
 
   let inputValue = $state('');
   let wasLoading = false;
-  let pastedContent = $state<string | null>(null);
+  let pastedContent = $state<{
+    text: string;
+    title: string;
+    downloadable: boolean;
+  } | null>(null);
+  let previewCopied = $state(false);
+  let previewActionError = $state<string | null>(null);
   let contentEl = $state<HTMLDivElement | null>(null);
   let previewCloseButton = $state<HTMLButtonElement | null>(null);
 
@@ -20,6 +26,37 @@
 
   function handleInputChange(value: string) {
     inputValue = value;
+  }
+
+  function openPastePreview(text: string, title: string, downloadable = false) {
+    pastedContent = { text, title, downloadable };
+    previewCopied = false;
+    previewActionError = null;
+  }
+
+  async function copyPreviewText() {
+    if (!pastedContent) return;
+    try {
+      await navigator.clipboard.writeText(pastedContent.text);
+      previewCopied = true;
+      previewActionError = null;
+    } catch {
+      previewActionError = 'Could not copy text. Check clipboard permissions and try again.';
+    }
+  }
+
+  function downloadPreviewText() {
+    if (!pastedContent?.downloadable) return;
+    const url = URL.createObjectURL(
+      new Blob([pastedContent.text], { type: 'text/plain;charset=utf-8' }),
+    );
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = pastedContent.title;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
   function handleKeydown(event: KeyboardEvent) {
@@ -76,7 +113,7 @@
   <ChatFeed
     messages={chatState.messages}
     isLoading={chatState.isLoading}
-    onOpenPaste={(text) => (pastedContent = text)}
+    onOpenPaste={(text) => openPastePreview(text, 'Pasted text.txt', true)}
   />
   <ChatInput
     {inputValue}
@@ -84,7 +121,7 @@
     onSend={sendMessage}
     onInputChange={handleInputChange}
     onStop={() => chatState.stopGeneration()}
-    onOpenPaste={(text) => (pastedContent = text)}
+    onOpenPaste={(text) => openPastePreview(text, 'Pasted content')}
   />
   {#if pastedContent !== null}
     <div class="pasted-content-overlay">
@@ -102,8 +139,21 @@
       >
         <header class="pasted-content-header">
           <div>
-            <h2 id="pasted-content-title">Pasted content</h2>
-            <p>{getSizeLabel(pastedContent)} · {getLineCount(pastedContent)} lines</p>
+            <h2 id="pasted-content-title">{pastedContent.title}</h2>
+            <p>{getSizeLabel(pastedContent.text)} · {getLineCount(pastedContent.text)} lines</p>
+            {#if pastedContent.downloadable}
+              <div class="pasted-content-actions">
+                <button type="button" class="pasted-content-action" onclick={copyPreviewText}>
+                  {previewCopied ? 'Copied' : 'Copy'}
+                </button>
+                <button type="button" class="pasted-content-action" onclick={downloadPreviewText}>
+                  Download
+                </button>
+              </div>
+            {/if}
+            {#if previewActionError}
+              <p class="pasted-content-error" role="alert">{previewActionError}</p>
+            {/if}
           </div>
           <button
             bind:this={previewCloseButton}
@@ -113,7 +163,7 @@
             onclick={() => (pastedContent = null)}>×</button
           >
         </header>
-        <pre class="pasted-content-text">{pastedContent}</pre>
+        <pre class="pasted-content-text">{pastedContent.text}</pre>
       </dialog>
     </div>
   {/if}
@@ -191,6 +241,34 @@
     margin-top: 4px;
     color: rgba(0, 243, 255, 0.55);
     font-size: 0.68rem;
+  }
+
+  .pasted-content-actions {
+    display: flex;
+    gap: 6px;
+    margin-top: 8px;
+  }
+
+  .pasted-content-action {
+    padding: 4px 8px;
+    border: 1px solid rgba(0, 243, 255, 0.3);
+    border-radius: 4px;
+    background: transparent;
+    color: #c8eeff;
+    font: inherit;
+    font-size: 0.7rem;
+    cursor: pointer;
+  }
+
+  .pasted-content-action:hover,
+  .pasted-content-action:focus-visible {
+    border-color: #00f3ff;
+    color: #00f3ff;
+    outline: none;
+  }
+
+  .pasted-content-header .pasted-content-error {
+    color: #ffb6b6;
   }
 
   .pasted-content-close {

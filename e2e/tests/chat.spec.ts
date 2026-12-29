@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { readFile } from 'node:fs/promises';
 import { mockTauriBridge } from './helpers/mockTauri';
 
 /**
@@ -345,6 +346,46 @@ test.describe('Chat Feature', () => {
 
     await chips.first().click();
     await expect(chatWindow.getByRole('dialog')).toContainText(pastedText);
+  });
+
+  test('sent paste preview copies and downloads a text file', async ({ page }) => {
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Chat' }).click();
+
+    const chatWindow = page.locator('.chat-window-wrapper');
+    const textarea = chatWindow.locator('.composer-controls > textarea:not(.compact-mirror)');
+    const pastedText = Array.from({ length: 5 }, (_, index) => `source line ${index + 1}`).join(
+      '\n',
+    );
+    await textarea.evaluate((element, text) => {
+      const clipboardData = new DataTransfer();
+      clipboardData.setData('text/plain', text);
+      element.dispatchEvent(
+        new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }),
+      );
+    }, pastedText);
+    await chatWindow.getByRole('button', { name: 'Send message' }).click();
+    await chatWindow.getByRole('button', { name: 'Open pasted text 1' }).click();
+
+    const dialog = chatWindow.getByRole('dialog', { name: 'Pasted text.txt' });
+    await expect(dialog).toContainText(pastedText);
+    await dialog.getByRole('button', { name: 'Copy' }).click();
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          navigator.clipboard.readText().then((text) => text.replace(/\r\n/g, '\n')),
+        ),
+      )
+      .toBe(pastedText);
+
+    const downloadPromise = page.waitForEvent('download');
+    await dialog.getByRole('button', { name: 'Download' }).click();
+    const download = await downloadPromise;
+    expect(download.suggestedFilename()).toBe('Pasted text.txt');
+    const filePath = await download.path();
+    expect(filePath).not.toBeNull();
+    await expect(readFile(filePath!, 'utf8')).resolves.toBe(pastedText);
   });
 
   test('converts only confident pasted Myanmar lines and lets the user restore Zawgyi', async ({
