@@ -1,6 +1,13 @@
 <!-- src/lib/components/chat/ChatInput.svelte -->
 <script lang="ts">
   import { onMount, tick } from 'svelte';
+  import { convertZawgyiLines } from '$lib/features/chat/zawgyi';
+
+  type PasteAttachment = { id: number; text: string; originalText?: string };
+  type ConversionNotice =
+    | { kind: 'typed'; originalText: string; convertedText: string }
+    | { kind: 'inline'; originalText: string; convertedText: string; start: number }
+    | { kind: 'attachment'; attachmentId: number; originalText: string };
 
   let { inputValue, isLoading, onSend, onInputChange, onStop, onOpenPaste } = $props<{
     inputValue: string;
@@ -16,11 +23,14 @@
   let compactWidthMarker = $state<HTMLSpanElement | null>(null);
   let composerControls = $state<HTMLDivElement | null>(null);
   let footerRight = $state<HTMLDivElement | null>(null);
-  let pastedAttachments = $state<Array<{ id: number; text: string }>>([]);
+  let pastedAttachments = $state<PasteAttachment[]>([]);
+  let conversionNotice = $state<ConversionNotice | null>(null);
+  let typedUnicodeText = $state('');
   let pasteEditUndo: {
-    attachment: { id: number; text: string };
+    attachment: PasteAttachment;
     index: number;
     previousInputValue: string;
+    previousConversionNotice: ConversionNotice | null;
   } | null = null;
   let nextPasteId = 0;
   let isExpanded = $state(false);
@@ -34,6 +44,15 @@
 
   onMount(() => {
     textarea?.focus();
+  });
+
+  $effect(() => {
+    const text = inputValue;
+    const timeout = setTimeout(() => {
+      const conversion = convertZawgyiLines(text);
+      typedUnicodeText = conversion.changed ? conversion.text : '';
+    }, 180);
+    return () => clearTimeout(timeout);
   });
 
   let isMultiline = $derived(isExpanded);
@@ -122,6 +141,7 @@
       restored.splice(pasteEditUndo.index, 0, pasteEditUndo.attachment);
       pastedAttachments = restored;
       onInputChange(pasteEditUndo.previousInputValue);
+      conversionNotice = pasteEditUndo.previousConversionNotice;
       pasteEditUndo = null;
       return;
     }
@@ -133,9 +153,26 @@
     handleSend();
   }
 
-  function movePasteToDraft(index: number, attachment: { id: number; text: string }) {
-    pasteEditUndo = { attachment, index, previousInputValue: inputValue };
+  function movePasteToDraft(index: number, attachment: PasteAttachment) {
+    pasteEditUndo = {
+      attachment,
+      index,
+      previousInputValue: inputValue,
+      previousConversionNotice: conversionNotice,
+    };
     pastedAttachments = pastedAttachments.filter((item) => item.id !== attachment.id);
+    if (attachment.originalText !== undefined) {
+      conversionNotice = {
+        kind: 'typed',
+        originalText: attachment.originalText,
+        convertedText: attachment.text,
+      };
+    } else if (
+      conversionNotice?.kind === 'attachment' &&
+      conversionNotice.attachmentId === attachment.id
+    ) {
+      conversionNotice = null;
+    }
     onInputChange(attachment.text);
     void tick().then(() => {
       textarea?.focus();
@@ -146,17 +183,87 @@
 
   function handlePaste(event: ClipboardEvent) {
     pasteEditUndo = null;
-    const text = event.clipboardData?.getData('text/plain') ?? '';
+    const originalText = event.clipboardData?.getData('text/plain') ?? '';
+    if (!originalText.trim()) return;
+
+    event.preventDefault();
+    conversionNotice = null;
+    const conversion = convertZawgyiLines(originalText);
+    const text = conversion.text;
     const lineCount = getLineCount(text);
-    if (
-      !text.trim() ||
-      (lineCount < LARGE_PASTE_MIN_LINES && text.length < LARGE_PASTE_MIN_CHARS)
-    ) {
+    if (lineCount >= LARGE_PASTE_MIN_LINES || text.length >= LARGE_PASTE_MIN_CHARS) {
+      const attachment: PasteAttachment = {
+        id: nextPasteId++,
+        text,
+        ...(conversion.changed ? { originalText } : {}),
+      };
+      pastedAttachments = [...pastedAttachments, attachment];
+      if (conversion.changed) {
+        conversionNotice = {
+          kind: 'attachment',
+          attachmentId: attachment.id,
+          originalText,
+        };
+      }
       return;
     }
 
-    event.preventDefault();
-    pastedAttachments = [...pastedAttachments, { id: nextPasteId++, text }];
+    const start = textarea?.selectionStart ?? inputValue.length;
+    const end = textarea?.selectionEnd ?? start;
+    const nextValue = `${inputValue.slice(0, start)}${text}${inputValue.slice(end)}`;
+    onInputChange(nextValue);
+    if (conversion.changed) {
+      conversionNotice = { kind: 'inline', originalText, convertedText: text, start };
+    }
+    void tick().then(() => {
+      const caret = start + text.length;
+      textarea?.focus();
+      textarea?.setSelectionRange(caret, caret);
+    });
+  }
+
+  function handleInput(value: string) {
+    if (conversionNotice?.kind === 'typed' || conversionNotice?.kind === 'inline') {
+      conversionNotice = null;
+    }
+    pasteEditUndo = null;
+    onInputChange(value);
+  }
+
+  function convertTypedText() {
+    const conversion = convertZawgyiLines(inputValue);
+    if (!conversion.changed) return;
+    conversionNotice = {
+      kind: 'typed',
+      originalText: inputValue,
+      convertedText: conversion.text,
+    };
+    typedUnicodeText = '';
+    onInputChange(conversion.text);
+  }
+
+  function restoreOriginalText() {
+    const notice = conversionNotice;
+    if (!notice) return;
+    pasteEditUndo = null;
+
+    if (notice.kind === 'attachment') {
+      pastedAttachments = pastedAttachments.map((attachment) =>
+        attachment.id === notice.attachmentId
+          ? { ...attachment, text: notice.originalText, originalText: undefined }
+          : attachment,
+      );
+    } else if (notice.kind === 'typed' && inputValue === notice.convertedText) {
+      onInputChange(notice.originalText);
+    } else if (notice.kind === 'inline') {
+      const end = notice.start + notice.convertedText.length;
+      if (inputValue.slice(notice.start, end) === notice.convertedText) {
+        onInputChange(
+          `${inputValue.slice(0, notice.start)}${notice.originalText}${inputValue.slice(end)}`,
+        );
+      }
+    }
+    conversionNotice = null;
   }
 
   function handleAttachmentWheel(event: WheelEvent) {
@@ -176,6 +283,7 @@
     onSend(pastedText || null);
     pastedAttachments = [];
     pasteEditUndo = null;
+    conversionNotice = null;
   }
 </script>
 
@@ -223,6 +331,12 @@
               aria-label="Remove pasted text"
               onclick={() => {
                 pastedAttachments = pastedAttachments.filter((item) => item.id !== attachment.id);
+                if (
+                  conversionNotice?.kind === 'attachment' &&
+                  conversionNotice.attachmentId === attachment.id
+                ) {
+                  conversionNotice = null;
+                }
                 pasteEditUndo = null;
               }}
             >
@@ -233,6 +347,17 @@
           </div>
         </div>
       {/each}
+    </div>
+  {/if}
+
+  {#if conversionNotice}
+    <div class="conversion-notice" role="status">
+      <span>Zawgyi စာကို Unicode ပြောင်းထားပါတယ် ·</span>
+      <button type="button" onclick={restoreOriginalText}>မူရင်းပြန်ထား</button>
+    </div>
+  {:else if typedUnicodeText}
+    <div class="conversion-notice" role="status">
+      <button type="button" onclick={convertTypedText}>Unicode ပြောင်းမည်</button>
     </div>
   {/if}
 
@@ -254,7 +379,7 @@
       wrap="soft"
       placeholder="Write a message..."
       value={inputValue}
-      oninput={(e) => onInputChange(e.currentTarget.value)}
+      oninput={(e) => handleInput(e.currentTarget.value)}
       onpaste={handlePaste}
       onkeydown={handleKeydown}
       spellcheck="false"
@@ -363,6 +488,24 @@
     box-shadow:
       0 0 0 1px rgba(0, 243, 255, 0.08),
       0 0 20px rgba(0, 243, 255, 0.1) inset;
+  }
+
+  .conversion-notice {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 4px 10px 0;
+    color: rgba(0, 243, 255, 0.62);
+    font-size: 0.68rem;
+  }
+  .conversion-notice button {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: #00f3ff;
+    font: inherit;
+    text-decoration: underline;
+    cursor: pointer;
   }
 
   .composer-controls {

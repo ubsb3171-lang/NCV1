@@ -149,8 +149,10 @@ test.describe('Chat Feature', () => {
       element.dispatchEvent(event);
       return event.defaultPrevented;
     });
-    expect(shortPasteWasPrevented).toBe(false);
+    expect(shortPasteWasPrevented).toBe(true);
     await expect(chatWindow.getByText(/^Pasted ·/)).toHaveCount(0);
+    await expect(textarea).toHaveValue('Existing draftShort paste');
+    await textarea.fill('Existing draft');
 
     async function pasteLongText() {
       await textarea.evaluate((element, text) => {
@@ -293,6 +295,77 @@ test.describe('Chat Feature', () => {
     await chatWindow.getByRole('button', { name: 'View pasted content' }).click();
     await chatWindow.getByRole('button', { name: 'Close pasted content' }).last().click();
     await expect(dialog).toHaveCount(0);
+  });
+
+  test('converts only confident pasted Myanmar lines and lets the user restore Zawgyi', async ({
+    page,
+  }) => {
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Chat' }).click();
+
+    const chatWindow = page.locator('.chat-window-wrapper');
+    const textarea = chatWindow.locator('.composer-controls > textarea:not(.compact-mirror)');
+    const original = 'prefix မဂၤလာပါ suffix\nမင်္ဂလာပါ\nၵႃႈ\nမန်ဘာသာ';
+    const converted = 'prefix မင်္ဂလာပါ suffix\nမင်္ဂလာပါ\nၵႃႈ\nမန်ဘာသာ';
+    const pasteWasPrevented = await textarea.evaluate((element, text) => {
+      const clipboardData = new DataTransfer();
+      clipboardData.setData('text/plain', text);
+      const event = new ClipboardEvent('paste', {
+        clipboardData,
+        bubbles: true,
+        cancelable: true,
+      });
+      element.dispatchEvent(event);
+      return event.defaultPrevented;
+    }, original);
+
+    expect(pasteWasPrevented).toBe(true);
+    await expect(textarea).toHaveValue(converted);
+    await expect(chatWindow.getByText('Zawgyi စာကို Unicode ပြောင်းထားပါတယ် ·')).toBeVisible();
+    await chatWindow.getByRole('button', { name: 'မူရင်းပြန်ထား' }).click();
+    await expect(textarea).toHaveValue(original);
+
+    await textarea.fill('မဂၤလာပါ');
+    const convertButton = chatWindow.getByRole('button', { name: 'Unicode ပြောင်းမည်' });
+    await expect(convertButton).toBeVisible();
+    await expect(textarea).toHaveValue('မဂၤလာပါ');
+    await convertButton.click();
+    await expect(textarea).toHaveValue('မင်္ဂလာပါ');
+    await expect(chatWindow.getByRole('button', { name: 'မူရင်းပြန်ထား' })).toBeVisible();
+    await chatWindow.getByRole('button', { name: 'မူရင်းပြန်ထား' }).click();
+    await expect(textarea).toHaveValue('မဂၤလာပါ');
+
+    await textarea.fill('က');
+    await expect(chatWindow.getByRole('button', { name: 'Unicode ပြောင်းမည်' })).toHaveCount(0);
+  });
+
+  test('converts long pasted Zawgyi before making a card and can restore the original', async ({
+    page,
+  }) => {
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Chat' }).click();
+
+    const chatWindow = page.locator('.chat-window-wrapper');
+    const textarea = chatWindow.locator('.composer-controls > textarea:not(.compact-mirror)');
+    const original = Array.from({ length: 5 }, () => 'မဂၤလာပါ').join('\n');
+    const converted = Array.from({ length: 5 }, () => 'မင်္ဂလာပါ').join('\n');
+    await textarea.evaluate((element, text) => {
+      const clipboardData = new DataTransfer();
+      clipboardData.setData('text/plain', text);
+      element.dispatchEvent(
+        new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }),
+      );
+    }, original);
+
+    await expect(chatWindow.getByText('Pasted · 5 lines')).toBeVisible();
+    await expect(chatWindow.getByRole('button', { name: 'မူရင်းပြန်ထား' })).toBeVisible();
+    await chatWindow.getByRole('button', { name: 'View pasted content' }).click();
+    await expect(chatWindow.getByRole('dialog')).toContainText(converted);
+    await page.keyboard.press('Escape');
+
+    await chatWindow.getByRole('button', { name: 'မူရင်းပြန်ထား' }).click();
+    await chatWindow.getByRole('button', { name: 'View pasted content' }).click();
+    await expect(chatWindow.getByRole('dialog')).toContainText(original);
   });
 
   test('plain Enter sends and Shift+Enter expands the composer', async ({ page }) => {
