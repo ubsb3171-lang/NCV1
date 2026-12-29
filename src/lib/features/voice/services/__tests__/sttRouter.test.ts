@@ -220,6 +220,46 @@ describe('createSttRouter', () => {
     }
   });
 
+  it('returns local empty speech after Live and cloud throw', async () => {
+    const router = createSttRouter({
+      live: vi.fn(async () => {
+        throw new Error('live');
+      }),
+      cloud: vi.fn(async () => {
+        throw new Error('cloud');
+      }),
+      local: vi.fn(async () => ({ text: '', provider: 'local' as const })),
+      getSttMode: () => 'live',
+      getAllowCloudStt: () => true,
+      clock: () => 0,
+    });
+    await expect(router.transcribeSegment(new Float32Array(1600), 16000)).resolves.toMatchObject({
+      text: '',
+      provider: 'local',
+      fallbackFrom: ['live', 'cloud'],
+    });
+  });
+
+  it('returns cloud empty speech after Live throws and local throws', async () => {
+    const router = createSttRouter({
+      live: vi.fn(async () => {
+        throw new Error('live');
+      }),
+      cloud: vi.fn(async () => ({ text: '', provider: 'cloud' as const })),
+      local: vi.fn(async () => {
+        throw new Error('local');
+      }),
+      getSttMode: () => 'live',
+      getAllowCloudStt: () => true,
+      clock: () => 0,
+    });
+    await expect(router.transcribeSegment(new Float32Array(1600), 16000)).resolves.toMatchObject({
+      text: '',
+      provider: 'cloud',
+      fallbackFrom: ['live'],
+    });
+  });
+
   it('reports all failed and records sttAllFailed', async () => {
     const router = createSttRouter({
       live: vi.fn(async () => {
