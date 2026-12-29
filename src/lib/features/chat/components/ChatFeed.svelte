@@ -103,7 +103,7 @@
       {:else if msg.type === 'assistant'}
         <div class="msg-block">
           <div class="assistant-msg">
-            <span class="label">AI:</span>
+            <span class="sr-only">Assistant response</span>
             <MarkdownRenderer content={msg.text} isStreaming={isLastStreamingMessage(i, msg)} />
             {#if msg.notice}
               <p class="response-notice">{msg.notice}</p>
@@ -185,7 +185,7 @@
           {/if}
           {#if msg.text.trim()}
             <div class="user-msg">
-              <span class="label">You:</span>
+              <span class="sr-only">Your message</span>
               <span class="user-text">{msg.text}</span>
             </div>
           {/if}
@@ -399,7 +399,7 @@
   }
 
   .assistant-msg {
-    color: #00f3ff;
+    color: #e6f4f8;
     line-height: 1.5;
     border-left: 2px solid rgba(0, 243, 255, 0.3);
     padding: 6px 10px;
@@ -449,16 +449,16 @@
     border-radius: 4px 0 0 4px;
   }
 
-  .label {
-    color: #fff;
-    font-weight: bold;
-    text-shadow: 0 0 8px rgba(255, 255, 255, 0.8);
-    font-size: 0.72rem;
-    display: block;
-    margin-bottom: 3px;
-  }
-  .user-msg .label {
-    text-align: left;
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
   }
 
   .user-text {
@@ -547,9 +547,9 @@
     gap: 4px;
     background: transparent;
     border: 1px solid transparent;
-    color: rgba(0, 243, 255, 0.35);
+    color: rgba(200, 238, 255, 0.72);
     font-family: inherit;
-    font-size: 0.65rem;
+    font-size: 0.75rem;
     letter-spacing: 0.5px;
     padding: 2px 7px 2px 5px;
     border-radius: 3px;
@@ -577,7 +577,7 @@
     border-color: rgba(57, 255, 20, 0.3);
   }
   .action-btn.ghost {
-    color: rgba(0, 243, 255, 0.18);
+    color: rgba(200, 238, 255, 0.72);
   }
   .action-btn:disabled {
     cursor: default;

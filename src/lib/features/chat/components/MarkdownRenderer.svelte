@@ -24,7 +24,7 @@
   .markdown-body {
     line-height: 1.6;
     word-break: break-word;
-    font-size: 0.8rem;
+    font-size: 0.9rem;
     letter-spacing: 0.3px;
   }
 
