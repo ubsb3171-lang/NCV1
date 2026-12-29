@@ -445,9 +445,48 @@ plus data-derived percentiles for `other-*` / grey-zone rules:
 | `candidate_match`        |              0.5686 | 4 s different-speaker pairwise p99.5 (0.5% false promotion at 4 s; accepts ~99% of 4 s and ~63% of 2 s same-speaker pairs).                |
 | `refine_match`           |              0.8131 | 4 s same-speaker centroid-vs-test p25 (above 4 s impostor max 0.6648; updates owner centroid only on cleanest 75% of 4 s owner speech).    |
 
-Phantom-other counts (`Candidate` or `Other` on owner trials) with these thresholds:
-`first_2s`: 3/499 (3 `Candidate`, 0 `Other`; 2 are leading-silence clips at `-60` to `-72 dBFS` and 1 at `0.4258`);
-`first_4s`: 0/429; `full`: 0/429.
+Re-runnable corrected recount (Model A, real trial clip lengths and RMS level):
+`cd src-tauri && cargo run --manifest-path crates/moe-spk/Cargo.toml --locked --features dev-models --bin calibrate_slr80 -- resources/models/spk/3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx ../scripts/spk-spike/data/audio ../scripts/spk-spike/data/slr80_calibration.json 1729`
+with the 599-clip deterministic SLR80 subset at `scripts/spk-spike/data`.
+
+| Bucket   | Owner trials | Candidate | Other | Phantom-other | Unknown reasons | Level p10/p50/p90 dBFS   |
+| -------- | -----------: | --------: | ----: | ------------: | --------------- | ------------------------ |
+| first_2s |          480 |         0 |     0 |             0 | TooShort 480    | -31.93 / -27.87 / -19.42 |
+| first_4s |          480 |         0 |     0 |             0 | TooShort 17     | -30.63 / -26.73 / -18.73 |
+| full     |          480 |         0 |     0 |             0 | TooShort 17     | -30.63 / -26.73 / -18.73 |
+
+This corrected recount replaces the earlier ad-hoc `3/499` and `0/429`
+numbers, which were not committed or reproducible. `evaluate_calls` now passes
+the trial's measured `voiced_ms` and level instead of constants
+`4_000 ms` / `-20 dBFS`. The new result found no remaining Candidate/Other
+case, so no `min_classify_level_dbfs` change or owner-match threshold move is
+justified. The 2 s bucket remains UNVALIDATED; the 2 s threshold is retained
+only in shadow classification until real owner hardware trials verify it.
+
+## R5 natural-use verdict
+
+The replay command is:
+`python scripts/replay/compare_spk_sidecars.py --recording-dir <dir> [--truth-json <truth.json>] [--output <report.json>]`.
+Rows with `speakerReliable: false` are excluded from acceptance numbers and
+printed separately. Sidecars without `speakerReliable` are treated as
+reliable-unknown and counted separately; they do not crash old recordings.
+
+The GO thresholds are proposals for the owner to confirm:
+owner accept >= 90%, Other-to-Owner <= 2%, p95 speaker latency <= 150 ms,
+with at least 100 reliable owner utterances voiced >= 4 s and 40 other
+utterances. Below those counts the verdict is INCONCLUSIVE; otherwise failure
+of any threshold is NO-GO.
+
+## C3 Cargo.lock report
+
+CI builds the app from `src-tauri` and runs
+`cargo test --locked`, `cargo test -p moe-spk --locked`, and app clippy from
+that directory. A normal standalone `--manifest-path crates/moe-spk/Cargo.toml`
+build creates `src-tauri/crates/moe-spk/Cargo.lock`; the workspace app build
+uses `src-tauri/Cargo.lock`. There is no CI need for the crate-local lock
+because CI resolves and locks through the app workspace. Recommendation: do not
+commit `src-tauri/crates/moe-spk/Cargo.lock` unless the package is later
+promoted to a standalone build.
 
 ## M5 verification record
 
