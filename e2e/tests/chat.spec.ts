@@ -182,7 +182,7 @@ test.describe('Chat Feature', () => {
     await expect(sentMessage).toContainText('Updated pasted content');
   });
 
-  test('multiple long pasted attachments expand horizontally', async ({ page }) => {
+  test('paste cards stay compact and scroll horizontally with wheel input', async ({ page }) => {
     await page.goto('/');
     await page.getByRole('button', { name: 'Chat' }).click();
 
@@ -215,9 +215,32 @@ test.describe('Chat Feature', () => {
     });
 
     expect(metrics.scrollWidth).toBeGreaterThan(metrics.clientWidth);
-    expect(metrics.cardWidths.every((width) => width > 0)).toBe(true);
+    expect(metrics.cardWidths.every((width) => Math.abs(width - 150) < 1)).toBe(true);
     expect(metrics.cardPositions[1]).toBeGreaterThan(metrics.cardPositions[0]);
     expect(metrics.cardPositions[2]).toBeGreaterThan(metrics.cardPositions[1]);
+
+    await expect(chatWindow.getByRole('button', { name: 'Edit pasted text' }).first()).toBeHidden();
+    await attachments.nth(1).hover();
+    await expect(
+      chatWindow.getByRole('button', { name: 'Edit pasted text' }).first(),
+    ).toBeVisible();
+    await attachments.nth(0).evaluate((element) => {
+      element.dispatchEvent(
+        new WheelEvent('wheel', { deltaY: 120, bubbles: true, cancelable: true }),
+      );
+    });
+    await expect
+      .poll(() =>
+        chatWindow.locator('.pasted-attachments').evaluate((element) => element.scrollLeft),
+      )
+      .toBeGreaterThan(0);
+
+    await page.evaluate(() => {
+      document.documentElement.dataset.pointerSource = 'gesture';
+    });
+    await expect(
+      chatWindow.getByRole('button', { name: 'Remove pasted text' }).first(),
+    ).toBeVisible();
   });
 
   test('plain Enter sends and Shift+Enter expands the composer', async ({ page }) => {

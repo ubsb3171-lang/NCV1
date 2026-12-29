@@ -131,6 +131,16 @@
     editingPasteId = null;
   }
 
+  function handleAttachmentWheel(event: WheelEvent) {
+    const container = event.currentTarget;
+    if (!(container instanceof HTMLElement)) return;
+    const delta = event.deltaY || event.deltaX;
+    if (!delta) return;
+    event.preventDefault();
+    event.stopPropagation();
+    container.scrollLeft += delta;
+  }
+
   function handleSend() {
     if (isLoading) return;
     const pastedText = pastedAttachments.map((attachment) => attachment.text).join('\n');
@@ -148,7 +158,7 @@
   style="--textarea-height: {textareaHeight}px"
 >
   {#if pastedAttachments.length > 0}
-    <div class="pasted-attachments">
+    <div class="pasted-attachments" onwheel={handleAttachmentWheel}>
       {#each pastedAttachments as attachment (attachment.id)}
         {@const pastedLineCount = getLineCount(attachment.text)}
         {@const pastedPreview = getPastedPreview(attachment.text)}
@@ -559,28 +569,38 @@
   /* ── Pasted attachment ───────────────────────────────────── */
   .pasted-attachments {
     display: flex;
+    flex-wrap: nowrap;
     gap: 10px;
     max-width: 100%;
     padding: 8px 10px 0;
     overflow-x: auto;
     overflow-y: hidden;
     scrollbar-width: thin;
+    scrollbar-color: rgba(0, 243, 255, 0.2) transparent;
+    mask-image: linear-gradient(90deg, transparent, #000 14px, #000 calc(100% - 14px), transparent);
   }
   .pasted-attachments::-webkit-scrollbar {
     height: 3px;
+  }
+  .pasted-attachments::-webkit-scrollbar-track {
+    background: transparent;
   }
   .pasted-attachments::-webkit-scrollbar-thumb {
     background: rgba(0, 243, 255, 0.2);
     border-radius: 2px;
   }
   .pasted-attachment {
-    flex: 0 0 min(320px, calc(100% - 20px));
+    position: relative;
+    flex: 0 0 150px;
+    box-sizing: border-box;
+    min-width: 0;
+    min-height: 56px;
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    align-items: center;
-    gap: 6px 10px;
+    grid-template-columns: minmax(0, 1fr);
+    align-content: center;
+    gap: 2px;
     margin: 0;
-    padding: 8px 10px;
+    padding: 8px 30px 8px 8px;
     border: 1px solid rgba(0, 243, 255, 0.22);
     border-radius: 8px;
     background: rgba(0, 243, 255, 0.035);
@@ -594,7 +614,9 @@
     font-size: 0.78rem;
   }
   .pasted-meta {
-    margin-top: 3px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     color: rgba(0, 243, 255, 0.35);
     font-size: 0.65rem;
   }
@@ -612,11 +634,21 @@
     font-size: 0.78rem;
   }
   .paste-actions {
-    grid-column: 2;
-    grid-row: 1 / span 2;
+    position: absolute;
+    top: 2px;
+    right: 2px;
     display: flex;
     align-items: center;
-    gap: 4px;
+    gap: 0;
+    opacity: 0;
+    visibility: hidden;
+    transition: opacity 0.12s;
+  }
+  .pasted-attachment:hover .paste-actions,
+  .pasted-attachment:focus-within .paste-actions,
+  :global(html[data-pointer-source='gesture']) .paste-actions {
+    opacity: 1;
+    visibility: visible;
   }
   .paste-action {
     display: inline-flex;
