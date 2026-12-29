@@ -63,4 +63,21 @@ test.describe('Smoke Tests', () => {
     await page.getByRole('button', { name: 'Chat' }).click();
     await expect(page.locator('textarea:not(.compact-mirror)')).toHaveCSS('user-select', 'text');
   });
+
+  test('hub actions open chat without adding a backend integration notice', async ({ page }) => {
+    await page.goto('/');
+
+    const hub = page.getByRole('button', { name: 'AETHER Control Hub' });
+    const box = await hub.boundingBox();
+    expect(box).not.toBeNull();
+    await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
+
+    const action = page.getByRole('button', { name: 'Action 1' });
+    await expect(action).toBeVisible();
+    await action.click();
+
+    await expect(page.locator('.chat-window-wrapper')).toBeVisible();
+    await expect(page.getByText('Action 1 is ready for backend integration.')).toHaveCount(0);
+    await expect(page.locator('.system-msg')).toHaveCount(0);
+  });
 });
