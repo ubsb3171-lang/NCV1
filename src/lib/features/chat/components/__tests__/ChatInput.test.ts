@@ -43,6 +43,7 @@ describe('ChatInput', () => {
     expect(textarea).not.toBeNull();
     expect(textarea?.disabled).toBe(false);
     expect(textarea?.getAttribute('placeholder')).toBe('Write a message...');
+    expect(container.querySelector('.char-count')).toBeNull();
 
     fireEvent.input(textarea!, { target: { value: 'draft while waiting' } });
     fireEvent.keyDown(textarea!, { key: 'Enter' });

@@ -69,6 +69,48 @@ test.describe('Chat Feature', () => {
     await expect(textarea).toHaveValue('');
   });
 
+  test('focuses Chat input when opened and keeps focus there after a reply', async ({ page }) => {
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Chat' }).click();
+
+    const chatWindow = page.locator('.chat-window-wrapper');
+    const textarea = chatWindow.locator('.composer-controls > textarea:not(.compact-mirror)');
+    await expect(textarea).toBeFocused();
+    await expect(textarea).toHaveAttribute('placeholder', 'Write a message...');
+    await expect(chatWindow.locator('.char-count')).toHaveCount(0);
+    await textarea.fill('Focus after reply');
+    await textarea.press('Enter');
+
+    await expect(chatWindow.locator('.response-notice')).toBeVisible();
+    await expect(textarea).toBeFocused();
+  });
+
+  test('disabled attach and mic placeholders do not highlight on hover', async ({ page }) => {
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Chat' }).click();
+
+    const chatWindow = page.locator('.chat-window-wrapper');
+    const attach = chatWindow.getByRole('button', { name: 'Attach file' });
+    const mic = chatWindow.getByRole('button', { name: 'Voice input (coming soon)' });
+
+    for (const button of [attach, mic]) {
+      await expect(button).toBeDisabled();
+      const base = await button.evaluate((element) => ({
+        color: getComputedStyle(element).color,
+        background: getComputedStyle(element).backgroundColor,
+      }));
+      await button.hover();
+      await expect
+        .poll(() =>
+          button.evaluate((element) => ({
+            color: getComputedStyle(element).color,
+            background: getComputedStyle(element).backgroundColor,
+          })),
+        )
+        .toEqual(base);
+    }
+  });
+
   test('chat window can be closed', async ({ page }) => {
     await page.goto('/');
     await page.waitForLoadState('networkidle');

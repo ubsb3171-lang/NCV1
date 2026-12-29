@@ -1,6 +1,6 @@
 <!-- src/lib/components/chat/ChatInput.svelte -->
 <script lang="ts">
-  import { tick } from 'svelte';
+  import { onMount, tick } from 'svelte';
 
   let { inputValue, isLoading, onSend, onInputChange, onStop } = $props<{
     inputValue: string;
@@ -26,6 +26,10 @@
   const SINGLE_LINE_H = 24;
   const LARGE_PASTE_MIN_LINES = 5;
   const LARGE_PASTE_MIN_CHARS = 1000;
+
+  onMount(() => {
+    textarea?.focus();
+  });
 
   let isMultiline = $derived(isExpanded);
   let hasText = $derived(Boolean(inputValue.trim() || pastedAttachments.length > 0));
@@ -135,9 +139,6 @@
     pastedAttachments = [];
     editingPasteId = null;
   }
-
-  // Rough character count for the counter badge
-  let charCount = $derived(inputValue.length);
 </script>
 
 <div
@@ -255,12 +256,6 @@
       </div>
 
       <div bind:this={footerRight} class="footer-right">
-        {#if charCount > 80}
-          <span class="char-count" class:warn={charCount > 900} aria-live="polite">
-            {charCount}
-          </span>
-        {/if}
-
         <button
           class="mic-btn gesture-hoverable"
           title="Voice input (coming soon)"
@@ -433,7 +428,7 @@
     line-height: 1.45;
   }
   .composer-controls > textarea::placeholder {
-    color: rgba(0, 243, 255, 0.28);
+    color: rgba(0, 243, 255, 0.5);
   }
   .composer-controls > textarea:disabled {
     color: #888888;
@@ -498,20 +493,6 @@
     cursor: default;
   }
 
-  /* ── Char counter ─────────────────────────────────────────── */
-  .char-count {
-    font-size: 0.6rem;
-    color: rgba(0, 243, 255, 0.35);
-    font-variant-numeric: tabular-nums;
-    min-width: 24px;
-    text-align: right;
-    user-select: none;
-    -webkit-user-select: none;
-  }
-  .char-count.warn {
-    color: rgba(255, 170, 0, 0.7);
-  }
-
   .send-btn {
     display: inline-flex;
     align-items: center;
@@ -569,8 +550,8 @@
     width: 20px;
     height: 20px;
   }
-  :global(html:not([data-pointer-source='gesture'])) .mic-btn:hover,
-  .mic-btn:global([data-gesture-hover]) {
+  :global(html:not([data-pointer-source='gesture'])) .mic-btn:hover:not(:disabled),
+  .mic-btn:global([data-gesture-hover]):not(:disabled) {
     color: #00f3ff;
     background: rgba(0, 243, 255, 0.07);
   }
