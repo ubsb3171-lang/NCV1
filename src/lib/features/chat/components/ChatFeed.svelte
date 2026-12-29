@@ -73,6 +73,13 @@
     return false;
   }
 
+  function getTimeLabel(timestamp?: number): string {
+    if (timestamp === undefined) return '';
+    return new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }).format(
+      timestamp,
+    );
+  }
+
   async function copyText(text: string, idx: number) {
     try {
       await navigator.clipboard.writeText(text);
@@ -124,43 +131,50 @@
               </details>
             {/if}
           </div>
-          <div class="msg-actions">
-            <button
-              class="action-btn gesture-hoverable"
-              class:copied={copiedIdx === i}
-              onclick={() => copyText(msg.text, i)}
-              title="Copy response"
-              aria-label="Copy response"
-            >
-              {#if copiedIdx === i}
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"
-                  ><polyline points="20 6 9 17 4 12" /></svg
-                >
-                Copied
-              {:else}
+          {#if !isLoading}
+            <div class="msg-actions">
+              <button
+                class="action-btn gesture-hoverable"
+                class:copied={copiedIdx === i}
+                onclick={() => copyText(msg.text, i)}
+                title="Copy response"
+                aria-label="Copy response"
+              >
+                {#if copiedIdx === i}
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"
+                    ><polyline points="20 6 9 17 4 12" /></svg
+                  >
+                  Copied
+                {:else}
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                    ><rect x="9" y="9" width="13" height="13" rx="2" /><path
+                      d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"
+                    /></svg
+                  >
+                  Copy
+                {/if}
+              </button>
+              <button
+                class="action-btn ghost gesture-hoverable"
+                disabled={!isLatestAssistant(i)}
+                onclick={() => void chatState.retryLastAnswer()}
+                title="Retry"
+                aria-label="Retry"
+              >
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
-                  ><rect x="9" y="9" width="13" height="13" rx="2" /><path
-                    d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"
+                  ><path d="M1 4v6h6M23 20v-6h-6" /><path
+                    d="M20.49 9A9 9 0 005.64 5.64L1 10M23 14l-4.64 4.36A9 9 0 013.51 15"
                   /></svg
                 >
-                Copy
+                Retry
+              </button>
+              {#if msg.timestamp !== undefined}
+                <time class="message-time" datetime={new Date(msg.timestamp).toISOString()}>
+                  {getTimeLabel(msg.timestamp)}
+                </time>
               {/if}
-            </button>
-            <button
-              class="action-btn ghost gesture-hoverable"
-              disabled={isLoading || !isLatestAssistant(i)}
-              onclick={() => void chatState.retryLastAnswer()}
-              title="Retry"
-              aria-label="Retry"
-            >
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
-                ><path d="M1 4v6h6M23 20v-6h-6" /><path
-                  d="M20.49 9A9 9 0 005.64 5.64L1 10M23 14l-4.64 4.36A9 9 0 013.51 15"
-                /></svg
-              >
-              Retry
-            </button>
-          </div>
+            </div>
+          {/if}
         </div>
       {:else}
         <div class="msg-block user-block">
@@ -189,42 +203,49 @@
               <span class="user-text">{msg.text}</span>
             </div>
           {/if}
-          <div class="msg-actions user-actions">
-            <button
-              class="action-btn gesture-hoverable"
-              class:copied={copiedIdx === i}
-              onclick={() => copyText(getCombinedUserText(msg), i)}
-              title="Copy message"
-              aria-label="Copy message"
-            >
-              {#if copiedIdx === i}
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"
-                  ><polyline points="20 6 9 17 4 12" /></svg
-                >
-                Copied
-              {:else}
+          {#if !isLoading}
+            <div class="msg-actions user-actions">
+              {#if msg.timestamp !== undefined}
+                <time class="message-time" datetime={new Date(msg.timestamp).toISOString()}>
+                  {getTimeLabel(msg.timestamp)}
+                </time>
+              {/if}
+              <button
+                class="action-btn gesture-hoverable"
+                class:copied={copiedIdx === i}
+                onclick={() => copyText(getCombinedUserText(msg), i)}
+                title="Copy message"
+                aria-label="Copy message"
+              >
+                {#if copiedIdx === i}
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"
+                    ><polyline points="20 6 9 17 4 12" /></svg
+                  >
+                  Copied
+                {:else}
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                    ><rect x="9" y="9" width="13" height="13" rx="2" /><path
+                      d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"
+                    /></svg
+                  >
+                  Copy
+                {/if}
+              </button>
+              <button
+                class="action-btn ghost gesture-hoverable"
+                disabled
+                title="Edit (coming soon)"
+                aria-label="Edit"
+              >
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
-                  ><rect x="9" y="9" width="13" height="13" rx="2" /><path
-                    d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"
+                  ><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7" /><path
+                    d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"
                   /></svg
                 >
-                Copy
-              {/if}
-            </button>
-            <button
-              class="action-btn ghost gesture-hoverable"
-              disabled
-              title="Edit (coming soon)"
-              aria-label="Edit"
-            >
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
-                ><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7" /><path
-                  d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"
-                /></svg
-              >
-              Edit
-            </button>
-          </div>
+                Edit
+              </button>
+            </div>
+          {/if}
         </div>
       {/if}
     {/each}
@@ -534,11 +555,32 @@
     align-items: center;
     gap: 4px;
     padding-left: 12px;
+    max-height: 0;
+    overflow: hidden;
+    opacity: 0;
+    pointer-events: none;
+    transition:
+      max-height 0.16s ease,
+      opacity 0.16s ease;
+  }
+  .msg-block:hover > .msg-actions,
+  .msg-block:focus-within > .msg-actions,
+  :global(html[data-pointer-source='gesture']) .msg-actions {
+    max-height: 30px;
+    opacity: 1;
+    pointer-events: auto;
   }
   .user-actions {
     padding-left: 0;
     padding-right: 12px;
     justify-content: flex-end;
+  }
+  .message-time {
+    color: #b8d5dd;
+    font-size: 0.72rem;
+    white-space: nowrap;
+    user-select: none;
+    -webkit-user-select: none;
   }
 
   .action-btn {

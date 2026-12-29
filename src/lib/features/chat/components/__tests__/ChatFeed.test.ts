@@ -37,4 +37,16 @@ describe('ChatFeed error actions', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     expect(retry).toHaveBeenCalledOnce();
   });
+
+  it('hides message actions for every message while a response is loading', () => {
+    const { container } = render(ChatFeed, {
+      messages: [
+        { type: 'user', text: 'prompt', timestamp: Date.now() },
+        { type: 'assistant', text: 'partial answer', timestamp: Date.now() },
+      ],
+      isLoading: true,
+    });
+
+    expect(container.querySelector('.msg-actions')).toBeNull();
+  });
 });
