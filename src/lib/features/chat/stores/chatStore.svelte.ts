@@ -2,6 +2,11 @@
 import type { ChatMessage } from '$lib/types';
 import { chatService } from '$lib/features/chat/services/chatService';
 
+type ConversationTurn = { role: 'user' | 'assistant'; text: string };
+
+const MAX_CONTEXT_MESSAGES = 20;
+const MAX_CONTEXT_CHARS = 24_000;
+
 function findLastIndex(
   messages: ChatMessage[],
   predicate: (message: ChatMessage, index: number) => boolean,
@@ -35,7 +40,11 @@ class ChatStore {
     this.messages = [...this.messages, { type: 'user', text: userInput, timestamp: Date.now() }];
     const assistantIndex = this.messages.length;
     this.messages = [...this.messages, { type: 'assistant', text: '', timestamp: Date.now() }];
-    await this.generateResponse(userInput, assistantIndex);
+    await this.generateResponse(
+      userInput,
+      assistantIndex,
+      this.buildConversationHistory(assistantIndex - 1),
+    );
   }
 
   async retryLastAnswer() {
@@ -68,7 +77,11 @@ class ChatStore {
     }
 
     this.error = null;
-    await this.generateResponse(this.messages[userIndex].text, assistantIndex);
+    await this.generateResponse(
+      this.messages[userIndex].text,
+      assistantIndex,
+      this.buildConversationHistory(userIndex),
+    );
   }
 
   stopGeneration() {
@@ -90,7 +103,11 @@ class ChatStore {
     this.error = null;
   }
 
-  private async generateResponse(userInput: string, assistantIndex: number) {
+  private async generateResponse(
+    userInput: string,
+    assistantIndex: number,
+    history: ConversationTurn[],
+  ) {
     const request = {
       id: ++this.requestSequence,
       controller: new AbortController(),
@@ -108,7 +125,7 @@ class ChatStore {
           if (this.activeRequest?.id !== request.id || request.controller.signal.aborted) return;
           this.appendChunkAt(request.assistantIndex, chunk);
         },
-        [],
+        history,
         { signal: request.controller.signal },
       );
     } catch (err) {
@@ -172,6 +189,46 @@ class ChatStore {
     this.messages = this.messages.map((current, currentIndex) =>
       currentIndex === index ? { ...current, text: current.text + chunk } : current,
     );
+  }
+
+  private buildConversationHistory(beforeIndex: number): ConversationTurn[] {
+    const pairs: ConversationTurn[][] = [];
+    let unansweredUser: string | null = null;
+
+    for (let index = 0; index < beforeIndex; index++) {
+      const message = this.messages[index];
+      if (message.type === 'user') {
+        unansweredUser = message.text.trim() ? message.text : null;
+        continue;
+      }
+      if (message.type !== 'assistant' || unansweredUser === null) continue;
+
+      const userText = unansweredUser;
+      unansweredUser = null;
+      if (message.status === 'error' || !message.text.trim()) continue;
+      pairs.push([
+        { role: 'user', text: userText },
+        { role: 'assistant', text: message.text },
+      ]);
+    }
+
+    let firstIncludedPair = pairs.length;
+    let includedCharacters = 0;
+    while (firstIncludedPair > 0) {
+      const pair = pairs[firstIncludedPair - 1];
+      const pairCharacters = pair[0].text.length + pair[1].text.length;
+      const includedMessages = (pairs.length - firstIncludedPair + 1) * 2;
+      if (
+        includedMessages > MAX_CONTEXT_MESSAGES ||
+        includedCharacters + pairCharacters > MAX_CONTEXT_CHARS
+      ) {
+        break;
+      }
+      includedCharacters += pairCharacters;
+      firstIncludedPair--;
+    }
+
+    return pairs.slice(firstIncludedPair).flat();
   }
 }
 

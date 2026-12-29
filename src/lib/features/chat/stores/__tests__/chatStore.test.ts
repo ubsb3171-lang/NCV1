@@ -213,6 +213,60 @@ describe('ChatStore', () => {
         text: 'retried answer',
       });
     });
+
+    it('sends only completed prior pairs and keeps stopped partial answers', async () => {
+      chatState.messages = [
+        { type: 'system', text: 'system context must not be sent' },
+        { type: 'user', text: 'unanswered prompt' },
+        { type: 'user', text: 'completed prompt' },
+        { type: 'assistant', text: 'completed response' },
+        { type: 'user', text: 'failed prompt' },
+        { type: 'assistant', text: 'partial failure', status: 'error' },
+        { type: 'user', text: 'stopped prompt' },
+        { type: 'assistant', text: 'stopped partial', status: 'stopped' },
+      ];
+      vi.mocked(chatService.sendMessageStream).mockResolvedValueOnce(undefined);
+
+      await chatState.sendMessage('current prompt');
+
+      expect(vi.mocked(chatService.sendMessageStream).mock.calls[0][2] ?? []).toEqual([
+        { role: 'user', text: 'completed prompt' },
+        { role: 'assistant', text: 'completed response' },
+        { role: 'user', text: 'stopped prompt' },
+        { role: 'assistant', text: 'stopped partial' },
+      ]);
+    });
+
+    it('caps context at 20 messages and drops the oldest whole pairs first', async () => {
+      chatState.messages = Array.from({ length: 12 }, (_, index) => [
+        { type: 'user' as const, text: `user-${index}` },
+        { type: 'assistant' as const, text: `answer-${index}` },
+      ]).flat();
+      vi.mocked(chatService.sendMessageStream).mockResolvedValueOnce(undefined);
+
+      await chatState.sendMessage('current prompt');
+
+      const history = vi.mocked(chatService.sendMessageStream).mock.calls[0][2] ?? [];
+      expect(history).toHaveLength(20);
+      expect(history[0]).toEqual({ role: 'user', text: 'user-2' });
+      expect(history[history.length - 1]).toEqual({ role: 'assistant', text: 'answer-11' });
+    });
+
+    it('caps history at 24,000 characters without splitting pairs', async () => {
+      chatState.messages = Array.from({ length: 4 }, (_, index) => [
+        { type: 'user' as const, text: `${index}`.repeat(4_000) },
+        { type: 'assistant' as const, text: `${index}`.repeat(4_000) },
+      ]).flat();
+      vi.mocked(chatService.sendMessageStream).mockResolvedValueOnce(undefined);
+
+      await chatState.sendMessage('current prompt');
+
+      const history = vi.mocked(chatService.sendMessageStream).mock.calls[0][2] ?? [];
+      expect(history).toHaveLength(6);
+      expect(history[0].text).toBe('1'.repeat(4_000));
+      expect(history[history.length - 1].text).toBe('3'.repeat(4_000));
+      expect(history.reduce((total, message) => total + message.text.length, 0)).toBe(24_000);
+    });
   });
 
   describe('appendStreamChunk', () => {
