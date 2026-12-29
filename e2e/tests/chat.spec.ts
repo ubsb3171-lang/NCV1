@@ -136,6 +136,7 @@ test.describe('Chat Feature', () => {
     const chatWindow = page.locator('.chat-window-wrapper');
     const textarea = chatWindow.locator('textarea:not(.compact-mirror)').first();
     const pastedText = Array.from({ length: 8 }, (_, index) => `Line ${index + 1}`).join('\n');
+    await textarea.fill('Existing draft');
 
     const shortPasteWasPrevented = await textarea.evaluate((element) => {
       const clipboardData = new DataTransfer();
@@ -164,18 +165,26 @@ test.describe('Chat Feature', () => {
     await pasteLongText();
 
     await expect(chatWindow.getByText('Pasted · 8 lines')).toBeVisible();
-    await expect(textarea).toHaveValue('');
+    await expect(textarea).toHaveValue('Existing draft');
 
+    await chatWindow.locator('.pasted-attachment').hover();
     await chatWindow.getByRole('button', { name: 'Remove pasted text' }).click();
     await expect(chatWindow.getByText('Pasted · 8 lines')).toHaveCount(0);
 
     await pasteLongText();
+    await chatWindow.locator('.pasted-attachment').hover();
     await chatWindow.getByRole('button', { name: 'Edit pasted text' }).click();
-    const pasteEditor = chatWindow.getByRole('textbox', { name: 'Edit pasted text' });
-    await expect(pasteEditor).toHaveValue(pastedText);
-    await pasteEditor.fill('Updated pasted content');
-    await chatWindow.getByRole('button', { name: 'Done editing pasted text' }).click();
-    await expect(chatWindow.getByText('Updated pasted content')).toBeVisible();
+    await expect(chatWindow.getByText('Pasted · 8 lines')).toHaveCount(0);
+    await expect(textarea).toHaveValue(pastedText);
+
+    await textarea.press('Control+z');
+    await expect(chatWindow.getByText('Pasted · 8 lines')).toBeVisible();
+    await expect(textarea).toHaveValue('Existing draft');
+
+    await chatWindow.locator('.pasted-attachment').hover();
+    await chatWindow.getByRole('button', { name: 'Edit pasted text' }).click();
+    await textarea.fill('Updated pasted content');
+    await expect(textarea).toHaveValue('Updated pasted content');
 
     await chatWindow.getByRole('button', { name: 'Send message' }).click();
     const sentMessage = chatWindow.locator('.user-msg').last();

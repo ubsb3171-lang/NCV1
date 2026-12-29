@@ -16,7 +16,11 @@
   let composerControls = $state<HTMLDivElement | null>(null);
   let footerRight = $state<HTMLDivElement | null>(null);
   let pastedAttachments = $state<Array<{ id: number; text: string }>>([]);
-  let editingPasteId = $state<number | null>(null);
+  let pasteEditUndo: {
+    attachment: { id: number; text: string };
+    index: number;
+    previousInputValue: string;
+  } | null = null;
   let nextPasteId = 0;
   let isExpanded = $state(false);
   let textareaHeight = $state(24);
@@ -111,12 +115,36 @@
   });
 
   function handleKeydown(e: KeyboardEvent) {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && pasteEditUndo) {
+      e.preventDefault();
+      const restored = [...pastedAttachments];
+      restored.splice(pasteEditUndo.index, 0, pasteEditUndo.attachment);
+      pastedAttachments = restored;
+      onInputChange(pasteEditUndo.previousInputValue);
+      pasteEditUndo = null;
+      return;
+    }
+
     if (e.key !== 'Enter' || e.isComposing || e.shiftKey) return;
+    if (e.target !== textarea) return;
+    if (isLoading) return;
     e.preventDefault();
     handleSend();
   }
 
+  function movePasteToDraft(index: number, attachment: { id: number; text: string }) {
+    pasteEditUndo = { attachment, index, previousInputValue: inputValue };
+    pastedAttachments = pastedAttachments.filter((item) => item.id !== attachment.id);
+    onInputChange(attachment.text);
+    void tick().then(() => {
+      textarea?.focus();
+      const end = attachment.text.length;
+      textarea?.setSelectionRange(end, end);
+    });
+  }
+
   function handlePaste(event: ClipboardEvent) {
+    pasteEditUndo = null;
     const text = event.clipboardData?.getData('text/plain') ?? '';
     const lineCount = getLineCount(text);
     if (
@@ -128,7 +156,6 @@
 
     event.preventDefault();
     pastedAttachments = [...pastedAttachments, { id: nextPasteId++, text }];
-    editingPasteId = null;
   }
 
   function handleAttachmentWheel(event: WheelEvent) {
@@ -147,7 +174,7 @@
     if (!inputValue.trim() && !pastedText.trim()) return;
     onSend(pastedText || null);
     pastedAttachments = [];
-    editingPasteId = null;
+    pasteEditUndo = null;
   }
 </script>
 
@@ -163,42 +190,24 @@
         {@const pastedLineCount = getLineCount(attachment.text)}
         {@const pastedPreview = getPastedPreview(attachment.text)}
         <div class="pasted-attachment">
-          {#if editingPasteId === attachment.id}
-            <textarea
-              class="pasted-editor"
-              aria-label="Edit pasted text"
-              bind:value={attachment.text}
-              rows="4"
-              spellcheck="false"></textarea>
-          {:else}
-            <div class="pasted-preview" title={attachment.text}>{pastedPreview}</div>
-            <div class="pasted-meta">
-              Pasted · {pastedLineCount}
-              {pastedLineCount === 1 ? 'line' : 'lines'}
-            </div>
-          {/if}
+          <div class="pasted-preview" title={attachment.text}>{pastedPreview}</div>
+          <div class="pasted-meta">
+            Pasted · {pastedLineCount}
+            {pastedLineCount === 1 ? 'line' : 'lines'}
+          </div>
 
           <div class="paste-actions">
-            {#if editingPasteId === attachment.id}
-              <button
-                class="paste-action done-editing"
-                type="button"
-                aria-label="Done editing pasted text"
-                onclick={() => (editingPasteId = null)}>Done</button
-              >
-            {:else}
-              <button
-                class="paste-action gesture-hoverable"
-                type="button"
-                title="Edit pasted text"
-                aria-label="Edit pasted text"
-                onclick={() => (editingPasteId = attachment.id)}
-              >
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <path d="m16 5 3 3M4 20l4-.8L19 8a2.1 2.1 0 0 0-3-3L5 16z" />
-                </svg>
-              </button>
-            {/if}
+            <button
+              class="paste-action gesture-hoverable"
+              type="button"
+              title="Edit pasted text"
+              aria-label="Edit pasted text"
+              onclick={() => movePasteToDraft(pastedAttachments.indexOf(attachment), attachment)}
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="m16 5 3 3M4 20l4-.8L19 8a2.1 2.1 0 0 0-3-3L5 16z" />
+              </svg>
+            </button>
             <button
               class="paste-action gesture-hoverable"
               type="button"
@@ -206,7 +215,7 @@
               aria-label="Remove pasted text"
               onclick={() => {
                 pastedAttachments = pastedAttachments.filter((item) => item.id !== attachment.id);
-                if (editingPasteId === attachment.id) editingPasteId = null;
+                pasteEditUndo = null;
               }}
             >
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -620,19 +629,6 @@
     color: rgba(0, 243, 255, 0.35);
     font-size: 0.65rem;
   }
-  .pasted-editor {
-    grid-column: 1 / -1;
-    width: 100%;
-    min-height: 84px;
-    padding: 6px;
-    box-sizing: border-box;
-    resize: vertical;
-    background: rgba(1, 8, 16, 0.75);
-    border: 1px solid rgba(0, 243, 255, 0.25);
-    color: #c8eeff;
-    font-family: inherit;
-    font-size: 0.78rem;
-  }
   .paste-actions {
     position: absolute;
     top: 2px;
@@ -666,13 +662,6 @@
   .paste-action svg {
     width: 15px;
     height: 15px;
-  }
-  .paste-action.done-editing {
-    width: auto;
-    padding: 0 8px;
-    border-radius: 4px;
-    font-family: inherit;
-    font-size: 0.65rem;
   }
   .paste-action:hover {
     background: rgba(0, 243, 255, 0.08);
