@@ -3,6 +3,7 @@
   import type { ChatMessage } from '$lib/types';
   import MarkdownRenderer from './MarkdownRenderer.svelte';
   import { chatState } from '$lib/features/chat/stores/chatStore.svelte';
+  import { uiState } from '$lib/stores/uiStore.svelte';
 
   let { messages, isLoading }: { messages: ChatMessage[]; isLoading: boolean } = $props();
 
@@ -97,6 +98,21 @@
             <MarkdownRenderer content={msg.text} isStreaming={isLastStreamingMessage(i, msg)} />
             {#if msg.notice}
               <p class="response-notice">{msg.notice}</p>
+            {/if}
+            {#if msg.requiresSettings}
+              <button
+                class="settings-action"
+                type="button"
+                onclick={() => {
+                  if (!uiState.isSettingsOpen) uiState.toggleSettings();
+                }}>Settings ဖွင့်မည်</button
+              >
+            {/if}
+            {#if msg.errorDetails}
+              <details class="error-details">
+                <summary>အသေးစိတ်</summary>
+                <pre>{msg.errorDetails}</pre>
+              </details>
             {/if}
           </div>
           <div class="msg-actions">
@@ -363,6 +379,34 @@
 
   .response-notice {
     margin: 6px 0 0;
+  }
+
+  .settings-action {
+    display: block;
+    margin-top: 6px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-decoration: underline;
+    cursor: pointer;
+  }
+
+  .error-details {
+    margin-top: 6px;
+    color: rgba(0, 243, 255, 0.65);
+  }
+
+  .error-details summary {
+    cursor: pointer;
+  }
+
+  .error-details pre {
+    margin: 4px 0 0;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    font: inherit;
   }
 
   .user-msg {

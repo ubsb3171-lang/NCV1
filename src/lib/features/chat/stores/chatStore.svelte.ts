@@ -1,6 +1,7 @@
 // src/lib/features/chat/stores/chatStore.svelte.ts
 import type { ChatMessage } from '$lib/types';
 import { chatService } from '$lib/features/chat/services/chatService';
+import { getChatErrorMessage } from '$lib/features/chat/messages';
 
 type ConversationTurn = { role: 'user' | 'assistant'; text: string };
 
@@ -137,12 +138,19 @@ class ChatStore {
         return;
       }
 
-      const errorText = err instanceof Error ? err.message : 'Unknown error';
-      this.error = errorText;
-      this.messages = [
-        ...this.messages,
-        { type: 'system', text: `[ERROR]: ${errorText}`, timestamp: Date.now() },
-      ];
+      const errorMessage = getChatErrorMessage(err);
+      this.error = errorMessage.message;
+      this.messages = this.messages.map((message, index) =>
+        index === request.assistantIndex && message.type === 'assistant'
+          ? {
+              ...message,
+              status: 'error',
+              notice: errorMessage.message,
+              errorDetails: errorMessage.details,
+              requiresSettings: errorMessage.requiresSettings,
+            }
+          : message,
+      );
     } finally {
       if (this.activeRequest?.id === request.id) {
         this.activeRequest = null;

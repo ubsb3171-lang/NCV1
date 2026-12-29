@@ -1,0 +1,40 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import ChatFeed from '../ChatFeed.svelte';
+import { chatState } from '$lib/features/chat/stores/chatStore.svelte';
+import { uiState } from '$lib/stores/uiStore.svelte';
+
+describe('ChatFeed error actions', () => {
+  afterEach(() => {
+    cleanup();
+    uiState.isSettingsOpen = false;
+    vi.restoreAllMocks();
+  });
+
+  it('keeps details collapsed and provides Settings and Retry actions', async () => {
+    const retry = vi.spyOn(chatState, 'retryLastAnswer').mockResolvedValue();
+    const { container } = render(ChatFeed, {
+      messages: [
+        {
+          type: 'assistant',
+          text: 'partial answer',
+          status: 'error',
+          notice: 'Gemini API key မထည့်ရသေးပါ။',
+          errorDetails: 'Missing key',
+          requiresSettings: true,
+        },
+      ],
+      isLoading: false,
+    });
+
+    const details = container.querySelector('details');
+    expect(details?.open).toBe(false);
+    expect(screen.getByText('အသေးစိတ်')).toBeTruthy();
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Settings ဖွင့်မည်' }));
+    expect(uiState.isSettingsOpen).toBe(true);
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(retry).toHaveBeenCalledOnce();
+  });
+});

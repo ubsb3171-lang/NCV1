@@ -90,22 +90,46 @@ describe('ChatStore', () => {
       expect(chatService.sendMessageStream).toHaveBeenCalledTimes(1);
     });
 
-    it('should set error state when sendMessageStream throws', async () => {
-      // Arrange
-      vi.mocked(chatService.sendMessageStream).mockRejectedValueOnce(new Error('API key expired'));
+    it('keeps partial text and shows a localized error without exposing an API key', async () => {
+      const apiKey = `AIzaSyA${'1'.repeat(30)}`;
+      vi.mocked(chatService.sendMessageStream).mockImplementationOnce(async (_input, onChunk) => {
+        onChunk('partial answer');
+        throw new Error(`HTTP 401: API key not valid; key=${apiKey}`);
+      });
 
-      // Act
       await chatState.sendMessage('Hello');
 
-      // Assert
-      expect(chatState.error).toBe('API key expired');
+      expect(chatState.error).toBe('API key မမှန်ပါ။ Settings မှာ ပြန်စစ်ပေးပါ။');
       expect(chatState.isLoading).toBe(false);
       expect(chatState.isStreaming).toBe(false);
 
-      // The last message should be a system error message
       const lastMsg = chatState.messages[chatState.messages.length - 1];
-      expect(lastMsg.type).toBe('system');
-      expect(lastMsg.text).toContain('API key expired');
+      expect(lastMsg).toMatchObject({
+        type: 'assistant',
+        text: 'partial answer',
+        status: 'error',
+        notice: 'API key မမှန်ပါ။ Settings မှာ ပြန်စစ်ပေးပါ။',
+        requiresSettings: true,
+      });
+      expect(lastMsg.errorDetails).toContain('[REDACTED]');
+      expect(lastMsg.errorDetails).not.toContain(apiKey);
+      expect(chatState.messages.some((message) => message.text.includes('[ERROR]:'))).toBe(false);
+    });
+
+    it('shows the missing-key message and settings action when there is no response text', async () => {
+      vi.mocked(chatService.sendMessageStream).mockRejectedValueOnce(
+        new Error('API Key is missing. Please set your Gemini API Key in Settings.'),
+      );
+
+      await chatState.sendMessage('Hello');
+
+      expect(chatState.messages[1]).toMatchObject({
+        type: 'assistant',
+        text: '',
+        status: 'error',
+        notice: 'Gemini API key မထည့်ရသေးပါ။',
+        requiresSettings: true,
+      });
     });
 
     it('should reset isLoading and isStreaming after successful completion', async () => {
