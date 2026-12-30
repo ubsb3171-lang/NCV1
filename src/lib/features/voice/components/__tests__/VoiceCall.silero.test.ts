@@ -1045,7 +1045,11 @@ describe('VoiceCall with Silero VAD', () => {
 
     expect(h.liveBeginStream).toHaveBeenCalledTimes(1);
     expect(h.speechToText).toHaveBeenCalledTimes(1);
-    expect(document.querySelector('[role="alert"]')?.textContent).toContain('Live STT မအောင်မြင်');
+    expect(document.querySelector('[role="alert"]')).toBeNull();
+    expect(
+      [...document.querySelectorAll('.fallback-notice')].map((node) => node.textContent).join(' '),
+    ).toContain('Live STT မအောင်မြင်');
+    expect(document.querySelector('.call-error')).toBeNull();
   });
 
   it('uses only local STT during a call when cloud STT is disabled', async () => {
@@ -1122,6 +1126,7 @@ describe('VoiceCall with Silero VAD', () => {
     await feed(speech(12)); // sustained → confirmed
     await settle();
     expect(h.ttsMock.stop).toHaveBeenCalledTimes(1);
+    expect(document.body.textContent).toContain('အဖြေကို စကားပြောခြင်းဖြင့် ရပ်ထားသည်');
 
     // The user's interruption is answered next; history holds only what Nova actually said.
     h.speechToText.mockResolvedValue({ text: 'wait', note: '' });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { getChatErrorMessage } from '../messages';
+import { getChatErrorMessage, getPhoneErrorMessage } from '../messages';
 
 describe('getChatErrorMessage', () => {
   it.each([
@@ -57,5 +57,21 @@ describe('getChatErrorMessage', () => {
 
     expect(result.details).toContain('[REDACTED]');
     expect(result.details).not.toContain(apiKey);
+  });
+
+  it.each([
+    [
+      'Rust STT engine error',
+      'STT engine ပျက်နေပါတယ်',
+      'စကားသံကို စာသားပြောင်းမရပါ။ ထပ်ကြိုးစားကြည့်ပါ။',
+    ],
+    ['Rust TTS engine error', 'TTS engine ပျက်နေပါတယ်', 'အသံပြန်ဖတ်မရပါ။ ထပ်ကြိုးစားကြည့်ပါ။'],
+    [
+      'microphone permission error',
+      Object.assign(new Error('Permission denied'), { name: 'NotAllowedError' }),
+      'မိုက်ခရိုဖုန်း အသုံးပြုခွင့် မရပါ။ စစ်ဆေးပြီး ထပ်ကြိုးစားပါ။',
+    ],
+  ])('maps %s to Burmese without exposing developer detail', (_name, error, expected) => {
+    expect(getPhoneErrorMessage(error)).toBe(expected);
   });
 });

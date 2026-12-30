@@ -70,3 +70,28 @@ export function getChatErrorMessage(error: unknown): ChatErrorMessage {
     requiresSettings: missingKey || classified.kind === 'auth',
   };
 }
+
+export function getPhoneErrorMessage(error: unknown): string {
+  const raw = classifyGeminiError(error).raw;
+  const name = error instanceof Error ? error.name : '';
+  const combined = `${name} ${raw}`;
+  const classified = classifyGeminiError(error);
+
+  if (
+    isMissingApiKey(raw) ||
+    classified.kind !== 'unknown' ||
+    /Gemini|API key|model|cooling down/i.test(raw)
+  ) {
+    return getChatErrorMessage(error).message;
+  }
+  if (/notallowederror|permission denied|microphone|audio input|device not found/i.test(combined)) {
+    return 'မိုက်ခရိုဖုန်း အသုံးပြုခွင့် မရပါ။ စစ်ဆေးပြီး ထပ်ကြိုးစားပါ။';
+  }
+  if (/\bSTT\b|speech|transcrib|PCM|recognition/i.test(raw)) {
+    return 'စကားသံကို စာသားပြောင်းမရပါ။ ထပ်ကြိုးစားကြည့်ပါ။';
+  }
+  if (/\bTTS\b|synth|speech audio/i.test(raw)) {
+    return 'အသံပြန်ဖတ်မရပါ။ ထပ်ကြိုးစားကြည့်ပါ။';
+  }
+  return 'လုပ်ဆောင်မှု မအောင်မြင်ပါ။ ထပ်ကြိုးစားကြည့်ပါ။';
+}
