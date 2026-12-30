@@ -30,6 +30,8 @@ pub struct TestApiKeyResult {
 #[serde(rename_all = "camelCase")]
 struct ThinkingConfig<'a> {
     thinking_level: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    include_thoughts: Option<bool>,
 }
 
 #[derive(Debug, Serialize)]
@@ -131,13 +133,15 @@ fn extract_text_from_response(json: &serde_json::Value) -> String {
 fn read_sse_stream<R: BufRead>(
     reader: R,
     mut on_text: impl FnMut(&str) -> Result<(), String>,
+    mut on_thought: impl FnMut(&str) -> Result<(), String>,
 ) -> Result<String, String> {
     let mut full_text = String::new();
     let mut data_lines: Vec<String> = Vec::new();
 
     let flush_event = |lines: &mut Vec<String>,
                        full_text: &mut String,
-                       on_text: &mut dyn FnMut(&str) -> Result<(), String>|
+                       on_text: &mut dyn FnMut(&str) -> Result<(), String>,
+                       on_thought: &mut dyn FnMut(&str) -> Result<(), String>|
      -> Result<(), String> {
         if lines.is_empty() {
             return Ok(());
@@ -158,10 +162,25 @@ fn read_sse_stream<R: BufRead>(
                 .unwrap_or("Unknown Gemini stream error");
             return Err(format!("HTTP {code}: {message}"));
         }
-        let chunk = extract_text_from_response(&json);
-        if !chunk.is_empty() {
-            full_text.push_str(&chunk);
-            on_text(&chunk)?;
+        let Some(parts) = json
+            .get("candidates")
+            .and_then(|c| c.get(0))
+            .and_then(|c| c.get("content"))
+            .and_then(|c| c.get("parts"))
+            .and_then(|p| p.as_array())
+        else {
+            return Ok(());
+        };
+        for part in parts {
+            let Some(text) = part.get("text").and_then(|t| t.as_str()) else {
+                continue;
+            };
+            if part.get("thought").and_then(|t| t.as_bool()) == Some(true) {
+                on_thought(text)?;
+            } else {
+                full_text.push_str(text);
+                on_text(text)?;
+            }
         }
         Ok(())
     };
@@ -170,13 +189,23 @@ fn read_sse_stream<R: BufRead>(
         let line = line_result.map_err(|e| format!("Gemini stream read error: {e}"))?;
         let line = line.trim_end_matches('\r');
         if line.is_empty() {
-            flush_event(&mut data_lines, &mut full_text, &mut on_text)?;
+            flush_event(
+                &mut data_lines,
+                &mut full_text,
+                &mut on_text,
+                &mut on_thought,
+            )?;
         } else if let Some(data) = line.strip_prefix("data:") {
             data_lines.push(data.trim_start().to_string());
         }
     }
 
-    flush_event(&mut data_lines, &mut full_text, &mut on_text)?;
+    flush_event(
+        &mut data_lines,
+        &mut full_text,
+        &mut on_text,
+        &mut on_thought,
+    )?;
     Ok(full_text)
 }
 
@@ -184,6 +213,7 @@ fn build_request_body<'a>(
     contents: &'a [GeminiContent],
     system_prompt: Option<&'a str>,
     thinking_level: Option<&'a str>,
+    include_thoughts: Option<bool>,
 ) -> Result<String, String> {
     let system_instruction = system_prompt
         .map(str::trim)
@@ -191,12 +221,16 @@ fn build_request_body<'a>(
         .map(|text| SystemInstruction {
             parts: [GeminiPartRef { text }],
         });
-    let generation_config = thinking_level
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|thinking_level| GenerationConfig {
-            thinking_config: ThinkingConfig { thinking_level },
-        });
+    let generation_config =
+        thinking_level
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|thinking_level| GenerationConfig {
+                thinking_config: ThinkingConfig {
+                    thinking_level,
+                    include_thoughts,
+                },
+            });
     let payload = GenerateContentRequest {
         contents,
         system_instruction,
@@ -274,7 +308,7 @@ pub async fn gemini_generate_content(
             "API Key is missing. Please set your Gemini API Key in Settings.".to_string()
         })?;
     let model_id = normalize_model_id(&model)?.to_string();
-    let request_body = build_request_body(&contents, system_prompt.as_deref(), None)?;
+    let request_body = build_request_body(&contents, system_prompt.as_deref(), None, None)?;
 
     tauri::async_runtime::spawn_blocking(move || {
         let agent = build_agent(Some(Duration::from_secs(120)));
@@ -315,6 +349,49 @@ pub async fn gemini_generate_content_stream(
     thinking_level: Option<String>,
     on_chunk: Channel<String>,
 ) -> Result<String, String> {
+    gemini_generate_content_stream_inner(
+        model,
+        contents,
+        system_prompt,
+        thinking_level,
+        None,
+        on_chunk,
+        None,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn gemini_generate_content_stream_with_thoughts(
+    model: String,
+    contents: Vec<GeminiContent>,
+    system_prompt: Option<String>,
+    thinking_level: Option<String>,
+    include_thoughts: bool,
+    on_chunk: Channel<String>,
+    on_thought: Channel<String>,
+) -> Result<String, String> {
+    gemini_generate_content_stream_inner(
+        model,
+        contents,
+        system_prompt,
+        thinking_level,
+        Some(include_thoughts),
+        on_chunk,
+        Some(on_thought),
+    )
+    .await
+}
+
+async fn gemini_generate_content_stream_inner(
+    model: String,
+    contents: Vec<GeminiContent>,
+    system_prompt: Option<String>,
+    thinking_level: Option<String>,
+    include_thoughts: Option<bool>,
+    on_chunk: Channel<String>,
+    on_thought: Option<Channel<String>>,
+) -> Result<String, String> {
     let api_key = crate::read_api_key_from_keyring()?
         .map(|k| k.trim().to_string())
         .filter(|k| !k.is_empty())
@@ -326,6 +403,7 @@ pub async fn gemini_generate_content_stream(
         &contents,
         system_prompt.as_deref(),
         thinking_level.as_deref(),
+        include_thoughts,
     )?;
 
     tauri::async_runtime::spawn_blocking(move || {
@@ -348,11 +426,22 @@ pub async fn gemini_generate_content_stream(
         }
 
         let reader = BufReader::new(res.body_mut().as_reader());
-        read_sse_stream(reader, |chunk| {
-            on_chunk
-                .send(chunk.to_string())
-                .map_err(|e| format!("Failed to forward Gemini stream chunk: {e}"))
-        })
+        read_sse_stream(
+            reader,
+            |chunk| {
+                on_chunk
+                    .send(chunk.to_string())
+                    .map_err(|e| format!("Failed to forward Gemini stream chunk: {e}"))
+            },
+            |thought| {
+                if let Some(channel) = &on_thought {
+                    channel
+                        .send(thought.to_string())
+                        .map_err(|e| format!("Failed to forward Gemini thought summary: {e}"))?;
+                }
+                Ok(())
+            },
+        )
     })
     .await
     .map_err(|e| e.to_string())?
@@ -386,13 +475,27 @@ mod tests {
                 text: "Hello".to_string(),
             }],
         }];
-        let body = build_request_body(&contents, Some("Be brief"), Some("MINIMAL")).unwrap();
+        let body = build_request_body(&contents, Some("Be brief"), Some("MINIMAL"), None).unwrap();
         let json: serde_json::Value = serde_json::from_str(&body).unwrap();
 
         assert_eq!(json["contents"][0]["role"], "user");
         assert_eq!(json["contents"][0]["parts"][0]["text"], "Hello");
         assert_eq!(json["systemInstruction"]["parts"][0]["text"], "Be brief");
-        assert_eq!(json["generationConfig"]["thinkingConfig"]["thinkingLevel"], "MINIMAL");
+        assert_eq!(
+            json["generationConfig"]["thinkingConfig"]["thinkingLevel"],
+            "MINIMAL"
+        );
+        assert!(json["generationConfig"]["thinkingConfig"]
+            .get("includeThoughts")
+            .is_none());
+
+        let thinking_body = build_request_body(&contents, None, Some("LOW"), Some(true)).unwrap();
+        let thinking_json: serde_json::Value = serde_json::from_str(&thinking_body).unwrap();
+        assert!(
+            thinking_json["generationConfig"]["thinkingConfig"]["includeThoughts"]
+                .as_bool()
+                .unwrap()
+        );
     }
 
     #[test]
@@ -403,20 +506,29 @@ mod tests {
             "data: [DONE]\n\n"
         );
         let mut chunks = Vec::new();
-        let full = read_sse_stream(Cursor::new(sse.as_bytes()), |chunk| {
-            chunks.push(chunk.to_string());
-            Ok(())
-        })
+        let mut thoughts = Vec::new();
+        let full = read_sse_stream(
+            Cursor::new(sse.as_bytes()),
+            |chunk| {
+                chunks.push(chunk.to_string());
+                Ok(())
+            },
+            |thought| {
+                thoughts.push(thought.to_string());
+                Ok(())
+            },
+        )
         .unwrap();
 
         assert_eq!(chunks, vec!["Hello", " world"]);
+        assert_eq!(thoughts, vec!["thinking..."]);
         assert_eq!(full, "Hello world");
     }
 
     #[test]
     fn surfaces_sse_error_payloads() {
         let sse = "data: {\"error\":{\"code\":404,\"message\":\"Model not found\"}}\n\n";
-        let err = read_sse_stream(Cursor::new(sse.as_bytes()), |_| Ok(())).unwrap_err();
+        let err = read_sse_stream(Cursor::new(sse.as_bytes()), |_| Ok(()), |_| Ok(())).unwrap_err();
         assert_eq!(err, "HTTP 404: Model not found");
     }
 }

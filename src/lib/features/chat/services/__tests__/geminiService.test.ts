@@ -124,7 +124,18 @@ describe('geminiService', () => {
     globalThis.fetch = fetchMock as unknown as typeof fetch;
 
     const chunks: string[] = [];
-    const answer = await generateContentStream('Hi', (chunk) => chunks.push(chunk));
+    const thoughts: string[] = [];
+    const answer = await generateContentStream(
+      'Hi',
+      (chunk) => chunks.push(chunk),
+      undefined,
+      [],
+      undefined,
+      {
+        thinking: { level: 'LOW', includeThoughts: true },
+        onThought: (chunk) => thoughts.push(chunk),
+      },
+    );
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url, init] = fetchMock.mock.calls[0];
@@ -132,7 +143,12 @@ describe('geminiService', () => {
       `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:streamGenerateContent?alt=sse&key=test-key`,
     );
     expect(init?.headers).toEqual({ 'Content-Type': 'application/json' });
+    expect(JSON.parse(String(init?.body)).generationConfig.thinkingConfig).toEqual({
+      thinkingLevel: 'LOW',
+      includeThoughts: true,
+    });
     expect(chunks).toEqual(['Mingalaba', '!']);
+    expect(thoughts).toEqual(['thought']);
     expect(answer).toBe('Mingalaba!');
   });
 
@@ -201,6 +217,47 @@ describe('geminiService', () => {
     });
     expect(chunks).toEqual(['Part 1 ', 'Part 2']);
     expect(answer).toBe('Part 1 Part 2');
+  });
+
+  it('forwards Tauri thought-channel messages separately from answer chunks', async () => {
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+    generateContentStreamMock.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    invokeMock.mockImplementation(async (command: string, args: Record<string, unknown>) => {
+      if (command === 'get_api_key') return 'test-key';
+      if (command === 'gemini_generate_content_stream_with_thoughts') {
+        const answerChannel = args.onChunk as { onmessage: (chunk: string) => void };
+        const thoughtChannel = args.onThought as { onmessage: (chunk: string) => void };
+        thoughtChannel.onmessage('separate thought');
+        answerChannel.onmessage('answer only');
+        return 'answer only';
+      }
+      throw new Error(`Unexpected Tauri command: ${command}`);
+    });
+
+    const chunks: string[] = [];
+    const thoughts: string[] = [];
+    const answer = await generateContentStream(
+      'Hello',
+      (chunk) => chunks.push(chunk),
+      undefined,
+      [],
+      undefined,
+      {
+        thinking: { level: 'LOW', includeThoughts: true },
+        onThought: (chunk) => thoughts.push(chunk),
+      },
+    );
+
+    expect(invokeMock).toHaveBeenCalledWith(
+      'gemini_generate_content_stream_with_thoughts',
+      expect.objectContaining({
+        includeThoughts: true,
+        thinkingLevel: 'LOW',
+      }),
+    );
+    expect(thoughts).toEqual(['separate thought']);
+    expect(chunks).toEqual(['answer only']);
+    expect(answer).toBe('answer only');
   });
 
   it('uses the Gemini SDK for content and validates the key through Tauri IPC', async () => {
@@ -429,6 +486,60 @@ describe('geminiService', () => {
         includeThoughts: true,
       });
       expect(chunks).toEqual(['Hello', ' again']);
+    });
+
+    it('splits SDK thought parts and clears them when rotating before answer text', async () => {
+      generateContentStreamMock
+        .mockResolvedValueOnce(
+          (async function* () {
+            yield {
+              text: 'must not leak',
+              candidates: [{ content: { parts: [{ text: 'first thought', thought: true }] } }],
+            };
+            throw Object.assign(new Error('Service unavailable'), { status: 503 });
+          })(),
+        )
+        .mockResolvedValueOnce(
+          (async function* () {
+            yield {
+              text: 'second thought should not be answer',
+              candidates: [
+                {
+                  content: { parts: [{ text: 'second thought', thought: true }] },
+                },
+              ],
+            };
+            throw Object.assign(new Error('Rate limited'), { status: 429 });
+          })(),
+        )
+        .mockResolvedValueOnce(
+          (async function* () {
+            yield { text: 'answer' };
+          })(),
+        );
+
+      const chunks: string[] = [];
+      const thoughts: string[] = [];
+      const answer = await generateContentStream(
+        'hi',
+        (chunk) => chunks.push(chunk),
+        undefined,
+        [],
+        undefined,
+        {
+          thinking: { level: 'LOW', includeThoughts: true },
+          onThought: (chunk) => thoughts.push(chunk),
+        },
+      );
+
+      expect(generateContentStreamMock.mock.calls.map(([request]) => request.model)).toEqual([
+        GEMINI_MODELS[0],
+        GEMINI_MODELS[1],
+        GEMINI_MODELS[2],
+      ]);
+      expect(thoughts).toEqual(['first thought', '', 'second thought', '']);
+      expect(chunks).toEqual(['answer']);
+      expect(answer).toBe('answer');
     });
   });
 });

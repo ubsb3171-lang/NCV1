@@ -206,7 +206,14 @@ class ChatStore {
           this.appendChunkAt(request.assistantIndex, chunk);
         },
         history,
-        { signal: request.controller.signal },
+        {
+          signal: request.controller.signal,
+          thinking: { level: 'LOW', includeThoughts: true },
+          onThought: (chunk: string) => {
+            if (this.activeRequest?.id !== request.id || request.controller.signal.aborted) return;
+            this.appendThoughtAt(request.assistantIndex, chunk);
+          },
+        },
       );
     } catch (err) {
       if (this.activeRequest?.id !== request.id) return;
@@ -288,6 +295,19 @@ class ChatStore {
             ...current,
             text: current.text + chunk,
             ...(!current.text ? this.thinkingDuration(current) : {}),
+          }
+        : current,
+    );
+  }
+
+  private appendThoughtAt(index: number, chunk: string) {
+    const message = this.messages[index];
+    if (message?.type !== 'assistant') return;
+    this.messages = this.messages.map((current, currentIndex) =>
+      currentIndex === index
+        ? {
+            ...current,
+            thinkingSummary: chunk ? `${current.thinkingSummary ?? ''}${chunk}` : undefined,
           }
         : current,
     );

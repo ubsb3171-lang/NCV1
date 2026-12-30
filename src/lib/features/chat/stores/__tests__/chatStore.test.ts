@@ -89,6 +89,44 @@ describe('ChatStore', () => {
       );
     });
 
+    it('keeps thought summaries outside answer text and conversation history', async () => {
+      vi.mocked(chatService.sendMessageStream)
+        .mockImplementationOnce(async (_input, onChunk, _history, options) => {
+          options?.onThought?.('private summary');
+          onChunk('visible answer');
+        })
+        .mockResolvedValueOnce(undefined);
+
+      await chatState.sendMessage('First question');
+      expect(chatState.messages[1]).toMatchObject({
+        text: 'visible answer',
+        thinkingSummary: 'private summary',
+      });
+
+      await chatState.sendMessage('Follow-up');
+
+      expect(chatService.sendMessageStream).toHaveBeenNthCalledWith(
+        1,
+        'First question',
+        expect.any(Function),
+        [],
+        expect.objectContaining({
+          thinking: { level: 'LOW', includeThoughts: true },
+          onThought: expect.any(Function),
+        }),
+      );
+      expect(chatService.sendMessageStream).toHaveBeenNthCalledWith(
+        2,
+        'Follow-up',
+        expect.any(Function),
+        [
+          { role: 'user', text: 'First question' },
+          { role: 'assistant', text: 'visible answer' },
+        ],
+        expect.anything(),
+      );
+    });
+
     it('should not send an empty or whitespace-only message', async () => {
       await chatState.sendMessage('   ');
 
@@ -114,10 +152,13 @@ describe('ChatStore', () => {
 
     it('keeps partial text and shows a localized error without exposing an API key', async () => {
       const apiKey = `AIzaSyA${'1'.repeat(30)}`;
-      vi.mocked(chatService.sendMessageStream).mockImplementationOnce(async (_input, onChunk) => {
-        onChunk('partial answer');
-        throw new Error(`HTTP 401: API key not valid; key=${apiKey}`);
-      });
+      vi.mocked(chatService.sendMessageStream).mockImplementationOnce(
+        async (_input, onChunk, _history, options) => {
+          options?.onThought?.('private summary');
+          onChunk('partial answer');
+          throw new Error(`HTTP 401: API key not valid; key=${apiKey}`);
+        },
+      );
 
       await chatState.sendMessage('Hello');
 
@@ -130,6 +171,7 @@ describe('ChatStore', () => {
         type: 'assistant',
         text: 'partial answer',
         status: 'error',
+        thinkingSummary: 'private summary',
         notice: 'API key မမှန်ပါ။ Settings မှာ ပြန်စစ်ပေးပါ။',
         requiresSettings: true,
       });
@@ -170,12 +212,14 @@ describe('ChatStore', () => {
       const first = deferred<void>();
       const second = deferred<void>();
       let firstChunk!: (chunk: string) => void;
+      let firstThought!: (chunk: string) => void;
       let secondChunk!: (chunk: string) => void;
       let firstSignal: AbortSignal | undefined;
 
       vi.mocked(chatService.sendMessageStream)
         .mockImplementationOnce((_input, onChunk, _history, options) => {
           firstChunk = onChunk;
+          firstThought = options?.onThought ?? (() => {});
           firstSignal = options?.signal;
           return first.promise;
         })
@@ -185,6 +229,7 @@ describe('ChatStore', () => {
         });
 
       const firstRequest = chatState.sendMessage('First');
+      firstThought('summary before stop');
       firstChunk('partial answer');
 
       chatState.stopGeneration();
@@ -196,10 +241,20 @@ describe('ChatStore', () => {
         type: 'assistant',
         text: 'partial answer',
         status: 'stopped',
+        thinkingSummary: 'summary before stop',
         notice: 'အဖြေကို ရပ်လိုက်ပါပြီ',
       });
 
       const secondRequest = chatState.sendMessage('Second');
+      expect(chatService.sendMessageStream).toHaveBeenLastCalledWith(
+        'Second',
+        expect.any(Function),
+        [
+          { role: 'user', text: 'First' },
+          { role: 'assistant', text: 'partial answer' },
+        ],
+        expect.objectContaining({ signal: expect.any(AbortSignal) }),
+      );
       firstChunk('late chunk');
       first.resolve();
       await firstRequest;
@@ -222,9 +277,16 @@ describe('ChatStore', () => {
 
     it('keeps the user message and stop notice when stopped before the first chunk', async () => {
       const request = deferred<void>();
-      vi.mocked(chatService.sendMessageStream).mockImplementationOnce(() => request.promise);
+      let onThought!: (chunk: string) => void;
+      vi.mocked(chatService.sendMessageStream).mockImplementationOnce(
+        (_input, _onChunk, _history, options) => {
+          onThought = options?.onThought ?? (() => {});
+          return request.promise;
+        },
+      );
 
       const pending = chatState.sendMessage('No answer yet');
+      onThought('thought before stop');
       chatState.stopGeneration();
 
       expect(chatState.messages).toHaveLength(2);
@@ -232,6 +294,7 @@ describe('ChatStore', () => {
       expect(chatState.messages[1]).toMatchObject({
         type: 'assistant',
         text: '',
+        thinkingSummary: 'thought before stop',
         status: 'stopped',
         notice: 'အဖြေကို ရပ်လိုက်ပါပြီ',
       });
@@ -239,6 +302,14 @@ describe('ChatStore', () => {
 
       request.resolve();
       await pending;
+      await chatState.sendMessage('Follow-up');
+      expect(chatService.sendMessageStream).toHaveBeenNthCalledWith(
+        2,
+        'Follow-up',
+        expect.any(Function),
+        [],
+        expect.objectContaining({ signal: expect.any(AbortSignal) }),
+      );
     });
 
     it('retries the latest answer without duplicating its user message', async () => {

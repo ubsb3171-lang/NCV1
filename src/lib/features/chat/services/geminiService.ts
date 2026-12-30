@@ -143,14 +143,20 @@ function buildRestRequestBody(
   contents: Content[],
   systemPrompt?: string,
   thinkingLevel?: ThinkingLevel,
+  includeThoughts = false,
 ): Record<string, unknown> {
   const body: Record<string, unknown> = { contents };
   const trimmedSystem = systemPrompt?.trim();
   if (trimmedSystem) {
     body.systemInstruction = { parts: [{ text: trimmedSystem }] };
   }
-  if (thinkingLevel) {
-    body.generationConfig = { thinkingConfig: { thinkingLevel } };
+  if (thinkingLevel || includeThoughts) {
+    body.generationConfig = {
+      thinkingConfig: {
+        ...(thinkingLevel ? { thinkingLevel } : {}),
+        ...(includeThoughts ? { includeThoughts: true } : {}),
+      },
+    };
   }
   return body;
 }
@@ -371,13 +377,17 @@ async function generateContentStreamRestFallback(
   systemPrompt?: string,
   signal?: AbortSignal,
   thinkingLevel?: ThinkingLevel,
+  includeThoughts = false,
+  onThought?: (chunk: string) => void,
 ): Promise<string> {
   const res = await fetch(
     `${GEMINI_API_BASE}/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(apiKey)}`,
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(buildRestRequestBody(contents, systemPrompt, thinkingLevel)),
+      body: JSON.stringify(
+        buildRestRequestBody(contents, systemPrompt, thinkingLevel, includeThoughts),
+      ),
       // Only attach `signal` when one was supplied, so existing callers send the same request as before.
       ...(signal ? { signal } : {}),
     },
@@ -410,10 +420,15 @@ async function generateContentStreamRestFallback(
     if (json.error?.message) {
       throw new Error(`HTTP ${json.error.code ?? 500}: ${json.error.message}`);
     }
-    const chunkText = extractTextFromRestPayload(json);
-    if (chunkText) {
-      fullText += chunkText;
-      onChunk(chunkText);
+    const parts = json.candidates?.[0]?.content?.parts ?? [];
+    for (const part of parts) {
+      if (typeof part.text !== 'string') continue;
+      if (part.thought) {
+        onThought?.(part.text);
+      } else {
+        fullText += part.text;
+        onChunk(part.text);
+      }
     }
   };
 
@@ -517,7 +532,11 @@ export async function generateContentStream(
   systemPrompt?: string,
   history: ConversationTurn[] = [],
   signal?: AbortSignal,
-  options?: { minimalThinking?: boolean; thinking?: StreamThinkingOptions },
+  options?: {
+    minimalThinking?: boolean;
+    thinking?: StreamThinkingOptions;
+    onThought?: (chunk: string) => void;
+  },
 ): Promise<string> {
   if (signal?.aborted) throw createAbortError();
   const contents = buildContents(userMessage, history);
@@ -529,16 +548,18 @@ export async function generateContentStream(
   const ai = getGenAI(apiKey);
   let lastError: unknown;
   const minimalThinking = Boolean(options?.minimalThinking);
+  const includeThoughts = options?.thinking?.includeThoughts ?? false;
+  const onThought = includeThoughts ? options?.onThought : undefined;
 
   const availableModels = modelCooldown.available(GEMINI_MODELS);
   if (availableModels.length === 0) throw new Error(ALL_MODELS_BLOCKED_ERROR);
-  for (const model of availableModels) {
+  for (let modelIndex = 0; modelIndex < availableModels.length; modelIndex++) {
+    const model = availableModels[modelIndex];
     const thinkingLevel = options?.thinking
       ? ThinkingLevel.LOW
       : minimalThinking
         ? thinkingLevelForModel(model)
         : undefined;
-    const includeThoughts = options?.thinking?.includeThoughts ?? false;
     // `config` stays `undefined` unless a system prompt, abort signal, or thinkingLevel is supplied.
     const streamConfig =
       systemPrompt || signal || thinkingLevel
@@ -556,11 +577,22 @@ export async function generateContentStream(
           }
         : undefined;
     let responseText = '';
+    let thoughtEmitted = false;
     const emitChunk = (chunk: string) => {
       // After an abort, late chunks must never reach the caller.
       if (signal?.aborted) return;
       responseText += chunk;
       onChunk(chunk);
+    };
+    const emitThought = (chunk: string) => {
+      if (signal?.aborted) return;
+      if (!chunk) {
+        if (!thoughtEmitted) return;
+        thoughtEmitted = false;
+      } else {
+        thoughtEmitted = true;
+      }
+      onThought?.(chunk);
     };
 
     try {
@@ -572,7 +604,16 @@ export async function generateContentStream(
 
       for await (const chunk of stream) {
         if (signal?.aborted) throw createAbortError();
-        if (chunk.text) emitChunk(chunk.text);
+        const parts = chunk.candidates?.[0]?.content?.parts;
+        if (parts?.length) {
+          for (const part of parts) {
+            if (typeof part.text !== 'string') continue;
+            if (part.thought) emitThought(part.text);
+            else emitChunk(part.text);
+          }
+        } else if (chunk.text) {
+          emitChunk(chunk.text);
+        }
       }
 
       if (signal?.aborted) throw createAbortError();
@@ -595,6 +636,7 @@ export async function generateContentStream(
       if (isFetchNetworkError(err)) {
         logger.warn(`Gemini SDK stream fetch failed for ${model}; retrying through HTTP fallback`);
         countMetric('gemini_stream_http_fallback');
+        emitThought('');
         try {
           let response: string;
           if (isTauriRuntime()) {
@@ -603,11 +645,19 @@ export async function generateContentStream(
             channel.onmessage = (chunk) => {
               if (chunk) emitChunk(chunk);
             };
-            response = await invoke<string>('gemini_generate_content_stream', {
+            const thoughtChannel = onThought ? new Channel<string>() : undefined;
+            if (thoughtChannel) {
+              thoughtChannel.onmessage = (chunk) => emitThought(chunk);
+            }
+            const command = thoughtChannel
+              ? 'gemini_generate_content_stream_with_thoughts'
+              : 'gemini_generate_content_stream';
+            response = await invoke<string>(command, {
               model,
               contents,
               systemPrompt: systemPrompt ?? null,
               onChunk: channel,
+              ...(thoughtChannel ? { includeThoughts: true, onThought: thoughtChannel } : {}),
               ...(thinkingLevel ? { thinkingLevel } : {}),
             });
             if (signal?.aborted) throw createAbortError();
@@ -620,6 +670,8 @@ export async function generateContentStream(
               systemPrompt,
               signal,
               thinkingLevel,
+              includeThoughts,
+              emitThought,
             );
           }
           return response;
@@ -648,6 +700,7 @@ export async function generateContentStream(
       if (kind) {
         modelCooldown.block(model, cooldownUntilForError(modelError, kind));
       }
+      if (modelIndex < availableModels.length - 1) emitThought('');
       logger.warn(`Gemini model ${model} is unavailable or over quota; trying the next model`);
     }
   }

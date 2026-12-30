@@ -1,12 +1,12 @@
 use keyring::Entry;
 
+mod dev_recorder;
 mod gemini;
 mod voice_audio;
+mod voice_spk;
 mod voice_stt;
 mod voice_tts;
 mod voice_vad;
-mod voice_spk;
-mod dev_recorder;
 
 #[cfg(all(
     feature = "gesture-web-tab-spike",
@@ -76,6 +76,7 @@ pub fn run() {
         gemini::gemini_test_api_key,
         gemini::gemini_generate_content,
         gemini::gemini_generate_content_stream,
+        gemini::gemini_generate_content_stream_with_thoughts,
         gesture_web_tab::open_gesture_web_tab,
         gesture_web_tab::send_gesture_web_tab_input,
         gesture_web_tab::close_gesture_web_tab,
@@ -111,6 +112,7 @@ pub fn run() {
         gemini::gemini_test_api_key,
         gemini::gemini_generate_content,
         gemini::gemini_generate_content_stream,
+        gemini::gemini_generate_content_stream_with_thoughts,
         voice_stt::stt_transcribe,
         voice_tts::tts_synthesize,
         voice_tts::tts_cancel,

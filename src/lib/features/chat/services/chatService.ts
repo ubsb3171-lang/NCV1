@@ -69,6 +69,7 @@ class ChatService {
       signal?: AbortSignal;
       minimalThinking?: boolean;
       thinking?: StreamThinkingOptions;
+      onThought?: (chunk: string) => void;
     },
   ): Promise<void> {
     if (APP_CONFIG.mockMode) {
@@ -90,7 +91,13 @@ class ChatService {
 
     // Let errors propagate up to chatStore for proper UI handling
     // Callers without options (e.g. the Chat window) hit the exact same 4-argument call as before.
-    if (options?.systemPrompt || options?.signal || options?.minimalThinking || options?.thinking) {
+    if (
+      options?.systemPrompt ||
+      options?.signal ||
+      options?.minimalThinking ||
+      options?.thinking ||
+      options?.onThought
+    ) {
       await generateContentStream(
         userMessage,
         onChunk,
@@ -101,6 +108,7 @@ class ChatService {
           ? {
               ...(options.minimalThinking ? { minimalThinking: true } : {}),
               ...(options.thinking ? { thinking: options.thinking } : {}),
+              ...(options.onThought ? { onThought: options.onThought } : {}),
             }
           : undefined,
       );
