@@ -233,24 +233,15 @@
 
   /* Tables */
   .markdown-body :global(.table-wrap) {
+    position: relative;
     max-width: 100%;
     margin-block: 8px;
-    overflow: hidden;
-    border: 1px solid rgba(0, 243, 255, 0.2);
-    border-radius: 4px;
-    background: rgba(0, 0, 0, 0.24);
   }
   .markdown-body :global(.table-toolbar) {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 4px 10px;
-    border-bottom: 1px solid rgba(0, 243, 255, 0.16);
-    color: rgba(200, 238, 255, 0.72);
-    font:
-      0.68rem 'Segoe UI',
-      sans-serif;
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline-end: 0;
+    z-index: 1;
   }
   .markdown-body :global(.table-copy-button) {
     padding: 2px 6px;
@@ -260,17 +251,23 @@
     color: rgba(200, 238, 255, 0.76);
     font: inherit;
     cursor: pointer;
+    opacity: 0;
   }
   .markdown-body :global(.table-copy-button:focus-visible) {
     outline: 1px solid #00f3ff;
     outline-offset: 2px;
+    opacity: 1;
   }
   :global(html:not([data-pointer-source='gesture']))
     .markdown-body
-    :global(.table-copy-button:hover),
+    :global(.table-wrap:hover .table-copy-button),
   .markdown-body :global(.table-copy-button[data-gesture-hover]) {
     border-color: rgba(0, 243, 255, 0.35);
     color: #00f3ff;
+    opacity: 1;
+  }
+  :global(html[data-pointer-source='gesture']) .markdown-body :global(.table-copy-button) {
+    opacity: 1;
   }
   .markdown-body :global(.table-scroll) {
     max-width: 100%;
@@ -285,15 +282,18 @@
   }
   .markdown-body :global(th),
   .markdown-body :global(td) {
-    padding: 6px 10px;
-    border: 1px solid rgba(0, 243, 255, 0.18);
+    padding: 8px 12px;
+    border-block-end: 1px solid rgba(200, 238, 255, 0.16);
     text-align: start;
     vertical-align: top;
   }
   .markdown-body :global(th) {
-    background: rgba(0, 243, 255, 0.08);
     color: #ffffff;
     font-weight: 600;
+    border-block-end-color: rgba(200, 238, 255, 0.28);
+  }
+  .markdown-body :global(tbody tr:last-child td) {
+    border-block-end: 0;
   }
   .markdown-body :global(.math-display) {
     display: block;

@@ -9,7 +9,7 @@ type ConversationTurn = { role: 'user' | 'assistant'; text: string };
 const MAX_CONTEXT_MESSAGES = 20;
 const MAX_CONTEXT_CHARS = 24_000;
 const CHAT_FORMATTING_SYSTEM_PROMPT =
-  "Respond in the user's language. For requested tables or clearly tabular data, use a GitHub-flavored Markdown table with pipe separators and a header separator row. Do not align columns with spaces or put tables in code blocks.";
+  "Respond in the user's language. If a table is requested, you MUST return a GitHub-flavored Markdown table with a header row and a separator row (for example, | A | B | followed by | --- | --- |). Do not align columns with spaces or tabs, and never put tables in code blocks. Use Markdown tables for naturally tabular data when useful.";
 
 function findLastIndex(
   messages: ChatMessage[],

@@ -160,6 +160,22 @@ describe('MarkdownRenderer', () => {
     expect(container.querySelector('.table-wrap')).not.toBeNull();
   });
 
+  it('normalizes aligned plain-text rows into a table without converting code blocks', () => {
+    const container = render(
+      [
+        'အမည်    အသက်    နေရပ်',
+        'မောင်မောင်    ၁၃    ရန်ကုန်မြို့',
+        'မခင်        ၁၂    မန္တလေးမြို့',
+      ].join('\n'),
+    );
+    const code = render(['```text', 'Name  Age', 'Alice  10', 'Bob  12', '```'].join('\n'));
+
+    expect(container.querySelectorAll('.table-scroll th')).toHaveLength(3);
+    expect(container.querySelectorAll('.table-scroll tbody tr')).toHaveLength(2);
+    expect(code.querySelector('.table-wrap')).toBeNull();
+    expect(code.querySelector('pre code')?.textContent).toContain('Name  Age');
+  });
+
   it('copies code block content from its rendered control', async () => {
     const previousClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
     const writeText = vi.fn().mockResolvedValue(undefined);

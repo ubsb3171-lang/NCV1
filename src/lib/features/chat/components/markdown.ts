@@ -177,7 +177,7 @@ function createParser(mathParts: Map<string, MathPlaceholder>): Marked {
               `<tr>${row.map((cell) => `<td>${this.parser.parseInline(cell.tokens)}</td>`).join('')}</tr>`,
           )
           .join('');
-        return `<div class="table-wrap"><div class="table-toolbar"><span>Table</span><button class="table-copy-button gesture-hoverable" type="button" aria-label="Copy table">Copy</button></div><div class="table-scroll"><table><thead><tr>${headings}</tr></thead><tbody>${body}</tbody></table></div></div>`;
+        return `<div class="table-wrap"><div class="table-toolbar"><button class="table-copy-button gesture-hoverable" type="button" aria-label="Copy table">Copy</button></div><div class="table-scroll"><table><thead><tr>${headings}</tr></thead><tbody>${body}</tbody></table></div></div>`;
       },
       image({ href, text }) {
         const alt = escapeHtml(text || 'Image');
@@ -256,12 +256,87 @@ if (purifier) {
   });
 }
 
+function parseAlignedTableRow(line: string): string[] | undefined {
+  if (line.includes('|') || /^\s*(?:#{1,6}\s|[-*+]\s|\d+\.\s|>|`)/.test(line)) {
+    return undefined;
+  }
+
+  const cells = line
+    .trim()
+    .split(/\t+| {2,}/)
+    .map((cell) => cell.trim());
+  return cells.length > 1 && cells.every(Boolean) ? cells : undefined;
+}
+
+function toMarkdownTable(rows: string[][]): string[] {
+  const escapeCell = (cell: string) => cell.replace(/\|/g, '\\|');
+  const formatRow = (row: string[]) => `| ${row.map(escapeCell).join(' | ')} |`;
+  return [formatRow(rows[0]), formatRow(rows[0].map(() => '---')), ...rows.slice(1).map(formatRow)];
+}
+
+function normalizeAlignedTables(source: string): string {
+  const lines = source.split(/\r?\n/);
+  const output: string[] = [];
+  let codeFence: { character: string; length: number } | undefined;
+
+  for (let index = 0; index < lines.length;) {
+    const line = lines[index];
+    const fence = /^\s*(`{3,}|~{3,})/.exec(line)?.[1];
+    if (codeFence) {
+      output.push(line);
+      if (fence && fence[0] === codeFence.character && fence.length >= codeFence.length) {
+        codeFence = undefined;
+      }
+      index++;
+      continue;
+    }
+    if (fence) {
+      codeFence = { character: fence[0], length: fence.length };
+      output.push(line);
+      index++;
+      continue;
+    }
+
+    const firstRow = parseAlignedTableRow(line);
+    if (!firstRow) {
+      output.push(line);
+      index++;
+      continue;
+    }
+
+    const rows = [firstRow];
+    let end = index + 1;
+    while (end < lines.length && lines[end].trim()) {
+      const row = parseAlignedTableRow(lines[end]);
+      if (!row) break;
+      rows.push(row);
+      end++;
+    }
+
+    if (rows.length >= 3 && rows.every((row) => row.length === firstRow.length)) {
+      if (output.length && output[output.length - 1].trim()) output.push('');
+      output.push(...toMarkdownTable(rows));
+      if (end < lines.length && lines[end].trim()) output.push('');
+      index = end;
+      continue;
+    }
+
+    output.push(line);
+    index++;
+  }
+
+  return output.join('\n');
+}
+
 export function renderMarkdown(content: string, isStreaming = false): string {
   if ((!content && !isStreaming) || !purifier) return '';
 
   const mathParts = new Map<string, MathPlaceholder>();
   const cursorToken = `\uE000${globalThis.crypto?.randomUUID?.() ?? Math.random().toString(36).slice(2)}\uE001`;
-  const source = isStreaming ? `${stripIncompleteStreamingSyntax(content)}${cursorToken}` : content;
+  const renderableContent = isStreaming
+    ? stripIncompleteStreamingSyntax(content)
+    : normalizeAlignedTables(content);
+  const source = isStreaming ? `${renderableContent}${cursorToken}` : renderableContent;
   const parsed = createParser(mathParts).parse(source) as string;
   const sanitized = purifier.sanitize(parsed, {
     FORBID_TAGS: ['style', 'iframe', 'form', 'object', 'embed'],

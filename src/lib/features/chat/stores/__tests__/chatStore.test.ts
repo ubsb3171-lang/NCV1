@@ -81,9 +81,7 @@ describe('ChatStore', () => {
         expect.any(Function),
         [],
         expect.objectContaining({
-          systemPrompt: expect.stringContaining(
-            'GitHub-flavored Markdown table with pipe separators',
-          ),
+          systemPrompt: expect.stringContaining('MUST return a GitHub-flavored Markdown table'),
         }),
       );
     });
