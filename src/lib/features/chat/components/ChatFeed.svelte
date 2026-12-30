@@ -22,6 +22,8 @@
 
   let feedEl = $state<HTMLDivElement | null>(null);
   let userScrolledUp = $state(false);
+  let pointerScrollActive = false;
+  let touchScrollStartY: number | null = null;
   // index of message whose copy button was just pressed (for ✓ flash)
   let copiedIdx = $state<number | null>(null);
   let lastScrollRequest = 0;
@@ -35,10 +37,48 @@
     return () => window.clearInterval(interval);
   });
 
+  $effect(() => {
+    const element = feedEl;
+    if (!element || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      if (feedEl && !userScrolledUp) feedEl.scrollTop = feedEl.scrollHeight;
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  });
+
   function handleScroll() {
+    if (!pointerScrollActive) return;
+    updateScrollStateFromUser();
+  }
+
+  function updateScrollStateFromUser() {
     if (!feedEl) return;
     const atBottom = feedEl.scrollHeight - feedEl.scrollTop - feedEl.clientHeight < 40;
     userScrolledUp = !atBottom;
+  }
+
+  function handlePointerDown(event: PointerEvent) {
+    if (!feedEl) return;
+    if (event.pointerType === 'touch') {
+      touchScrollStartY = event.clientY;
+      return;
+    }
+    const bounds = feedEl.getBoundingClientRect();
+    const scrollbarWidth = feedEl.offsetWidth - feedEl.clientWidth;
+    pointerScrollActive = scrollbarWidth > 0 && event.clientX >= bounds.right - scrollbarWidth;
+  }
+
+  function handlePointerMove(event: PointerEvent) {
+    if (touchScrollStartY !== null && Math.abs(event.clientY - touchScrollStartY) > 4) {
+      pointerScrollActive = true;
+    }
+  }
+
+  function handlePointerEnd() {
+    touchScrollStartY = null;
+    if (pointerScrollActive) updateScrollStateFromUser();
+    pointerScrollActive = false;
   }
 
   // Explicit wheel handler: captures wheel/trackpad events before any parent
@@ -58,7 +98,7 @@
           ? e.deltaY * feedEl.clientHeight // PAGE
           : e.deltaY; // PIXEL (default)
     feedEl.scrollTop += delta;
-    handleScroll();
+    updateScrollStateFromUser();
   }
 
   function scrollToBottom() {
@@ -77,7 +117,6 @@
       requestAnimationFrame(() => {
         if (feedEl && (forceScroll || !userScrolledUp)) {
           feedEl.scrollTop = feedEl.scrollHeight;
-          handleScroll();
         }
       });
     }
@@ -137,6 +176,10 @@
     bind:this={feedEl}
     onscroll={handleScroll}
     onwheel={handleWheel}
+    onpointerdown={handlePointerDown}
+    onpointermove={handlePointerMove}
+    onpointerup={handlePointerEnd}
+    onpointercancel={handlePointerEnd}
     role="log"
     aria-live="polite"
   >

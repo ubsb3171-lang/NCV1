@@ -61,10 +61,13 @@ test('shows a round scroll button when scrolled up and sending returns to the bo
   await textarea.press('Enter');
   await expect(chatWindow.locator('.response-notice').last()).toBeVisible();
 
-  await feed.evaluate((element) => {
-    element.scrollTop = 0;
-    element.dispatchEvent(new Event('scroll'));
-  });
+  const feedBounds = await feed.boundingBox();
+  expect(feedBounds).not.toBeNull();
+  await page.mouse.move(
+    feedBounds!.x + feedBounds!.width / 2,
+    feedBounds!.y + feedBounds!.height / 2,
+  );
+  await page.mouse.wheel(0, -1000);
   const scrollButton = chatWindow.getByRole('button', { name: 'Scroll to bottom' });
   await expect(scrollButton).toBeVisible();
   await expect(scrollButton).toHaveCSS('border-radius', '50%');
