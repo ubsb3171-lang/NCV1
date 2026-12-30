@@ -188,7 +188,7 @@
         <p class="system-msg">{msg.text}</p>
       {:else if msg.type === 'assistant'}
         <div class="msg-block">
-          <div class="assistant-msg">
+          <div class="assistant-msg" dir="auto">
             <span class="sr-only">Assistant response</span>
             {#if msg.thinkingSummary}
               <details
@@ -320,7 +320,7 @@
             </div>
           {/if}
           {#if msg.text.trim()}
-            <div class="user-msg">
+            <div class="user-msg" dir="auto">
               <span class="sr-only">Your message</span>
               <span class="user-text">{msg.text}</span>
             </div>
@@ -548,8 +548,9 @@
     font-family: 'Noto Sans Myanmar', 'Segoe UI', sans-serif;
     line-height: 1.7;
     letter-spacing: 0;
-    border-left: 2px solid rgba(0, 243, 255, 0.3);
-    padding: 6px 10px;
+    border-inline-start: 2px solid rgba(0, 243, 255, 0.3);
+    padding-block: 6px;
+    padding-inline: 10px;
     background: linear-gradient(90deg, rgba(0, 243, 255, 0.05) 0%, transparent 100%);
     border-radius: 0 4px 4px 0;
   }
@@ -599,9 +600,10 @@
     font-family: 'Noto Sans Myanmar', 'Segoe UI', sans-serif;
     line-height: 1.7;
     letter-spacing: 0;
-    margin: 6px 0 0 14px;
-    padding-left: 9px;
-    border-left: 1px solid rgba(0, 243, 255, 0.22);
+    margin-block: 6px 0;
+    margin-inline-start: 14px;
+    padding-inline-start: 9px;
+    border-inline-start: 1px solid rgba(0, 243, 255, 0.22);
   }
 
   .thinking-pulse {
@@ -656,9 +658,10 @@
     font-family: 'Noto Sans Myanmar', 'Segoe UI', sans-serif;
     line-height: 1.7;
     letter-spacing: 0;
-    text-align: left;
-    border-right: 2px solid rgba(160, 192, 208, 0.3);
-    padding: 6px 10px;
+    text-align: start;
+    border-inline-end: 2px solid rgba(160, 192, 208, 0.3);
+    padding-block: 6px;
+    padding-inline: 10px;
     border-radius: 4px 0 0 4px;
   }
 
@@ -676,7 +679,7 @@
 
   .user-text {
     display: block;
-    text-align: left;
+    text-align: start;
     white-space: pre-wrap;
     word-break: break-word;
   }
@@ -713,7 +716,7 @@
     border-radius: 5px;
     background: rgba(0, 16, 25, 0.78);
     color: #c8eeff;
-    text-align: left;
+    text-align: start;
     font: inherit;
     font-size: 0.68rem;
     cursor: pointer;
@@ -746,7 +749,7 @@
     display: flex;
     align-items: center;
     gap: 4px;
-    padding-left: 12px;
+    padding-inline-start: 12px;
     max-height: 0;
     overflow: hidden;
     opacity: 0;
@@ -763,8 +766,8 @@
     pointer-events: auto;
   }
   .user-actions {
-    padding-left: 0;
-    padding-right: 12px;
+    padding-inline-start: 0;
+    padding-inline-end: 12px;
     justify-content: flex-end;
   }
   .message-time {

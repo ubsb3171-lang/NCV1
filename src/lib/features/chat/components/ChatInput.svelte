@@ -89,7 +89,15 @@
   }
 
   function getPastedPreview(value: string) {
-    return (value.split(/\r\n?|\n/).find((line) => line.trim()) ?? '').slice(0, 60);
+    const line = value.split(/\r\n?|\n/).find((item) => item.trim()) ?? '';
+    const segments =
+      typeof Intl.Segmenter === 'function'
+        ? Array.from(
+            new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(line),
+            (part) => part.segment,
+          )
+        : Array.from(line);
+    return segments.length > 60 ? `${segments.slice(0, 59).join('')}…` : line;
   }
 
   function notifyDraftChange(typedText = inputValue) {

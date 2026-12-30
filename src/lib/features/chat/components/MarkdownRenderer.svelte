@@ -12,7 +12,7 @@
   });
 </script>
 
-<div class="markdown-body {isStreaming ? 'streaming' : ''}">
+<div class="markdown-body {isStreaming ? 'streaming' : ''}" dir="auto">
   <!-- eslint-disable-next-line svelte/no-at-html-tags -->
   {@html rendered}
   {#if isStreaming}
@@ -72,7 +72,7 @@
   .markdown-body :global(pre) {
     background: rgba(0, 0, 0, 0.5);
     border: 1px solid rgba(0, 243, 255, 0.15);
-    border-left: 3px solid rgba(0, 243, 255, 0.5);
+    border-inline-start: 3px solid rgba(0, 243, 255, 0.5);
     border-radius: 4px;
     padding: 10px 14px;
     overflow-x: auto;
@@ -91,7 +91,7 @@
   .markdown-body :global(ul),
   .markdown-body :global(ol) {
     margin: 6px 0;
-    padding-left: 18px;
+    padding-inline-start: 18px;
   }
   .markdown-body :global(li) {
     margin-bottom: 3px;
@@ -102,7 +102,7 @@
 
   /* Blockquotes */
   .markdown-body :global(blockquote) {
-    border-left: 3px solid rgba(0, 243, 255, 0.4);
+    border-inline-start: 3px solid rgba(0, 243, 255, 0.4);
     margin: 8px 0;
     padding: 4px 12px;
     background: rgba(0, 243, 255, 0.04);
@@ -143,7 +143,7 @@
     display: inline-block;
     color: #00f3ff;
     animation: blink 0.8s step-end infinite;
-    margin-left: 1px;
+    margin-inline-start: 1px;
     font-size: 0.9em;
     vertical-align: middle;
   }

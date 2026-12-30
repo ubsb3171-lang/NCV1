@@ -54,4 +54,25 @@ describe('ChatInput', () => {
     expect(onSend).not.toHaveBeenCalled();
     expect(textarea?.value).toBe('draft while waiting');
   });
+
+  it('truncates paste previews without splitting grapheme clusters', () => {
+    const previewText = `${'👩🏽‍💻'.repeat(70)}\nline 2\nline 3\nline 4\nline 5`;
+    const { container } = render(ChatInput, {
+      inputValue: '',
+      isLoading: false,
+      onSend: vi.fn(),
+      onInputChange: vi.fn(),
+      onStop: vi.fn(),
+      onOpenPaste: vi.fn(),
+    });
+    const textarea = container.querySelector<HTMLTextAreaElement>(
+      '.composer-controls > textarea:not(.compact-mirror)',
+    );
+
+    fireEvent.paste(textarea!, {
+      clipboardData: { getData: () => previewText },
+    });
+
+    expect(container.querySelector('.pasted-preview')?.textContent).toBe(`${'👩🏽‍💻'.repeat(59)}…`);
+  });
 });
