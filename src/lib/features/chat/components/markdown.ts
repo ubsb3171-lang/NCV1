@@ -1,9 +1,27 @@
 import DOMPurify from 'dompurify';
 import { marked } from 'marked';
+import markedCjkFriendly from 'marked-cjk-friendly';
 
 marked.setOptions({
   breaks: true,
   gfm: true,
+});
+marked.use(markedCjkFriendly());
+marked.use({
+  extensions: [
+    {
+      name: 'unicodeAdjacentStrong',
+      level: 'inline',
+      tokenizer(source) {
+        const match =
+          /^\*\*[^*\r\n]+\*\*(?=[\p{Script=Myanmar}\p{Script=Thai}\p{Script=Devanagari}])/u.exec(
+            source,
+          );
+        if (!match) return;
+        return { type: 'text', raw: match[0], text: match[0] };
+      },
+    },
+  ],
 });
 
 const purifier = typeof window === 'undefined' ? null : DOMPurify;

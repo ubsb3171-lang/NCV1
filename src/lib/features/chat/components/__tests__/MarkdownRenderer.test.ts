@@ -53,4 +53,25 @@ describe('MarkdownRenderer', () => {
     expect(link?.getAttribute('rel')).toBe('noopener noreferrer');
     expect(link?.getAttribute('target')).toBe('_blank');
   });
+
+  it.each([
+    ['Myanmar', '**bold**မြန်မာ'],
+    ['Thai', '**bold**ไทย'],
+    ['Devanagari', '**bold**हिन्दी'],
+  ])('keeps strong markers literal before %s text', (_script, markdown) => {
+    const container = render(markdown);
+
+    expect(container.querySelector('strong')).toBeNull();
+    expect(container.textContent?.trimEnd()).toBe(markdown);
+  });
+
+  it('uses CJK-friendly emphasis without changing code spans or blocks', () => {
+    const container = render(
+      ['**太字**です', '`**literal**日本語`', '', '```md', '**literal**日本語', '```'].join('\n'),
+    );
+
+    expect(container.querySelector('strong')?.textContent).toBe('太字');
+    expect(container.querySelector('code')?.textContent).toBe('**literal**日本語');
+    expect(container.querySelector('pre code')?.textContent?.trimEnd()).toBe('**literal**日本語');
+  });
 });
