@@ -11,11 +11,14 @@
     return renderMarkdown(content);
   });
 
-  async function copyCode(button: HTMLButtonElement) {
+  async function copyRenderedText(button: HTMLButtonElement) {
     const code = button.closest('.code-block')?.querySelector('pre code');
-    if (!code) return;
+    const table = button.closest('.table-wrap')?.querySelector('table');
+    const text = code?.textContent ?? (table ? getTableText(table) : null);
+    if (text === null) return;
+
     try {
-      await navigator.clipboard.writeText(code.textContent ?? '');
+      await navigator.clipboard.writeText(text);
       button.textContent = 'Copied';
     } catch {
       button.textContent = 'Copy failed';
@@ -25,20 +28,26 @@
     }, 1200);
   }
 
+  function getTableText(table: HTMLTableElement): string {
+    return Array.from(table.rows, (row) =>
+      Array.from(row.cells, (cell) => cell.textContent ?? '').join('\t'),
+    ).join('\n');
+  }
+
   function handleRenderedClick(event: MouseEvent) {
     const target = event.target;
     if (!(target instanceof Element)) return;
-    const button = target.closest<HTMLButtonElement>('.code-copy-button');
-    if (button) void copyCode(button);
+    const button = target.closest<HTMLButtonElement>('.code-copy-button, .table-copy-button');
+    if (button) void copyRenderedText(button);
   }
 
   function handleRenderedKeydown(event: KeyboardEvent) {
     const target = event.target;
     if (!(target instanceof Element)) return;
-    const button = target.closest<HTMLButtonElement>('.code-copy-button');
+    const button = target.closest<HTMLButtonElement>('.code-copy-button, .table-copy-button');
     if (!button || (event.key !== 'Enter' && event.key !== ' ')) return;
     event.preventDefault();
-    void copyCode(button);
+    void copyRenderedText(button);
   }
 </script>
 
@@ -80,9 +89,11 @@
   .markdown-body :global(h1),
   .markdown-body :global(h2),
   .markdown-body :global(h3),
-  .markdown-body :global(h4) {
+  .markdown-body :global(h4),
+  .markdown-body :global(h5),
+  .markdown-body :global(h6) {
     color: #ffffff;
-    margin: 10px 0 6px 0;
+    margin-block: 10px 6px;
     font-weight: 600;
     text-shadow: 0 0 8px rgba(0, 243, 255, 0.5);
   }
@@ -94,6 +105,15 @@
   }
   .markdown-body :global(h3) {
     font-size: 0.9rem;
+  }
+  .markdown-body :global(h4) {
+    font-size: 0.86rem;
+  }
+  .markdown-body :global(h5) {
+    font-size: 0.82rem;
+  }
+  .markdown-body :global(h6) {
+    font-size: 0.78rem;
   }
 
   /* Inline code */
@@ -181,22 +201,97 @@
   .markdown-body :global(ul li::marker) {
     color: rgba(0, 243, 255, 0.6);
   }
+  .markdown-body :global(ul.contains-task-list) {
+    padding-inline-start: 0;
+    list-style: none;
+  }
+  .markdown-body :global(.task-list-item input[type='checkbox']) {
+    margin-inline-end: 0.5em;
+    accent-color: #00f3ff;
+    vertical-align: middle;
+  }
+
+  /* Tables */
+  .markdown-body :global(.table-wrap) {
+    max-width: 100%;
+    margin-block: 8px;
+    overflow: hidden;
+    border: 1px solid rgba(0, 243, 255, 0.2);
+    border-radius: 4px;
+    background: rgba(0, 0, 0, 0.24);
+  }
+  .markdown-body :global(.table-toolbar) {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 4px 10px;
+    border-bottom: 1px solid rgba(0, 243, 255, 0.16);
+    color: rgba(200, 238, 255, 0.72);
+    font:
+      0.68rem 'Segoe UI',
+      sans-serif;
+  }
+  .markdown-body :global(.table-copy-button) {
+    padding: 2px 6px;
+    border: 1px solid transparent;
+    border-radius: 3px;
+    background: transparent;
+    color: rgba(200, 238, 255, 0.76);
+    font: inherit;
+    cursor: pointer;
+  }
+  .markdown-body :global(.table-copy-button:focus-visible) {
+    outline: 1px solid #00f3ff;
+    outline-offset: 2px;
+  }
+  :global(html:not([data-pointer-source='gesture']))
+    .markdown-body
+    :global(.table-copy-button:hover),
+  .markdown-body :global(.table-copy-button[data-gesture-hover]) {
+    border-color: rgba(0, 243, 255, 0.35);
+    color: #00f3ff;
+  }
+  .markdown-body :global(.table-scroll) {
+    max-width: 100%;
+    overflow-x: auto;
+  }
+  .markdown-body :global(table) {
+    width: max-content;
+    min-width: 100%;
+    border-collapse: collapse;
+    color: #e6f4f8;
+    font-size: 0.82rem;
+  }
+  .markdown-body :global(th),
+  .markdown-body :global(td) {
+    padding: 6px 10px;
+    border: 1px solid rgba(0, 243, 255, 0.18);
+    text-align: start;
+    vertical-align: top;
+  }
+  .markdown-body :global(th) {
+    background: rgba(0, 243, 255, 0.08);
+    color: #ffffff;
+    font-weight: 600;
+  }
 
   /* Blockquotes */
   .markdown-body :global(blockquote) {
     border-inline-start: 3px solid rgba(0, 243, 255, 0.4);
     margin: 8px 0;
-    padding: 4px 12px;
+    padding-block: 4px;
+    padding-inline: 12px;
     background: rgba(0, 243, 255, 0.04);
     color: rgba(0, 243, 255, 0.7);
-    font-style: italic;
+    font-style: normal;
   }
 
   /* Horizontal rule */
   .markdown-body :global(hr) {
     border: none;
-    border-top: 1px solid rgba(0, 243, 255, 0.2);
-    margin: 10px 0;
+    border-block-start: 1px solid rgba(0, 243, 255, 0.2);
+    margin-block: 10px;
   }
 
   /* Links */

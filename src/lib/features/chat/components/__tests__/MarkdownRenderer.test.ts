@@ -90,6 +90,35 @@ describe('MarkdownRenderer', () => {
     expect(container.querySelector('.hljs-keyword')?.textContent).toBe('const');
   });
 
+  it('renders all heading levels, strikethrough, task lists, and bordered tables', () => {
+    const container = render(
+      [
+        '#### Heading 4',
+        '##### Heading 5',
+        '###### Heading 6',
+        '',
+        '~~removed~~',
+        '',
+        '- [x] completed',
+        '- [ ] pending',
+        '',
+        '| Name | Value |',
+        '| --- | --- |',
+        '| answer | 42 |',
+      ].join('\n'),
+    );
+
+    expect(container.querySelector('h4')?.textContent).toBe('Heading 4');
+    expect(container.querySelector('h5')?.textContent).toBe('Heading 5');
+    expect(container.querySelector('h6')?.textContent).toBe('Heading 6');
+    expect(container.querySelector('del')?.textContent).toBe('removed');
+    expect(container.querySelectorAll('input[type="checkbox"]')).toHaveLength(2);
+    expect(container.querySelector('.table-scroll table')?.textContent).toContain('42');
+    expect(container.querySelector('.table-copy-button')?.getAttribute('aria-label')).toBe(
+      'Copy table',
+    );
+  });
+
   it('copies code block content from its rendered control', async () => {
     const previousClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
     const writeText = vi.fn().mockResolvedValue(undefined);
@@ -109,6 +138,32 @@ describe('MarkdownRenderer', () => {
       expect(writeText).toHaveBeenCalledWith('const answer = 42;');
       await fireEvent.keyDown(button!, { key: 'Enter' });
       await waitFor(() => expect(writeText).toHaveBeenCalledTimes(2));
+    } finally {
+      if (previousClipboard) {
+        Object.defineProperty(navigator, 'clipboard', previousClipboard);
+      } else {
+        Reflect.deleteProperty(navigator, 'clipboard');
+      }
+    }
+  });
+
+  it('copies table rows as tab-separated text', async () => {
+    const previousClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    try {
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: { writeText },
+      });
+      const { container } = renderComponent(MarkdownRenderer, {
+        content: ['| Name | Qty |', '| --- | --- |', '| Tea | 2 |'].join('\n'),
+      });
+      const button = container.querySelector<HTMLButtonElement>('.table-copy-button');
+
+      await fireEvent.click(button!);
+      await waitFor(() => expect(button?.textContent).toBe('Copied'));
+
+      expect(writeText).toHaveBeenCalledWith('Name\tQty\nTea\t2');
     } finally {
       if (previousClipboard) {
         Object.defineProperty(navigator, 'clipboard', previousClipboard);

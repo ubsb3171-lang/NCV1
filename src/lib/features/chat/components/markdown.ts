@@ -57,7 +57,19 @@ marked.use({
         : escapeHtml(text);
       const languageClass = supportedLanguage || 'plaintext';
       const languageLabel = escapeHtml(requestedLanguage || 'Code');
-      return `<div class="code-block"><div class="code-toolbar"><span class="code-language">${languageLabel}</span><button class="code-copy-button" type="button" aria-label="Copy code">Copy</button></div><pre dir="ltr"><code dir="ltr" class="hljs language-${languageClass}">${highlighted}</code></pre></div>`;
+      return `<div class="code-block"><div class="code-toolbar"><span class="code-language">${languageLabel}</span><button class="code-copy-button gesture-hoverable" type="button" aria-label="Copy code">Copy</button></div><pre dir="ltr"><code dir="ltr" class="hljs language-${languageClass}">${highlighted}</code></pre></div>`;
+    },
+    table({ header, rows }) {
+      const headings = header
+        .map((cell) => `<th scope="col">${this.parser.parseInline(cell.tokens)}</th>`)
+        .join('');
+      const body = rows
+        .map(
+          (row) =>
+            `<tr>${row.map((cell) => `<td>${this.parser.parseInline(cell.tokens)}</td>`).join('')}</tr>`,
+        )
+        .join('');
+      return `<div class="table-wrap"><div class="table-toolbar"><span>Table</span><button class="table-copy-button gesture-hoverable" type="button" aria-label="Copy table">Copy</button></div><div class="table-scroll"><table><thead><tr>${headings}</tr></thead><tbody>${body}</tbody></table></div></div>`;
     },
   },
 });
