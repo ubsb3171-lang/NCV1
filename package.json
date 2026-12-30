@@ -42,6 +42,7 @@
     "@tauri-apps/plugin-opener": "^2.5.4",
     "dompurify": "^3.4.17",
     "highlight.js": "^11.13.0",
+    "katex": "^0.19.4",
     "knayi-myscript": "2.10.0",
     "marked": "^18.1.3",
     "marked-cjk-friendly": "^0.1.4",

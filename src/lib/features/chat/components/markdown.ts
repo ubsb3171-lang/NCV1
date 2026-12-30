@@ -1,5 +1,6 @@
 import DOMPurify from 'dompurify';
-import { marked } from 'marked';
+import katex from 'katex';
+import { Marked, type Tokens } from 'marked';
 import markedCjkFriendly from 'marked-cjk-friendly';
 import hljs from 'highlight.js/lib/core';
 import bash from 'highlight.js/lib/languages/bash';
@@ -42,54 +43,108 @@ function escapeHtml(value: string): string {
   });
 }
 
-marked.setOptions({
-  breaks: true,
-  gfm: true,
-});
-marked.use({
-  renderer: {
-    code({ text, lang }) {
-      const requestedLanguage = lang?.trim().split(/\s+/, 1)[0].toLowerCase() ?? '';
-      const language = languageAliases[requestedLanguage] ?? requestedLanguage;
-      const supportedLanguage = hljs.getLanguage(language) ? language : '';
-      const highlighted = supportedLanguage
-        ? hljs.highlight(text, { language: supportedLanguage, ignoreIllegals: true }).value
-        : escapeHtml(text);
-      const languageClass = supportedLanguage || 'plaintext';
-      const languageLabel = escapeHtml(requestedLanguage || 'Code');
-      return `<div class="code-block"><div class="code-toolbar"><span class="code-language">${languageLabel}</span><button class="code-copy-button gesture-hoverable" type="button" aria-label="Copy code">Copy</button></div><pre dir="ltr"><code dir="ltr" class="hljs language-${languageClass}">${highlighted}</code></pre></div>`;
-    },
-    table({ header, rows }) {
-      const headings = header
-        .map((cell) => `<th scope="col">${this.parser.parseInline(cell.tokens)}</th>`)
-        .join('');
-      const body = rows
-        .map(
-          (row) =>
-            `<tr>${row.map((cell) => `<td>${this.parser.parseInline(cell.tokens)}</td>`).join('')}</tr>`,
-        )
-        .join('');
-      return `<div class="table-wrap"><div class="table-toolbar"><span>Table</span><button class="table-copy-button gesture-hoverable" type="button" aria-label="Copy table">Copy</button></div><div class="table-scroll"><table><thead><tr>${headings}</tr></thead><tbody>${body}</tbody></table></div></div>`;
-    },
-  },
-});
-marked.use(markedCjkFriendly());
-marked.use({
-  extensions: [
-    {
-      name: 'unicodeAdjacentStrong',
-      level: 'inline',
-      tokenizer(source) {
-        const match =
-          /^\*\*[^*\r\n]+\*\*(?=[\p{Script=Myanmar}\p{Script=Thai}\p{Script=Devanagari}])/u.exec(
-            source,
-          );
-        if (!match) return;
-        return { type: 'text', raw: match[0], text: match[0] };
+type MathPlaceholder = { key: string; tex: string; displayMode: boolean };
+
+function createParser(mathParts: Map<string, MathPlaceholder>): Marked {
+  const nonce = globalThis.crypto?.randomUUID?.() ?? Math.random().toString(36).slice(2);
+  let nextMathPart = 0;
+  const isMathExpression = (tex: string) =>
+    /\\[A-Za-z]+|[-+*\/=<>^_{}]|\p{Script=Greek}|^\s*[A-Za-z]\s*$/u.test(tex);
+  const makeMathPlaceholder = (tex: string, displayMode: boolean) => {
+    const key = `${nonce}-${nextMathPart++}`;
+    mathParts.set(key, { key, tex, displayMode });
+    return key;
+  };
+  const renderMathPlaceholder = (token: Tokens.Generic) => {
+    const key = token.key;
+    return typeof key === 'string'
+      ? `<span class="math-placeholder" data-math-placeholder="${key}"></span>`
+      : '';
+  };
+
+  const parser = new Marked({ breaks: true, gfm: true });
+  parser.use(markedCjkFriendly());
+  parser.use({
+    renderer: {
+      code({ text, lang }) {
+        const requestedLanguage = lang?.trim().split(/\s+/, 1)[0].toLowerCase() ?? '';
+        const language = languageAliases[requestedLanguage] ?? requestedLanguage;
+        const supportedLanguage = hljs.getLanguage(language) ? language : '';
+        const highlighted = supportedLanguage
+          ? hljs.highlight(text, { language: supportedLanguage, ignoreIllegals: true }).value
+          : escapeHtml(text);
+        const languageClass = supportedLanguage || 'plaintext';
+        const languageLabel = escapeHtml(requestedLanguage || 'Code');
+        return `<div class="code-block"><div class="code-toolbar"><span class="code-language">${languageLabel}</span><button class="code-copy-button gesture-hoverable" type="button" aria-label="Copy code">Copy</button></div><pre dir="ltr"><code dir="ltr" class="hljs language-${languageClass}">${highlighted}</code></pre></div>`;
+      },
+      table({ header, rows }) {
+        const headings = header
+          .map((cell) => `<th scope="col">${this.parser.parseInline(cell.tokens)}</th>`)
+          .join('');
+        const body = rows
+          .map(
+            (row) =>
+              `<tr>${row.map((cell) => `<td>${this.parser.parseInline(cell.tokens)}</td>`).join('')}</tr>`,
+          )
+          .join('');
+        return `<div class="table-wrap"><div class="table-toolbar"><span>Table</span><button class="table-copy-button gesture-hoverable" type="button" aria-label="Copy table">Copy</button></div><div class="table-scroll"><table><thead><tr>${headings}</tr></thead><tbody>${body}</tbody></table></div></div>`;
       },
     },
-  ],
-});
+    extensions: [
+      {
+        name: 'unicodeAdjacentStrong',
+        level: 'inline',
+        tokenizer(source) {
+          const match =
+            /^\*\*[^*\r\n]+\*\*(?=[\p{Script=Myanmar}\p{Script=Thai}\p{Script=Devanagari}])/u.exec(
+              source,
+            );
+          if (!match) return;
+          return { type: 'text', raw: match[0], text: match[0] };
+        },
+      },
+      {
+        name: 'displayMath',
+        level: 'block',
+        tokenizer(source) {
+          const match =
+            /^\$\$[ \t]*\r?\n([\s\S]+?)\r?\n[ \t]*\$\$(?:[ \t]*(?:\r?\n|$))/.exec(source) ??
+            /^\$\$([^\r\n]+?)\$\$(?:[ \t]*(?:\r?\n|$))/.exec(source);
+          if (!match) return;
+          return {
+            type: 'displayMath',
+            raw: match[0],
+            key: makeMathPlaceholder(match[1].trim(), true),
+          };
+        },
+        renderer: renderMathPlaceholder,
+      },
+      {
+        name: 'inlineMath',
+        level: 'inline',
+        start(source) {
+          let index = source.indexOf('$');
+          while (index > 0 && source[index - 1] === '\\') {
+            index = source.indexOf('$', index + 1);
+          }
+          return index < 0 ? undefined : index;
+        },
+        tokenizer(source) {
+          if (!source.startsWith('$') || source.startsWith('$$')) return;
+          const match = /^\$(?!\$)([^\r\n]*?\S)\$(?!\$)/.exec(source);
+          if (!match || !isMathExpression(match[1])) return;
+          return {
+            type: 'inlineMath',
+            raw: match[0],
+            key: makeMathPlaceholder(match[1], false),
+          };
+        },
+        renderer: renderMathPlaceholder,
+      },
+    ],
+  });
+  return parser;
+}
 
 const purifier = typeof window === 'undefined' ? null : DOMPurify;
 
@@ -110,9 +165,35 @@ if (purifier) {
 export function renderMarkdown(content: string): string {
   if (!content || !purifier) return '';
 
-  const parsed = marked.parse(content) as string;
-  return purifier.sanitize(parsed, {
+  const mathParts = new Map<string, MathPlaceholder>();
+  const parsed = createParser(mathParts).parse(content) as string;
+  const sanitized = purifier.sanitize(parsed, {
     FORBID_TAGS: ['style', 'iframe', 'form', 'object', 'embed'],
     FORBID_ATTR: ['style'],
   });
+  if (!mathParts.size) return sanitized;
+
+  const template = document.createElement('template');
+  template.innerHTML = sanitized;
+  for (const placeholder of template.content.querySelectorAll<HTMLElement>(
+    '[data-math-placeholder]',
+  )) {
+    const key = placeholder.getAttribute('data-math-placeholder');
+    const math = key ? mathParts.get(key) : undefined;
+    if (!math) {
+      placeholder.removeAttribute('data-math-placeholder');
+      continue;
+    }
+
+    const renderedMath = document.createElement('span');
+    renderedMath.className = math.displayMode ? 'math-display' : 'math-inline';
+    renderedMath.innerHTML = katex.renderToString(math.tex, {
+      displayMode: math.displayMode,
+      output: 'htmlAndMathml',
+      throwOnError: false,
+      trust: false,
+    });
+    placeholder.replaceWith(renderedMath);
+  }
+  return template.innerHTML;
 }

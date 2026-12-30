@@ -275,6 +275,17 @@
     color: #ffffff;
     font-weight: 600;
   }
+  .markdown-body :global(.math-display) {
+    display: block;
+    max-width: 100%;
+    padding-block: 0.2em;
+    overflow-x: auto;
+    overflow-y: hidden;
+  }
+  .markdown-body :global(.math-inline) {
+    max-width: 100%;
+    overflow-x: auto;
+  }
 
   /* Blockquotes */
   .markdown-body :global(blockquote) {

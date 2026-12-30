@@ -172,4 +172,48 @@ describe('MarkdownRenderer', () => {
       }
     }
   });
+
+  it('renders inline and display math after stripping model-provided styles', () => {
+    const container = render(
+      [
+        '<span style="color: red">unsafe style</span>',
+        '',
+        'before $x^2$ after',
+        '',
+        '$$',
+        'x + 1',
+        '$$',
+      ].join('\n'),
+    );
+    expect(container.querySelector('.math-placeholder')).toBeNull();
+    expect(container.querySelectorAll('.katex')).toHaveLength(2);
+    expect(container.querySelector('.katex-html [style]')).not.toBeNull();
+    expect(container.querySelector('[style="color: red"]')).toBeNull();
+    expect(container.querySelector('.katex-mathml annotation')?.textContent).toBe('x^2');
+    const paragraph = Array.from(container.querySelectorAll('p')).find((item) =>
+      item.querySelector('.math-inline'),
+    );
+    const outsideMathText = Array.from(paragraph?.childNodes ?? [])
+      .filter((node) => node.nodeType === Node.TEXT_NODE)
+      .map((node) => node.textContent)
+      .join('');
+    expect(outsideMathText).not.toContain('x^2');
+  });
+
+  it('does not interpret currency-like values or code as math', () => {
+    const container = render(
+      ['Costs $5 and $5.00', '', '`$x^2$`', '', '```md', '$x^2$', '```'].join('\n'),
+    );
+
+    expect(container.querySelector('.katex')).toBeNull();
+    expect(container.querySelector('code')?.textContent).toBe('$x^2$');
+    expect(container.querySelector('pre code')?.textContent?.trimEnd()).toBe('$x^2$');
+  });
+
+  it('does not enable trusted HTML links inside math', () => {
+    const container = render('$\\href{javascript:alert(1)}{unsafe}$');
+
+    expect(container.querySelector('.katex')).not.toBeNull();
+    expect(container.querySelector('a[href^="javascript:"]')).toBeNull();
+  });
 });
