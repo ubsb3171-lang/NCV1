@@ -176,6 +176,22 @@ describe('MarkdownRenderer', () => {
     expect(code.querySelector('pre code')?.textContent).toContain('Name  Age');
   });
 
+  it('renders a heading and numbered Burmese rows as a lined three-column table', () => {
+    const container = render(
+      ['စဉ် အမည် နေရပ်', '၁ မောင်မောင် ရန်ကုန်', '၂ မခင် မန္တလေး'].join('\n'),
+    );
+    const table = container.querySelector('.table-scroll table');
+
+    expect(table?.querySelectorAll('thead th')).toHaveLength(3);
+    expect(table?.querySelectorAll('tbody tr')).toHaveLength(2);
+    expect(table?.querySelector('tbody tr:first-child td:nth-child(2)')?.textContent).toBe(
+      'မောင်မောင်',
+    );
+    expect(table?.querySelector('tbody tr:first-child td:nth-child(3)')?.textContent).toBe(
+      'ရန်ကုန်',
+    );
+  });
+
   it('copies code block content from its rendered control', async () => {
     const previousClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
     const writeText = vi.fn().mockResolvedValue(undefined);
