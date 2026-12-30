@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import { getApiKey, saveApiKey, testApiKey } from '$lib/features/chat/services/geminiService';
   import { getChatErrorMessage } from '$lib/features/chat/messages';
 
@@ -9,6 +9,11 @@
   let hasExistingKey = $state(false);
   let connectionStatus = $state('');
   let isTestingConnection = $state(false);
+  let statusTimer: ReturnType<typeof setTimeout> | undefined;
+
+  onDestroy(() => {
+    if (statusTimer !== undefined) clearTimeout(statusTimer);
+  });
 
   onMount(async () => {
     const existing = await getApiKey();
@@ -19,9 +24,17 @@
   });
 
   async function handleSave() {
+    if (statusTimer !== undefined) {
+      clearTimeout(statusTimer);
+      statusTimer = undefined;
+    }
+
     if (apiKey === MASKED_API_KEY) {
       connectionStatus = 'No changes made.';
-      setTimeout(() => (connectionStatus = ''), 3000);
+      statusTimer = setTimeout(() => {
+        connectionStatus = '';
+        statusTimer = undefined;
+      }, 3000);
       return;
     }
 
@@ -44,7 +57,10 @@
       hasExistingKey = true;
       connectionStatus = '✓ Connected & saved securely';
       apiKey = MASKED_API_KEY;
-      setTimeout(() => (connectionStatus = ''), 6000);
+      statusTimer = setTimeout(() => {
+        connectionStatus = '';
+        statusTimer = undefined;
+      }, 6000);
     } catch (error) {
       connectionStatus = `✗ ${getChatErrorMessage(error).message}`;
     } finally {

@@ -42,4 +42,29 @@ describe('KeysSettings', () => {
     expect(document.body.textContent).not.toContain(rawKey);
     expect(timerSpy.mock.calls.some(([, delay]) => delay === 6000)).toBe(false);
   });
+
+  it('cancels an earlier success timer before showing a persistent API-key error', async () => {
+    api.testApiKey
+      .mockResolvedValueOnce({ valid: true })
+      .mockResolvedValueOnce({ valid: false, error: 'HTTP 403: Invalid API key' });
+    const timerSpy = vi.spyOn(globalThis, 'setTimeout');
+    const clearTimerSpy = vi.spyOn(globalThis, 'clearTimeout');
+    render(KeysSettings);
+    const input = screen.getByLabelText('Gemini API Key');
+
+    await fireEvent.input(input, { target: { value: 'valid-key' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Save Key' }));
+    await screen.findByText('✓ Connected & saved securely');
+    const successTimerIndex = timerSpy.mock.calls.findIndex(([, delay]) => delay === 6000);
+    const successTimer = timerSpy.mock.results[successTimerIndex]?.value;
+
+    await fireEvent.focus(input);
+    await fireEvent.input(input, { target: { value: 'invalid-key' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Save Key' }));
+    const error = await screen.findByText(/API key မမှန်ပါ။ Settings မှာ ပြန်စစ်ပေးပါ။/);
+
+    expect(successTimer).toBeDefined();
+    expect(clearTimerSpy).toHaveBeenCalledWith(successTimer);
+    expect(error.textContent).toContain('API key မမှန်ပါ။ Settings မှာ ပြန်စစ်ပေးပါ။');
+  });
 });
