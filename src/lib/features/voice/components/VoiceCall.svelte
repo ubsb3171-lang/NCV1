@@ -1458,7 +1458,8 @@
       }
       count('answer_failure');
       if (!shown.trim()) {
-        errorMessage = getChatErrorMessage(error).message;
+        const message = getChatErrorMessage(error).message;
+        errorMessage = message;
         phase = 'listening';
         smartBarge.decide('passthrough');
         smartV2.complete(turnId);
