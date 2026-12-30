@@ -9,6 +9,12 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
+const logMocks = vi.hoisted(() => ({
+  writeTauriError: vi.fn().mockResolvedValue(undefined),
+}));
+
+vi.mock('@tauri-apps/plugin-log', () => ({ error: logMocks.writeTauriError }));
+
 // We need to mock the APP_CONFIG to control the log level for each test
 vi.mock('$lib/config/config', () => ({
   APP_CONFIG: {
@@ -24,6 +30,8 @@ import { APP_CONFIG } from '$lib/config/config';
 
 describe('logger', () => {
   beforeEach(() => {
+    delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+    logMocks.writeTauriError.mockClear();
     vi.spyOn(console, 'debug').mockImplementation(() => {});
     vi.spyOn(console, 'info').mockImplementation(() => {});
     vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -31,6 +39,7 @@ describe('logger', () => {
   });
 
   afterEach(() => {
+    delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
     vi.restoreAllMocks();
   });
 
@@ -45,9 +54,9 @@ describe('logger', () => {
       expect(console.warn).toHaveBeenCalledWith('[WARN] warning msg', '');
     });
 
-    it('should call console.error for error messages', () => {
+    it('should log only a generic safe error marker to the console', () => {
       logger.error('error msg');
-      expect(console.error).toHaveBeenCalledWith('[ERROR] error msg', '');
+      expect(console.error).toHaveBeenCalledWith('[ERROR] Application error');
     });
 
     it('should NOT call console.debug when level is info', () => {
@@ -61,10 +70,13 @@ describe('logger', () => {
       expect(console.info).toHaveBeenCalledWith('[INFO] with data', data);
     });
 
-    it('should pass error data to console.error', () => {
-      const error = new Error('something broke');
-      logger.error('failure', error);
-      expect(console.error).toHaveBeenCalledWith('[ERROR] failure', error);
+    it('does not forward error details to the local log plugin', () => {
+      (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+      logger.error('Transcript and API key must not be logged', new Error('private data'));
+      expect(logMocks.writeTauriError).toHaveBeenCalledWith('E_FRONTEND_ERROR|app');
+      expect(logMocks.writeTauriError).not.toHaveBeenCalledWith(
+        expect.stringContaining('Transcript'),
+      );
     });
   });
 
@@ -115,7 +127,7 @@ describe('logger', () => {
       (APP_CONFIG as { logLevel: string }).logLevel = 'error';
 
       logger.error('critical failure');
-      expect(console.error).toHaveBeenCalledWith('[ERROR] critical failure', '');
+      expect(console.error).toHaveBeenCalledWith('[ERROR] Application error');
 
       (APP_CONFIG as { logLevel: string }).logLevel = 'info';
     });

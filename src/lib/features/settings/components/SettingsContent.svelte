@@ -4,6 +4,7 @@
   import SpeakerIdSettings from './SpeakerIdSettings.svelte';
   import SttSettings from './SttSettings.svelte';
   import VadSettings from './VadSettings.svelte';
+  import ErrorLogSettings from './ErrorLogSettings.svelte';
 
   type View =
     'root' | 'keys' | 'phone' | 'phone-stt' | 'phone-tts' | 'phone-model' | 'phone-speaker';
@@ -76,6 +77,7 @@
 
   {#if view === 'root'}
     <SettingsMenu items={ROOT_ITEMS} onSelect={select} />
+    <ErrorLogSettings />
   {:else if view === 'keys'}
     <KeysSettings />
   {:else if view === 'phone'}
