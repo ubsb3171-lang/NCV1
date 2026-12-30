@@ -8,6 +8,9 @@ importers:
 
   .:
     dependencies:
+      '@fontsource/noto-sans-myanmar':
+        specifier: ^6.0.0
+        version: 6.0.0
       '@google/genai':
         specifier: ^2.11.0
         version: 2.11.0
@@ -406,6 +409,9 @@ packages:
     peerDependenciesMeta:
       '@noble/hashes':
         optional: true
+
+  '@fontsource/noto-sans-myanmar@6.0.0':
+    resolution: {integrity: sha512-gFHldfOfZDGKdmXBA0q6gvh/QRGuWXA21xAXXrzLU2gxtXqaisX8iHyIGpyuLrl4NX9Pl4VCwpqaNPL5OJUm9g==}
 
   '@google/genai@2.11.0':
     resolution: {integrity: sha512-d2Csf29vS0GfHc52H0MG25ccY4FKvvbDgqDlEovLrPLF8sPegWr/GGO+LMOy85/1SnX0iV0zDAW7R8SsvWg8Vg==}
@@ -2451,6 +2457,8 @@ snapshots:
       levn: 0.4.1
 
   '@exodus/bytes@1.15.1': {}
+
+  '@fontsource/noto-sans-myanmar@6.0.0': {}
 
   '@google/genai@2.11.0':
     dependencies:

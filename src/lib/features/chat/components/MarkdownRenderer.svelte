@@ -22,10 +22,11 @@
 
 <style>
   .markdown-body {
-    line-height: 1.6;
+    font-family: 'Noto Sans Myanmar', 'Segoe UI', sans-serif;
+    line-height: 1.7;
     word-break: break-word;
     font-size: 0.9rem;
-    letter-spacing: 0.3px;
+    letter-spacing: 0;
   }
 
   /* Paragraphs */
@@ -134,7 +135,7 @@
   }
   .markdown-body :global(em) {
     color: rgba(0, 243, 255, 0.85);
-    font-style: italic;
+    font-style: normal;
   }
 
   /* Streaming cursor */

@@ -34,6 +34,7 @@
   },
   "license": "MIT",
   "dependencies": {
+    "@fontsource/noto-sans-myanmar": "^6.0.0",
     "@google/genai": "^2.11.0",
     "@mediapipe/tasks-vision": "^0.10.35",
     "@tauri-apps/api": "^2.11.1",

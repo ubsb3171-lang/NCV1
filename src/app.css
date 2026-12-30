@@ -1,3 +1,6 @@
+@import '@fontsource/noto-sans-myanmar/myanmar-400.css';
+@import '@fontsource/noto-sans-myanmar/myanmar-700.css';
+
 :root {
   --titlebar-height: 0px;
   --bg-canvas: #010408;

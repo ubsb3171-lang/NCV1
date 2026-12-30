@@ -545,7 +545,9 @@
 
   .assistant-msg {
     color: #e6f4f8;
-    line-height: 1.5;
+    font-family: 'Noto Sans Myanmar', 'Segoe UI', sans-serif;
+    line-height: 1.7;
+    letter-spacing: 0;
     border-left: 2px solid rgba(0, 243, 255, 0.3);
     padding: 6px 10px;
     background: linear-gradient(90deg, rgba(0, 243, 255, 0.05) 0%, transparent 100%);
@@ -594,6 +596,9 @@
   }
 
   .thinking-content {
+    font-family: 'Noto Sans Myanmar', 'Segoe UI', sans-serif;
+    line-height: 1.7;
+    letter-spacing: 0;
     margin: 6px 0 0 14px;
     padding-left: 9px;
     border-left: 1px solid rgba(0, 243, 255, 0.22);
@@ -648,6 +653,9 @@
     align-self: flex-end;
     max-width: 85%;
     color: #a0c0d0;
+    font-family: 'Noto Sans Myanmar', 'Segoe UI', sans-serif;
+    line-height: 1.7;
+    letter-spacing: 0;
     text-align: left;
     border-right: 2px solid rgba(160, 192, 208, 0.3);
     padding: 6px 10px;
