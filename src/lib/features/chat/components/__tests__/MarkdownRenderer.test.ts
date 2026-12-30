@@ -1,5 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render as renderComponent, waitFor } from '@testing-library/svelte';
 import { renderMarkdown } from '../markdown';
+import MarkdownRenderer from '../MarkdownRenderer.svelte';
 
 function render(content: string): HTMLElement {
   const container = document.createElement('div');
@@ -8,6 +10,8 @@ function render(content: string): HTMLElement {
 }
 
 describe('MarkdownRenderer', () => {
+  afterEach(() => cleanup());
+
   it('removes script elements', () => {
     const container = render('<script>alert(1)</script>');
 
@@ -73,5 +77,44 @@ describe('MarkdownRenderer', () => {
     expect(container.querySelector('strong')?.textContent).toBe('太字');
     expect(container.querySelector('code')?.textContent).toBe('**literal**日本語');
     expect(container.querySelector('pre code')?.textContent?.trimEnd()).toBe('**literal**日本語');
+  });
+
+  it('renders highlighted code with an accessible copy control', () => {
+    const container = render(['```ts', 'const answer: number = 42;', '```'].join('\n'));
+
+    expect(container.querySelector('.code-language')?.textContent).toBe('ts');
+    expect(container.querySelector('.code-copy-button')?.getAttribute('aria-label')).toBe(
+      'Copy code',
+    );
+    expect(container.querySelector('pre')?.getAttribute('dir')).toBe('ltr');
+    expect(container.querySelector('.hljs-keyword')?.textContent).toBe('const');
+  });
+
+  it('copies code block content from its rendered control', async () => {
+    const previousClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    try {
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: { writeText },
+      });
+      const { container } = renderComponent(MarkdownRenderer, {
+        content: ['```js', 'const answer = 42;', '```'].join('\n'),
+      });
+      const button = container.querySelector<HTMLButtonElement>('.code-copy-button');
+
+      await fireEvent.click(button!);
+      await waitFor(() => expect(button?.textContent).toBe('Copied'));
+
+      expect(writeText).toHaveBeenCalledWith('const answer = 42;');
+      await fireEvent.keyDown(button!, { key: 'Enter' });
+      await waitFor(() => expect(writeText).toHaveBeenCalledTimes(2));
+    } finally {
+      if (previousClipboard) {
+        Object.defineProperty(navigator, 'clipboard', previousClipboard);
+      } else {
+        Reflect.deleteProperty(navigator, 'clipboard');
+      }
+    }
   });
 });

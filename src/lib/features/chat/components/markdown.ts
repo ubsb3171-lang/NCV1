@@ -1,10 +1,65 @@
 import DOMPurify from 'dompurify';
 import { marked } from 'marked';
 import markedCjkFriendly from 'marked-cjk-friendly';
+import hljs from 'highlight.js/lib/core';
+import bash from 'highlight.js/lib/languages/bash';
+import javascript from 'highlight.js/lib/languages/javascript';
+import json from 'highlight.js/lib/languages/json';
+import python from 'highlight.js/lib/languages/python';
+import rust from 'highlight.js/lib/languages/rust';
+import typescript from 'highlight.js/lib/languages/typescript';
+
+for (const [name, language] of Object.entries({
+  bash,
+  javascript,
+  json,
+  python,
+  rust,
+  typescript,
+})) {
+  hljs.registerLanguage(name, language);
+}
+
+const languageAliases: Record<string, string> = {
+  js: 'javascript',
+  py: 'python',
+  rs: 'rust',
+  sh: 'bash',
+  shell: 'bash',
+  ts: 'typescript',
+};
+
+function escapeHtml(value: string): string {
+  return value.replace(/[&<>"']/g, (character) => {
+    const entities: Record<string, string> = {
+      '&': '&amp;',
+      '<': '&lt;',
+      '>': '&gt;',
+      '"': '&quot;',
+      "'": '&#39;',
+    };
+    return entities[character];
+  });
+}
 
 marked.setOptions({
   breaks: true,
   gfm: true,
+});
+marked.use({
+  renderer: {
+    code({ text, lang }) {
+      const requestedLanguage = lang?.trim().split(/\s+/, 1)[0].toLowerCase() ?? '';
+      const language = languageAliases[requestedLanguage] ?? requestedLanguage;
+      const supportedLanguage = hljs.getLanguage(language) ? language : '';
+      const highlighted = supportedLanguage
+        ? hljs.highlight(text, { language: supportedLanguage, ignoreIllegals: true }).value
+        : escapeHtml(text);
+      const languageClass = supportedLanguage || 'plaintext';
+      const languageLabel = escapeHtml(requestedLanguage || 'Code');
+      return `<div class="code-block"><div class="code-toolbar"><span class="code-language">${languageLabel}</span><button class="code-copy-button" type="button" aria-label="Copy code">Copy</button></div><pre dir="ltr"><code dir="ltr" class="hljs language-${languageClass}">${highlighted}</code></pre></div>`;
+    },
+  },
 });
 marked.use(markedCjkFriendly());
 marked.use({
