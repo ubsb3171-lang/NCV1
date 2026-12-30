@@ -71,6 +71,23 @@ describe('ChatStore', () => {
       await promise;
     });
 
+    it('asks for real Markdown tables instead of space-aligned text', async () => {
+      vi.mocked(chatService.sendMessageStream).mockResolvedValueOnce(undefined);
+
+      await chatState.sendMessage('Make a table of names and ages.');
+
+      expect(chatService.sendMessageStream).toHaveBeenCalledWith(
+        'Make a table of names and ages.',
+        expect.any(Function),
+        [],
+        expect.objectContaining({
+          systemPrompt: expect.stringContaining(
+            'GitHub-flavored Markdown table with pipe separators',
+          ),
+        }),
+      );
+    });
+
     it('stores pasted content separately and sends the combined content to the model', async () => {
       vi.mocked(chatService.sendMessageStream).mockResolvedValueOnce(undefined);
 

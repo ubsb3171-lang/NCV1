@@ -8,6 +8,8 @@ type ConversationTurn = { role: 'user' | 'assistant'; text: string };
 
 const MAX_CONTEXT_MESSAGES = 20;
 const MAX_CONTEXT_CHARS = 24_000;
+const CHAT_FORMATTING_SYSTEM_PROMPT =
+  "Respond in the user's language. For requested tables or clearly tabular data, use a GitHub-flavored Markdown table with pipe separators and a header separator row. Do not align columns with spaces or put tables in code blocks.";
 
 function findLastIndex(
   messages: ChatMessage[],
@@ -207,6 +209,7 @@ class ChatStore {
         },
         history,
         {
+          systemPrompt: CHAT_FORMATTING_SYSTEM_PROMPT,
           signal: request.controller.signal,
           thinking: { level: 'LOW', includeThoughts: true },
           onThought: (chunk: string) => {

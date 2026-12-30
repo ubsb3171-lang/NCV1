@@ -148,6 +148,18 @@ describe('MarkdownRenderer', () => {
     );
   });
 
+  it('renders Myanmar table cells as a bordered Markdown table', () => {
+    const container = render(
+      ['| အမည် | အသက် | နေရပ် |', '| --- | ---: | --- |', '| မောင်မောင် | ၁၃ | ရန်ကုန် |'].join(
+        '\n',
+      ),
+    );
+
+    expect(container.querySelectorAll('.table-scroll th')).toHaveLength(3);
+    expect(container.querySelector('.table-scroll td')?.textContent).toBe('မောင်မောင်');
+    expect(container.querySelector('.table-wrap')).not.toBeNull();
+  });
+
   it('copies code block content from its rendered control', async () => {
     const previousClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
     const writeText = vi.fn().mockResolvedValue(undefined);
