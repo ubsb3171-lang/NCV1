@@ -227,10 +227,13 @@
   {:else if status}
     <p class="model-status">
       Model: {status.modelInstalled ? 'installed' : 'not installed'}
-      {#if status.modelSha256}
-        · SHA-256 {status.modelSha256}
-      {/if}
     </p>
+    {#if status.modelSha256}
+      <details class="advanced-details">
+        <summary>Advanced</summary>
+        <p class="model-status">SHA-256: {status.modelSha256}</p>
+      </details>
+    {/if}
   {/if}
 
   {#if status?.ownerEnrolled}

@@ -58,4 +58,18 @@ describe('VadSettings developer recorder', () => {
     expect(devRecorderSettings.enabled).toBe(true);
     expect(window.confirm).not.toHaveBeenCalled();
   });
+
+  it('keeps technical voice terms inside the collapsed Advanced section', () => {
+    render(VadSettings);
+    const advanced = screen.getByText('Advanced').closest('details');
+
+    expect(advanced).not.toBeNull();
+    expect(advanced?.open).toBe(false);
+    expect(advanced?.textContent).toContain('Shadow');
+    expect(advanced?.textContent).toContain('fail open');
+    expect(advanced?.textContent).toContain('dBFS');
+    expect(advanced?.textContent).toContain('p10');
+    expect(advanced?.textContent).toContain('AGC');
+    expect(screen.getByRole('button', { name: 'Parallel' })).toBeTruthy();
+  });
 });
