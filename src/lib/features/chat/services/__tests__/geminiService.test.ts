@@ -474,6 +474,19 @@ describe('geminiService', () => {
     });
 
     it('opts into LOW thinking with thought parts without changing the model rotation', async () => {
+      generateContentStreamMock.mockResolvedValueOnce(
+        (async function* () {
+          yield {
+            candidates: [
+              {
+                content: {
+                  parts: [{ text: 'Hello' }, { text: ' again' }],
+                },
+              },
+            ],
+          };
+        })(),
+      );
       const chunks: string[] = [];
       await generateContentStream('hi', (chunk) => chunks.push(chunk), undefined, [], undefined, {
         thinking: { level: 'LOW', includeThoughts: true },
@@ -514,7 +527,9 @@ describe('geminiService', () => {
         )
         .mockResolvedValueOnce(
           (async function* () {
-            yield { text: 'answer' };
+            yield {
+              candidates: [{ content: { parts: [{ text: 'answer' }] } }],
+            };
           })(),
         );
 
@@ -540,6 +555,28 @@ describe('geminiService', () => {
       expect(thoughts).toEqual(['first thought', '', 'second thought', '']);
       expect(chunks).toEqual(['answer']);
       expect(answer).toBe('answer');
+    });
+
+    it('does not treat SDK aggregate text as answer output when candidate parts are absent', async () => {
+      generateContentStreamMock.mockImplementation(async () =>
+        (async function* () {
+          yield { text: 'aggregate thought text' };
+          throw Object.assign(new Error('Service unavailable'), { status: 503 });
+        })(),
+      );
+
+      const chunks: string[] = [];
+      const thoughts: string[] = [];
+      await expect(
+        generateContentStream('hi', (chunk) => chunks.push(chunk), undefined, [], undefined, {
+          thinking: { level: 'LOW', includeThoughts: true },
+          onThought: (chunk) => thoughts.push(chunk),
+        }),
+      ).rejects.toThrow();
+
+      expect(chunks).toEqual([]);
+      expect(thoughts).toEqual([]);
+      expect(generateContentStreamMock).toHaveBeenCalledTimes(GEMINI_MODELS.length);
     });
   });
 });

@@ -611,7 +611,7 @@ export async function generateContentStream(
             if (part.thought) emitThought(part.text);
             else emitChunk(part.text);
           }
-        } else if (chunk.text) {
+        } else if (!includeThoughts && chunk.text) {
           emitChunk(chunk.text);
         }
       }
