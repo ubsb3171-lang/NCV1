@@ -49,21 +49,23 @@ fn delete_api_key() -> Result<(), String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let builder = tauri::Builder::default().setup(|app| {
-        if cfg!(debug_assertions) {
-            app.handle().plugin(
-                tauri_plugin_log::Builder::default()
-                    .level(log::LevelFilter::Info)
-                    .build(),
-            )?;
-        }
-        voice_stt::init(app)?;
-        voice_tts::init(app)?;
-        voice_vad::init(app)?;
-        voice_spk::init(app)?;
-        voice_audio::init(app)?;
-        Ok(())
-    });
+    let builder = tauri::Builder::default()
+        .plugin(tauri_plugin_opener::Builder::new().open_js_links_on_click(false).build())
+        .setup(|app| {
+            if cfg!(debug_assertions) {
+                app.handle().plugin(
+                    tauri_plugin_log::Builder::default()
+                        .level(log::LevelFilter::Info)
+                        .build(),
+                )?;
+            }
+            voice_stt::init(app)?;
+            voice_tts::init(app)?;
+            voice_vad::init(app)?;
+            voice_spk::init(app)?;
+            voice_audio::init(app)?;
+            Ok(())
+        });
 
     #[cfg(all(
         feature = "gesture-web-tab-spike",

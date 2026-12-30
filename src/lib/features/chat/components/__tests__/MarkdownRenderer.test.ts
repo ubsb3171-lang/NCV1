@@ -1,7 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render as renderComponent, waitFor } from '@testing-library/svelte';
-import { renderMarkdown } from '../markdown';
+import { isTauri } from '@tauri-apps/api/core';
+import { openUrl } from '@tauri-apps/plugin-opener';
+import { getAllowedExternalUrl, renderMarkdown } from '../markdown';
 import MarkdownRenderer from '../MarkdownRenderer.svelte';
+
+vi.mock('@tauri-apps/api/core', () => ({ isTauri: vi.fn() }));
+vi.mock('@tauri-apps/plugin-opener', () => ({ openUrl: vi.fn() }));
 
 function render(content: string): HTMLElement {
   const container = document.createElement('div');
@@ -10,7 +15,11 @@ function render(content: string): HTMLElement {
 }
 
 describe('MarkdownRenderer', () => {
-  afterEach(() => cleanup());
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+    vi.mocked(isTauri).mockReturnValue(false);
+  });
 
   it('removes script elements', () => {
     const container = render('<script>alert(1)</script>');
@@ -29,6 +38,26 @@ describe('MarkdownRenderer', () => {
     const link = container.querySelector('a');
 
     expect(link?.hasAttribute('href')).toBe(false);
+  });
+
+  it('replaces remote images with alt text and a safe link', () => {
+    const container = render('![Diagram](https://example.com/diagram.svg)');
+    const link = container.querySelector('a');
+
+    expect(container.querySelector('img')).toBeNull();
+    expect(container.querySelector('.remote-image-alt')?.textContent).toBe('Diagram');
+    expect(link?.textContent).toBe('Open image');
+    expect(link?.getAttribute('href')).toBe('https://example.com/diagram.svg');
+    expect(link?.getAttribute('target')).toBe('_blank');
+  });
+
+  it('allows only HTTP, HTTPS, and mailto URLs for the Tauri opener', () => {
+    expect(getAllowedExternalUrl('https://example.com/path')).toBe('https://example.com/path');
+    expect(getAllowedExternalUrl('http://example.com')).toBe('http://example.com/');
+    expect(getAllowedExternalUrl('mailto:hello@example.com')).toBe('mailto:hello@example.com');
+    expect(getAllowedExternalUrl('tel:+15551234567')).toBeNull();
+    expect(getAllowedExternalUrl('javascript:alert(1)')).toBeNull();
+    expect(getAllowedExternalUrl('not a URL')).toBeNull();
   });
 
   it('preserves normal markdown and secures links', () => {
@@ -171,6 +200,20 @@ describe('MarkdownRenderer', () => {
         Reflect.deleteProperty(navigator, 'clipboard');
       }
     }
+  });
+
+  it('opens safe Markdown links through the Tauri system opener', async () => {
+    vi.mocked(isTauri).mockReturnValue(true);
+    vi.mocked(openUrl).mockResolvedValue(undefined);
+    const { container } = renderComponent(MarkdownRenderer, {
+      content: '[external](https://example.com/path)',
+    });
+    const link = container.querySelector<HTMLAnchorElement>('a');
+
+    await fireEvent.click(link!);
+    await waitFor(() => {
+      expect(openUrl).toHaveBeenCalledWith('https://example.com/path');
+    });
   });
 
   it('renders inline and display math after stripping model-provided styles', () => {

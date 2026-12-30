@@ -658,7 +658,7 @@
     font-family: 'Noto Sans Myanmar', 'Segoe UI', sans-serif;
     line-height: 1.7;
     letter-spacing: 0;
-    text-align: start;
+    text-align: left;
     border-inline-end: 2px solid rgba(160, 192, 208, 0.3);
     padding-block: 6px;
     padding-inline: 10px;
@@ -679,7 +679,7 @@
 
   .user-text {
     display: block;
-    text-align: start;
+    text-align: left;
     white-space: pre-wrap;
     word-break: break-word;
   }

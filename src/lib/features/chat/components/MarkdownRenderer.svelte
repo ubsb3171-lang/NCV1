@@ -1,6 +1,8 @@
 <!-- src/lib/features/chat/components/MarkdownRenderer.svelte -->
 <script lang="ts">
-  import { renderMarkdown } from './markdown';
+  import { isTauri } from '@tauri-apps/api/core';
+  import { openUrl } from '@tauri-apps/plugin-opener';
+  import { getAllowedExternalUrl, renderMarkdown } from './markdown';
 
   let { content, isStreaming = false } = $props<{
     content: string;
@@ -10,6 +12,15 @@
   let rendered = $derived.by(() => {
     return renderMarkdown(content, isStreaming);
   });
+  let linkError = $state('');
+
+  async function openExternalLink(url: string) {
+    try {
+      await openUrl(url);
+    } catch {
+      linkError = 'Unable to open this link.';
+    }
+  }
 
   async function copyRenderedText(button: HTMLButtonElement) {
     const code = button.closest('.code-block')?.querySelector('pre code');
@@ -37,6 +48,15 @@
   function handleRenderedClick(event: MouseEvent) {
     const target = event.target;
     if (!(target instanceof Element)) return;
+    const anchor = target.closest<HTMLAnchorElement>('a[href]');
+    if (anchor && isTauri()) {
+      const url = getAllowedExternalUrl(anchor.getAttribute('href') ?? '');
+      if (!url) return;
+      event.preventDefault();
+      linkError = '';
+      void openExternalLink(url);
+      return;
+    }
     const button = target.closest<HTMLButtonElement>('.code-copy-button, .table-copy-button');
     if (button) void copyRenderedText(button);
   }
@@ -63,6 +83,9 @@
 >
   <!-- eslint-disable-next-line svelte/no-at-html-tags -->
   {@html rendered}
+  {#if linkError}
+    <p class="link-open-error" role="alert">{linkError}</p>
+  {/if}
 </div>
 
 <style>
@@ -307,6 +330,21 @@
     color: #00f3ff;
     text-decoration: underline;
     text-underline-offset: 2px;
+  }
+  .markdown-body :global(.remote-image-fallback) {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0 0.4em;
+    padding: 2px 6px;
+    border: 1px solid rgba(0, 243, 255, 0.16);
+    border-radius: 3px;
+    background: rgba(0, 243, 255, 0.035);
+  }
+  .link-open-error {
+    margin-block: 4px 0;
+    color: #ffb4a8;
+    font-size: 0.75rem;
   }
   :global(html:not([data-pointer-source='gesture'])) .markdown-body :global(a:hover),
   .markdown-body :global(a[data-gesture-hover]) {

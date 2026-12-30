@@ -179,6 +179,10 @@ function createParser(mathParts: Map<string, MathPlaceholder>): Marked {
           .join('');
         return `<div class="table-wrap"><div class="table-toolbar"><span>Table</span><button class="table-copy-button gesture-hoverable" type="button" aria-label="Copy table">Copy</button></div><div class="table-scroll"><table><thead><tr>${headings}</tr></thead><tbody>${body}</tbody></table></div></div>`;
       },
+      image({ href, text }) {
+        const alt = escapeHtml(text || 'Image');
+        return `<span class="remote-image-fallback"><span class="remote-image-alt">${alt}</span> <a href="${escapeHtml(href)}">Open image</a></span>`;
+      },
     },
     extensions: [
       {
@@ -295,4 +299,13 @@ export function renderMarkdown(content: string, isStreaming = false): string {
   return isStreaming
     ? rendered.replace(cursorToken, '<span class="cursor-blink" aria-hidden="true">▋</span>')
     : rendered;
+}
+
+export function getAllowedExternalUrl(href: string): string | null {
+  try {
+    const url = new URL(href);
+    return ['http:', 'https:', 'mailto:'].includes(url.protocol) ? url.href : null;
+  } catch {
+    return null;
+  }
 }
