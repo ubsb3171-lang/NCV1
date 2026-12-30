@@ -45,11 +45,101 @@ function escapeHtml(value: string): string {
 
 type MathPlaceholder = { key: string; tex: string; displayMode: boolean };
 
+function looksLikeMath(tex: string): boolean {
+  const expression = tex.replace(/\*\*|__|~~/g, '');
+  return /\\[A-Za-z]+|[-+*\/=<>^_{}]|\p{Script=Greek}|^\s*[A-Za-z]\s*$/u.test(expression);
+}
+
+function isEscaped(source: string, index: number): boolean {
+  let backslashes = 0;
+  for (let cursor = index - 1; cursor >= 0 && source[cursor] === '\\'; cursor--) {
+    backslashes++;
+  }
+  return backslashes % 2 === 1;
+}
+
+function maskCode(source: string): { masked: string; unfinishedStart?: number } {
+  const characters = source.split('');
+  let index = 0;
+  while (index < source.length) {
+    if (source[index] !== '`' || isEscaped(source, index)) {
+      index++;
+      continue;
+    }
+
+    let runLength = 1;
+    while (source[index + runLength] === '`') runLength++;
+    let closingIndex = index + runLength;
+    let closingRunLength = 0;
+    while (closingIndex < source.length) {
+      const next = source.indexOf('`', closingIndex);
+      if (next < 0 || isEscaped(source, next)) break;
+      closingRunLength = 1;
+      while (source[next + closingRunLength] === '`') closingRunLength++;
+      if (runLength >= 3 ? closingRunLength >= runLength : closingRunLength === runLength) {
+        closingIndex = next;
+        break;
+      }
+      closingIndex = next + closingRunLength;
+      closingRunLength = 0;
+    }
+
+    if (closingRunLength === 0) return { masked: characters.join(''), unfinishedStart: index };
+    for (let cursor = index; cursor < closingIndex + closingRunLength; cursor++) {
+      characters[cursor] = ' ';
+    }
+    index = closingIndex + closingRunLength;
+  }
+  return { masked: characters.join('') };
+}
+
+function lastUnmatchedDelimiter(source: string, delimiter: string): number | undefined {
+  let count = 0;
+  let lastIndex = -1;
+  for (
+    let index = source.indexOf(delimiter);
+    index >= 0;
+    index = source.indexOf(delimiter, index + delimiter.length)
+  ) {
+    if (isEscaped(source, index)) continue;
+    count++;
+    lastIndex = index;
+  }
+  return count % 2 === 1 ? lastIndex : undefined;
+}
+
+function stripIncompleteStreamingSyntax(source: string): string {
+  const { masked, unfinishedStart } = maskCode(source);
+  if (unfinishedStart !== undefined) return source.slice(0, unfinishedStart);
+
+  const unfinished: number[] = [];
+  for (const delimiter of ['**', '__', '~~']) {
+    const index = lastUnmatchedDelimiter(masked, delimiter);
+    if (index !== undefined) unfinished.push(index);
+  }
+
+  let dollarCount = 0;
+  let lastMathStart = -1;
+  for (let index = masked.indexOf('$'); index >= 0; index = masked.indexOf('$', index + 1)) {
+    if (isEscaped(masked, index) || masked[index - 1] === '$' || masked[index + 1] === '$')
+      continue;
+    dollarCount++;
+    lastMathStart = index;
+  }
+  if (
+    dollarCount % 2 === 1 &&
+    lastMathStart >= 0 &&
+    looksLikeMath(masked.slice(lastMathStart + 1))
+  ) {
+    unfinished.push(lastMathStart);
+  }
+
+  return unfinished.length ? source.slice(0, Math.min(...unfinished)) : source;
+}
+
 function createParser(mathParts: Map<string, MathPlaceholder>): Marked {
   const nonce = globalThis.crypto?.randomUUID?.() ?? Math.random().toString(36).slice(2);
   let nextMathPart = 0;
-  const isMathExpression = (tex: string) =>
-    /\\[A-Za-z]+|[-+*\/=<>^_{}]|\p{Script=Greek}|^\s*[A-Za-z]\s*$/u.test(tex);
   const makeMathPlaceholder = (tex: string, displayMode: boolean) => {
     const key = `${nonce}-${nextMathPart++}`;
     mathParts.set(key, { key, tex, displayMode });
@@ -132,7 +222,7 @@ function createParser(mathParts: Map<string, MathPlaceholder>): Marked {
         tokenizer(source) {
           if (!source.startsWith('$') || source.startsWith('$$')) return;
           const match = /^\$(?!\$)([^\r\n]*?\S)\$(?!\$)/.exec(source);
-          if (!match || !isMathExpression(match[1])) return;
+          if (!match || !looksLikeMath(match[1])) return;
           return {
             type: 'inlineMath',
             raw: match[0],
@@ -162,16 +252,22 @@ if (purifier) {
   });
 }
 
-export function renderMarkdown(content: string): string {
-  if (!content || !purifier) return '';
+export function renderMarkdown(content: string, isStreaming = false): string {
+  if ((!content && !isStreaming) || !purifier) return '';
 
   const mathParts = new Map<string, MathPlaceholder>();
-  const parsed = createParser(mathParts).parse(content) as string;
+  const cursorToken = `\uE000${globalThis.crypto?.randomUUID?.() ?? Math.random().toString(36).slice(2)}\uE001`;
+  const source = isStreaming ? `${stripIncompleteStreamingSyntax(content)}${cursorToken}` : content;
+  const parsed = createParser(mathParts).parse(source) as string;
   const sanitized = purifier.sanitize(parsed, {
     FORBID_TAGS: ['style', 'iframe', 'form', 'object', 'embed'],
     FORBID_ATTR: ['style'],
   });
-  if (!mathParts.size) return sanitized;
+  if (!mathParts.size) {
+    return isStreaming
+      ? sanitized.replace(cursorToken, '<span class="cursor-blink" aria-hidden="true">▋</span>')
+      : sanitized;
+  }
 
   const template = document.createElement('template');
   template.innerHTML = sanitized;
@@ -195,5 +291,8 @@ export function renderMarkdown(content: string): string {
     });
     placeholder.replaceWith(renderedMath);
   }
-  return template.innerHTML;
+  const rendered = template.innerHTML;
+  return isStreaming
+    ? rendered.replace(cursorToken, '<span class="cursor-blink" aria-hidden="true">▋</span>')
+    : rendered;
 }

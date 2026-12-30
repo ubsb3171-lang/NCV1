@@ -216,4 +216,28 @@ describe('MarkdownRenderer', () => {
     expect(container.querySelector('.katex')).not.toBeNull();
     expect(container.querySelector('a[href^="javascript:"]')).toBeNull();
   });
+
+  it('keeps the streaming cursor inline and hides unfinished Markdown syntax', () => {
+    const inline = document.createElement('div');
+    inline.innerHTML = renderMarkdown('Answer **unfinished', true);
+    const cursor = inline.querySelector('.cursor-blink');
+
+    expect(inline.querySelector('strong')).toBeNull();
+    expect(inline.textContent?.trimEnd()).toBe('Answer ▋');
+    expect(cursor?.parentElement?.tagName).toBe('P');
+
+    const fenced = document.createElement('div');
+    fenced.innerHTML = renderMarkdown('Before\n```ts\nconst hidden = true', true);
+    expect(fenced.querySelector('pre')).toBeNull();
+    expect(fenced.querySelector('.cursor-blink')?.parentElement?.tagName).toBe('P');
+  });
+
+  it('preserves prices and completed formatting while streaming', () => {
+    const container = document.createElement('div');
+    container.innerHTML = renderMarkdown('Cost $5; **ready**', true);
+
+    expect(container.textContent?.trimEnd()).toBe('Cost $5; ready▋');
+    expect(container.querySelector('strong')?.textContent).toBe('ready');
+    expect(container.querySelector('p .cursor-blink')).not.toBeNull();
+  });
 });

@@ -8,7 +8,7 @@
   }>();
 
   let rendered = $derived.by(() => {
-    return renderMarkdown(content);
+    return renderMarkdown(content, isStreaming);
   });
 
   async function copyRenderedText(button: HTMLButtonElement) {
@@ -63,9 +63,6 @@
 >
   <!-- eslint-disable-next-line svelte/no-at-html-tags -->
   {@html rendered}
-  {#if isStreaming}
-    <span class="cursor-blink" aria-hidden="true">▋</span>
-  {/if}
 </div>
 
 <style>
@@ -327,7 +324,7 @@
   }
 
   /* Streaming cursor */
-  .cursor-blink {
+  .markdown-body :global(.cursor-blink) {
     display: inline-block;
     color: #00f3ff;
     animation: blink 0.8s step-end infinite;
