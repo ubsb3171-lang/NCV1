@@ -16,6 +16,7 @@ import {
   testApiKey as _testApiKey,
   generateContentStream,
   type ConversationTurn,
+  type StreamThinkingOptions,
 } from './geminiService';
 
 const defaultConfig: ChatConfig = {
@@ -63,7 +64,12 @@ class ChatService {
     userMessage: string,
     onChunk: (chunk: string) => void,
     history: ConversationTurn[] = [],
-    options?: { systemPrompt?: string; signal?: AbortSignal; minimalThinking?: boolean },
+    options?: {
+      systemPrompt?: string;
+      signal?: AbortSignal;
+      minimalThinking?: boolean;
+      thinking?: StreamThinkingOptions;
+    },
   ): Promise<void> {
     if (APP_CONFIG.mockMode) {
       logger.info('Mock mode: simulating streaming response');
@@ -84,14 +90,19 @@ class ChatService {
 
     // Let errors propagate up to chatStore for proper UI handling
     // Callers without options (e.g. the Chat window) hit the exact same 4-argument call as before.
-    if (options?.systemPrompt || options?.signal || options?.minimalThinking) {
+    if (options?.systemPrompt || options?.signal || options?.minimalThinking || options?.thinking) {
       await generateContentStream(
         userMessage,
         onChunk,
         options.systemPrompt,
         history,
         options.signal,
-        options.minimalThinking ? { minimalThinking: true } : undefined,
+        options.minimalThinking || options.thinking
+          ? {
+              ...(options.minimalThinking ? { minimalThinking: true } : {}),
+              ...(options.thinking ? { thinking: options.thinking } : {}),
+            }
+          : undefined,
       );
       return;
     }

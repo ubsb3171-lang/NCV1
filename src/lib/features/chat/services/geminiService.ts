@@ -8,7 +8,7 @@
  * - In browser mode, falls back to minimal REST fetch when SDK fetch fails.
  */
 
-import { GoogleGenAI, type Content, type ThinkingLevel } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel, type Content } from '@google/genai';
 import { logger } from '$lib/utils/logger';
 import { classifyGeminiError } from '$lib/features/voice/services/geminiError';
 import { GEMINI_MODELS } from './geminiModels';
@@ -96,6 +96,11 @@ export function resetGeminiModelCooldown(): void {
 export interface ConversationTurn {
   role: 'user' | 'assistant';
   text: string;
+}
+
+export interface StreamThinkingOptions {
+  level: 'LOW';
+  includeThoughts: boolean;
 }
 
 interface GeminiPartPayload {
@@ -512,7 +517,7 @@ export async function generateContentStream(
   systemPrompt?: string,
   history: ConversationTurn[] = [],
   signal?: AbortSignal,
-  options?: { minimalThinking?: boolean },
+  options?: { minimalThinking?: boolean; thinking?: StreamThinkingOptions },
 ): Promise<string> {
   if (signal?.aborted) throw createAbortError();
   const contents = buildContents(userMessage, history);
@@ -528,14 +533,26 @@ export async function generateContentStream(
   const availableModels = modelCooldown.available(GEMINI_MODELS);
   if (availableModels.length === 0) throw new Error(ALL_MODELS_BLOCKED_ERROR);
   for (const model of availableModels) {
-    const thinkingLevel = minimalThinking ? thinkingLevelForModel(model) : undefined;
+    const thinkingLevel = options?.thinking
+      ? ThinkingLevel.LOW
+      : minimalThinking
+        ? thinkingLevelForModel(model)
+        : undefined;
+    const includeThoughts = options?.thinking?.includeThoughts ?? false;
     // `config` stays `undefined` unless a system prompt, abort signal, or thinkingLevel is supplied.
     const streamConfig =
       systemPrompt || signal || thinkingLevel
         ? {
             ...(systemPrompt ? { systemInstruction: systemPrompt } : {}),
             ...(signal ? { abortSignal: signal } : {}),
-            ...(thinkingLevel ? { thinkingConfig: { thinkingLevel } } : {}),
+            ...(thinkingLevel
+              ? {
+                  thinkingConfig: {
+                    thinkingLevel,
+                    ...(includeThoughts ? { includeThoughts: true } : {}),
+                  },
+                }
+              : {}),
           }
         : undefined;
     let responseText = '';

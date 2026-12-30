@@ -1,20 +1,26 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { generateContentStreamMock, generateContentMock, invokeMock, MockChannel } = vi.hoisted(
-  () => {
-    class HoistedChannel<T = unknown> {
-      onmessage: (response: T) => void = () => {};
-    }
-    return {
-      generateContentStreamMock: vi.fn(),
-      generateContentMock: vi.fn(),
-      invokeMock: vi.fn(),
-      MockChannel: HoistedChannel,
-    };
-  },
-);
+const {
+  generateContentStreamMock,
+  generateContentMock,
+  invokeMock,
+  MockChannel,
+  MockThinkingLevel,
+} = vi.hoisted(() => {
+  class HoistedChannel<T = unknown> {
+    onmessage: (response: T) => void = () => {};
+  }
+  return {
+    generateContentStreamMock: vi.fn(),
+    generateContentMock: vi.fn(),
+    invokeMock: vi.fn(),
+    MockChannel: HoistedChannel,
+    MockThinkingLevel: { LOW: 'LOW', MINIMAL: 'MINIMAL' },
+  };
+});
 
 vi.mock('@google/genai', () => ({
+  ThinkingLevel: MockThinkingLevel,
   GoogleGenAI: vi.fn(function GoogleGenAI() {
     return {
       models: {
@@ -408,6 +414,21 @@ describe('geminiService', () => {
       expect(generateContentStreamMock.mock.calls[2][0].config.thinkingConfig).toEqual({
         thinkingLevel: 'LOW',
       });
+    });
+
+    it('opts into LOW thinking with thought parts without changing the model rotation', async () => {
+      const chunks: string[] = [];
+      await generateContentStream('hi', (chunk) => chunks.push(chunk), undefined, [], undefined, {
+        thinking: { level: 'LOW', includeThoughts: true },
+      });
+
+      expect(generateContentStreamMock).toHaveBeenCalledTimes(1);
+      expect(generateContentStreamMock.mock.calls[0][0].model).toBe(GEMINI_MODELS[0]);
+      expect(generateContentStreamMock.mock.calls[0][0].config.thinkingConfig).toEqual({
+        thinkingLevel: 'LOW',
+        includeThoughts: true,
+      });
+      expect(chunks).toEqual(['Hello', ' again']);
     });
   });
 });
