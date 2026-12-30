@@ -25,6 +25,15 @@
   // index of message whose copy button was just pressed (for ✓ flash)
   let copiedIdx = $state<number | null>(null);
   let lastScrollRequest = 0;
+  let thinkingClock = $state(Date.now());
+
+  $effect(() => {
+    if (!isLoading) return;
+    const interval = window.setInterval(() => {
+      thinkingClock = Date.now();
+    }, 1000);
+    return () => window.clearInterval(interval);
+  });
 
   function handleScroll() {
     if (!feedEl) return;
@@ -99,6 +108,14 @@
     );
   }
 
+  function getThinkingSeconds(message: ChatMessage): number {
+    if (message.thinkingDurationMs !== undefined) {
+      return Math.floor(message.thinkingDurationMs / 1000);
+    }
+    if (message.thinkingStartedAt === undefined) return 0;
+    return Math.floor(Math.max(0, thinkingClock - message.thinkingStartedAt) / 1000);
+  }
+
   async function copyText(text: string, idx: number) {
     try {
       await navigator.clipboard.writeText(text);
@@ -130,14 +147,50 @@
         <div class="msg-block">
           <div class="assistant-msg">
             <span class="sr-only">Assistant response</span>
-            {#if isLoading && !msg.text}
+            {#if msg.thinkingSummary}
+              <details
+                class="thinking-details"
+                open={isLoading && !msg.text}
+                aria-label="Thinking summary"
+              >
+                <summary class="thinking-summary gesture-hoverable" aria-live="polite">
+                  {#if isLoading && !msg.text}
+                    <span class="thinking-pulse" aria-hidden="true"></span>
+                    စဉ်းစားနေပါတယ်… {getThinkingSeconds(msg)}s
+                  {:else}
+                    <svg
+                      class="thinking-chevron"
+                      viewBox="0 0 16 16"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="2"
+                      aria-hidden="true"
+                    >
+                      <path d="m5 3 5 5-5 5" />
+                    </svg>
+                    စဉ်းစားချိန် {getThinkingSeconds(msg)}s
+                  {/if}
+                </summary>
+                <div class="thinking-content">
+                  <MarkdownRenderer
+                    content={msg.thinkingSummary}
+                    isStreaming={isLoading && !msg.text}
+                  />
+                </div>
+              </details>
+            {:else if isLoading && !msg.text}
               <div class="thinking-status" role="status">
                 <span class="thinking-pulse" aria-hidden="true"></span>
-                <span>စဉ်းစားနေပါတယ်… 5s</span>
+                <span>စဉ်းစားနေပါတယ်… {getThinkingSeconds(msg)}s</span>
               </div>
             {:else}
-              <MarkdownRenderer content={msg.text} isStreaming={isLastStreamingMessage(i, msg)} />
+              {#if msg.thinkingStartedAt !== undefined}
+                <div class="thinking-status" role="status">
+                  <span>စဉ်းစားချိန် {getThinkingSeconds(msg)}s</span>
+                </div>
+              {/if}
             {/if}
+            <MarkdownRenderer content={msg.text} isStreaming={isLastStreamingMessage(i, msg)} />
             {#if msg.notice}
               <p class="response-notice">{msg.notice}</p>
             {/if}
@@ -466,6 +519,41 @@
     gap: 8px;
     color: rgba(230, 244, 248, 0.72);
     font-size: 0.75rem;
+  }
+
+  .thinking-details {
+    margin: 0 0 6px;
+    color: rgba(230, 244, 248, 0.72);
+    font-size: 0.75rem;
+  }
+
+  .thinking-summary {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    list-style: none;
+    cursor: pointer;
+  }
+
+  .thinking-summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .thinking-chevron {
+    width: 12px;
+    height: 12px;
+    color: #00f3ff;
+    transition: transform 0.15s ease;
+  }
+
+  .thinking-details[open] .thinking-chevron {
+    transform: rotate(90deg);
+  }
+
+  .thinking-content {
+    margin: 6px 0 0 14px;
+    padding-left: 9px;
+    border-left: 1px solid rgba(0, 243, 255, 0.22);
   }
 
   .thinking-pulse {

@@ -155,12 +155,15 @@ describe('ChatStore', () => {
     });
 
     it('should reset isLoading and isStreaming after successful completion', async () => {
-      vi.mocked(chatService.sendMessageStream).mockResolvedValueOnce(undefined);
+      vi.mocked(chatService.sendMessageStream).mockImplementationOnce(async (_input, onChunk) => {
+        onChunk('answer');
+      });
 
       await chatState.sendMessage('Test');
 
       expect(chatState.isLoading).toBe(false);
       expect(chatState.isStreaming).toBe(false);
+      expect(chatState.messages[1].thinkingDurationMs).toEqual(expect.any(Number));
     });
 
     it('stops immediately and ignores late chunks and completion from an older request', async () => {

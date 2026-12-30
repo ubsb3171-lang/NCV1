@@ -144,6 +144,8 @@ class ChatStore {
               errorDetails: undefined,
               requiresSettings: undefined,
               thinkingStartedAt: Date.now(),
+              thinkingDurationMs: undefined,
+              thinkingSummary: undefined,
             }
           : message,
       );
@@ -166,7 +168,12 @@ class ChatStore {
     if (message?.type === 'assistant') {
       this.messages = this.messages.map((current, index) =>
         index === request.assistantIndex
-          ? { ...current, status: 'stopped', notice: 'အဖြေကို ရပ်လိုက်ပါပြီ' }
+          ? {
+              ...current,
+              status: 'stopped',
+              notice: 'အဖြေကို ရပ်လိုက်ပါပြီ',
+              ...this.thinkingDuration(current),
+            }
           : current,
       );
     }
@@ -220,11 +227,20 @@ class ChatStore {
               notice: errorMessage.message,
               errorDetails: errorMessage.details,
               requiresSettings: errorMessage.requiresSettings,
+              ...this.thinkingDuration(message),
             }
           : message,
       );
     } finally {
       if (this.activeRequest?.id === request.id) {
+        const message = this.messages[request.assistantIndex];
+        if (message?.type === 'assistant' && message.thinkingDurationMs === undefined) {
+          this.messages = this.messages.map((current, index) =>
+            index === request.assistantIndex
+              ? { ...current, ...this.thinkingDuration(current) }
+              : current,
+          );
+        }
         this.activeRequest = null;
         this.isLoading = false;
         this.isStreaming = false;
@@ -267,8 +283,21 @@ class ChatStore {
     const message = this.messages[index];
     if (message?.type !== 'assistant') return;
     this.messages = this.messages.map((current, currentIndex) =>
-      currentIndex === index ? { ...current, text: current.text + chunk } : current,
+      currentIndex === index
+        ? {
+            ...current,
+            text: current.text + chunk,
+            ...(!current.text ? this.thinkingDuration(current) : {}),
+          }
+        : current,
     );
+  }
+
+  private thinkingDuration(message: ChatMessage): { thinkingDurationMs?: number } {
+    if (message.thinkingDurationMs !== undefined || message.thinkingStartedAt === undefined) {
+      return {};
+    }
+    return { thinkingDurationMs: Math.max(0, Date.now() - message.thinkingStartedAt) };
   }
 
   private buildConversationHistory(beforeIndex: number): ConversationTurn[] {
