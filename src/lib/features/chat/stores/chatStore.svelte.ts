@@ -50,7 +50,15 @@ class ChatStore {
       },
     ];
     const assistantIndex = this.messages.length;
-    this.messages = [...this.messages, { type: 'assistant', text: '', timestamp: Date.now() }];
+    this.messages = [
+      ...this.messages,
+      {
+        type: 'assistant',
+        text: '',
+        timestamp: Date.now(),
+        thinkingStartedAt: Date.now(),
+      },
+    ];
     await this.generateResponse(
       userInput,
       assistantIndex,
@@ -85,6 +93,7 @@ class ChatStore {
       type: 'assistant',
       text: '',
       timestamp: Date.now(),
+      thinkingStartedAt: Date.now(),
     };
     if (assistantIndex < 0) {
       assistantIndex = updatedMessages.length;
@@ -113,7 +122,15 @@ class ChatStore {
     );
     if (assistantIndex < 0) {
       assistantIndex = this.messages.length;
-      this.messages = [...this.messages, { type: 'assistant', text: '', timestamp: Date.now() }];
+      this.messages = [
+        ...this.messages,
+        {
+          type: 'assistant',
+          text: '',
+          timestamp: Date.now(),
+          thinkingStartedAt: Date.now(),
+        },
+      ];
     } else {
       const previous = this.messages[assistantIndex];
       if (previous?.type !== 'assistant') return;
@@ -126,6 +143,7 @@ class ChatStore {
               notice: undefined,
               errorDetails: undefined,
               requiresSettings: undefined,
+              thinkingStartedAt: Date.now(),
             }
           : message,
       );

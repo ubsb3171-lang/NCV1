@@ -130,7 +130,14 @@
         <div class="msg-block">
           <div class="assistant-msg">
             <span class="sr-only">Assistant response</span>
-            <MarkdownRenderer content={msg.text} isStreaming={isLastStreamingMessage(i, msg)} />
+            {#if isLoading && !msg.text}
+              <div class="thinking-status" role="status">
+                <span class="thinking-pulse" aria-hidden="true"></span>
+                <span>စဉ်းစားနေပါတယ်… 5s</span>
+              </div>
+            {:else}
+              <MarkdownRenderer content={msg.text} isStreaming={isLastStreamingMessage(i, msg)} />
+            {/if}
             {#if msg.notice}
               <p class="response-notice">{msg.notice}</p>
             {/if}
@@ -451,6 +458,31 @@
 
   .response-notice {
     margin: 6px 0 0;
+  }
+
+  .thinking-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    color: rgba(230, 244, 248, 0.72);
+    font-size: 0.75rem;
+  }
+
+  .thinking-pulse {
+    width: 6px;
+    height: 6px;
+    flex: 0 0 6px;
+    border-radius: 50%;
+    background: #00f3ff;
+    box-shadow: 0 0 7px rgba(0, 243, 255, 0.42);
+    animation: thinking-pulse 1.6s ease-in-out infinite;
+  }
+
+  @keyframes thinking-pulse {
+    50% {
+      opacity: 0.45;
+      transform: scale(0.8);
+    }
   }
 
   .settings-action {

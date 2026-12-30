@@ -63,6 +63,10 @@ describe('ChatStore', () => {
       });
       expect(chatState.isLoading).toBe(true);
       expect(chatState.isStreaming).toBe(true);
+      expect(chatState.messages[1]).toMatchObject({
+        type: 'assistant',
+        thinkingStartedAt: expect.any(Number),
+      });
 
       await promise;
     });

@@ -9,6 +9,7 @@ export interface ChatMessage {
   notice?: string;
   errorDetails?: string;
   requiresSettings?: boolean;
+  thinkingStartedAt?: number;
 }
 
 export interface ChatConfig {

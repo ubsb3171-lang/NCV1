@@ -49,4 +49,16 @@ describe('ChatFeed error actions', () => {
 
     expect(container.querySelector('.msg-actions')).toBeNull();
   });
+
+  it('shows the thinking status row while an answer has not started', () => {
+    render(ChatFeed, {
+      messages: [
+        { type: 'user', text: 'prompt', timestamp: Date.now() },
+        { type: 'assistant', text: '', timestamp: Date.now(), thinkingStartedAt: Date.now() },
+      ],
+      isLoading: true,
+    });
+
+    expect(screen.getByRole('status').textContent).toContain('စဉ်းစားနေပါတယ်… 5s');
+  });
 });
