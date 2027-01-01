@@ -90,7 +90,7 @@
 
 <style>
   .markdown-body {
-    font-family: 'Noto Sans Myanmar', 'Segoe UI', sans-serif;
+    font-family: var(--font-ui);
     line-height: 1.7;
     word-break: break-word;
     font-size: 0.9rem;
@@ -164,9 +164,8 @@
     padding: 4px 10px;
     border-bottom: 1px solid rgba(0, 243, 255, 0.12);
     color: rgba(200, 238, 255, 0.72);
-    font:
-      0.68rem 'Segoe UI',
-      sans-serif;
+    font-family: var(--font-ui);
+    font-size: 0.68rem;
   }
   .markdown-body :global(.code-language) {
     overflow: hidden;

@@ -2428,7 +2428,7 @@
     gap: 10px;
     padding: 6px 16px 16px;
     color: #d7fbff;
-    font-family: 'SF Mono', 'Consolas', 'Courier New', monospace;
+    font-family: var(--font-ui);
   }
 
   .retry-button,

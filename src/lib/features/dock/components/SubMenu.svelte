@@ -113,7 +113,7 @@
     opacity: 0;
     font-size: 1rem;
     font-weight: bold;
-    font-family: 'SF Mono', 'Consolas', 'Courier New', Courier, monospace;
+    font-family: var(--font-ui);
     backdrop-filter: blur(5px);
     user-select: none;
     -webkit-user-select: none;

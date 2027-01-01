@@ -46,7 +46,7 @@ describe('ChatFeed error actions', () => {
 
     expect(
       screen.getAllByRole('button').map((button) => button.getAttribute('aria-label')),
-    ).toEqual(['Copy response', 'Read aloud (coming soon)', 'Helpful', 'Not helpful', 'Retry']);
+    ).toEqual(['Copy response', 'Read aloud (coming soon)', 'Retry']);
     expect(
       screen.getByRole('button', { name: 'Read aloud (coming soon)' }).hasAttribute('disabled'),
     ).toBe(true);
@@ -61,7 +61,7 @@ describe('ChatFeed error actions', () => {
     const actions = container.querySelector('.assistant-actions');
     const timestamp = container.querySelector('.timestamp-on-hover');
     expect(actions?.classList.contains('assistant-actions')).toBe(true);
-    expect(actions?.querySelectorAll('button')).toHaveLength(5);
+    expect(actions?.querySelectorAll('button')).toHaveLength(3);
     expect(timestamp).not.toBeNull();
     expect(timestamp?.classList.contains('timestamp-on-hover')).toBe(true);
     expect(screen.getByRole('button', { name: 'Copy response' }).getAttribute('title')).toBe(
@@ -74,21 +74,21 @@ describe('ChatFeed error actions', () => {
     ).toBe('Read aloud (coming soon)');
   });
 
-  it('toggles helpful and not-helpful feedback locally', async () => {
-    render(ChatFeed, {
-      messages: [{ type: 'assistant', text: 'answer' }],
+  it('uses the same icon style for user actions while keeping them hover-only', () => {
+    const { container } = render(ChatFeed, {
+      messages: [{ type: 'user', text: 'question', timestamp: Date.now() }],
       isLoading: false,
     });
 
-    const helpful = screen.getByRole('button', { name: 'Helpful' });
-    const notHelpful = screen.getByRole('button', { name: 'Not helpful' });
-    await fireEvent.click(helpful);
-    expect(helpful.getAttribute('aria-pressed')).toBe('true');
-    expect(notHelpful.getAttribute('aria-pressed')).toBe('false');
-
-    await fireEvent.click(notHelpful);
-    expect(helpful.getAttribute('aria-pressed')).toBe('false');
-    expect(notHelpful.getAttribute('aria-pressed')).toBe('true');
+    const actions = container.querySelector('.user-actions');
+    const buttons = Array.from(actions?.querySelectorAll('button') ?? []);
+    expect(actions?.classList.contains('assistant-actions')).toBe(false);
+    expect(buttons.map((button) => button.getAttribute('aria-label'))).toEqual([
+      'Copy message',
+      'Edit',
+    ]);
+    expect(buttons.every((button) => button.classList.contains('icon-action'))).toBe(true);
+    expect(buttons.every((button) => button.textContent?.trim() === '')).toBe(true);
   });
 
   it('keeps assistant icons available while a response is loading', () => {

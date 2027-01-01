@@ -141,9 +141,9 @@
     margin: 0 auto;
     padding: 32px;
     color: #e0e0e0;
-    font:
-      16px/1.5 system-ui,
-      sans-serif;
+    font-family: var(--font-ui);
+    font-size: 16px;
+    line-height: 1.5;
   }
 
   h1,

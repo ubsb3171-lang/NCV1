@@ -24,7 +24,6 @@
   let userScrolledUp = $state(false);
   // index of message whose copy button was just pressed (for ✓ flash)
   let copiedIdx = $state<number | null>(null);
-  let responseFeedback = $state<Record<number, 'positive' | 'negative'>>({});
   let lastScrollRequest = 0;
   let thinkingClock = $state(Date.now());
 
@@ -207,16 +206,6 @@
       /* clipboard may not be available */
     }
   }
-
-  function toggleResponseFeedback(index: number, feedback: 'positive' | 'negative') {
-    const nextFeedback = { ...responseFeedback };
-    if (nextFeedback[index] === feedback) {
-      delete nextFeedback[index];
-    } else {
-      nextFeedback[index] = feedback;
-    }
-    responseFeedback = nextFeedback;
-  }
 </script>
 
 <!-- Wrapper needed for scroll-to-bottom button positioning -->
@@ -341,44 +330,6 @@
             </span>
             <button
               class="action-btn ghost icon-action gesture-hoverable"
-              class:feedback-selected={responseFeedback[i] === 'positive'}
-              disabled={isLoading}
-              onclick={() => toggleResponseFeedback(i, 'positive')}
-              title={responseFeedback[i] === 'positive' ? 'Remove positive feedback' : 'Helpful'}
-              aria-label="Helpful"
-              aria-pressed={responseFeedback[i] === 'positive'}
-            >
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
-                <path
-                  d="M7 10v12M15 5.9 14 10h5.83a2 2 0 0 1 1.94 2.5l-2.33 8A2 2 0 0 1 17.5 22H7V10l4.5-8a3.5 3.5 0 0 1 3.5 3.9Z"
-                />
-              </svg>
-            </button>
-            <button
-              class="action-btn ghost icon-action gesture-hoverable"
-              class:feedback-selected={responseFeedback[i] === 'negative'}
-              disabled={isLoading}
-              onclick={() => toggleResponseFeedback(i, 'negative')}
-              title={responseFeedback[i] === 'negative'
-                ? 'Remove negative feedback'
-                : 'Not helpful'}
-              aria-label="Not helpful"
-              aria-pressed={responseFeedback[i] === 'negative'}
-            >
-              <svg
-                class="thumb-down"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.8"
-              >
-                <path
-                  d="M7 10v12M15 5.9 14 10h5.83a2 2 0 0 1 1.94 2.5l-2.33 8A2 2 0 0 1 17.5 22H7V10l4.5-8a3.5 3.5 0 0 1 3.5 3.9Z"
-                />
-              </svg>
-            </button>
-            <button
-              class="action-btn ghost icon-action gesture-hoverable"
               disabled={isLoading || !isLatestAssistant(i)}
               onclick={() => void chatState.retryLastAnswer()}
               title="Retry"
@@ -435,7 +386,7 @@
               </time>
             {/if}
             <button
-              class="action-btn gesture-hoverable"
+              class="action-btn icon-action gesture-hoverable"
               class:copied={copiedIdx === i}
               disabled={isLoading}
               onclick={() => copyText(getCombinedUserText(msg), i)}
@@ -453,11 +404,10 @@
                   /></svg
                 >
               {/if}
-              Copy
             </button>
             {#if isLatestUser(i)}
               <button
-                class="action-btn ghost gesture-hoverable"
+                class="action-btn ghost icon-action gesture-hoverable"
                 disabled={isLoading}
                 onclick={() => onEdit(i, msg)}
                 title="Edit"
@@ -468,7 +418,6 @@
                     d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"
                   /></svg
                 >
-                Edit
               </button>
             {/if}
           </div>
@@ -652,7 +601,7 @@
 
   .assistant-msg {
     color: #e6f4f8;
-    font-family: 'Noto Sans Myanmar', 'Segoe UI', sans-serif;
+    font-family: var(--font-ui);
     line-height: 1.7;
     letter-spacing: 0;
     border-inline-start: 2px solid rgba(0, 243, 255, 0.3);
@@ -704,7 +653,7 @@
   }
 
   .thinking-content {
-    font-family: 'Noto Sans Myanmar', 'Segoe UI', sans-serif;
+    font-family: var(--font-ui);
     line-height: 1.7;
     letter-spacing: 0;
     margin-block: 6px 0;
@@ -762,7 +711,7 @@
     align-self: flex-end;
     max-width: 85%;
     color: #a0c0d0;
-    font-family: 'Noto Sans Myanmar', 'Segoe UI', sans-serif;
+    font-family: var(--font-ui);
     line-height: 1.7;
     letter-spacing: 0;
     text-align: left;
@@ -951,7 +900,7 @@
     height: 11px;
     flex-shrink: 0;
   }
-  .assistant-actions .icon-action {
+  .msg-actions .icon-action {
     width: 28px;
     height: 28px;
     justify-content: center;
@@ -959,19 +908,12 @@
     gap: 0;
     border-radius: 6px;
   }
-  .assistant-actions .icon-action svg {
+  .msg-actions .icon-action svg {
     width: 16px;
     height: 16px;
   }
   .action-tooltip-wrapper {
     display: inline-flex;
-  }
-  .assistant-actions .feedback-selected {
-    color: #00f3ff;
-    background: rgba(0, 243, 255, 0.1);
-  }
-  .thumb-down {
-    transform: rotate(180deg);
   }
   :global(html:not([data-pointer-source='gesture'])) .action-btn:hover:not(:disabled),
   .action-btn:global([data-gesture-hover]):not(:disabled) {

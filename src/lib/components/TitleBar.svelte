@@ -242,7 +242,7 @@
   }
 
   .title {
-    font-family: 'Segoe UI', sans-serif;
+    font-family: var(--font-ui);
     font-weight: bold;
     color: rgba(0, 243, 255, 0.8);
     padding-left: 8px;

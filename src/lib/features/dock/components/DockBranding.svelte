@@ -15,7 +15,7 @@
   }
 
   .branding {
-    font-family: 'Impact', sans-serif;
+    font-family: var(--font-ui);
     color: #00ffcc;
     font-size: 1.2rem;
     font-weight: 800;

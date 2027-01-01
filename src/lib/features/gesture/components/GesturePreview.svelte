@@ -289,9 +289,8 @@
     border-radius: 4px;
     background: rgba(1, 4, 8, 0.85);
     color: #00f3ff;
-    font:
-      10px 'JetBrains Mono',
-      monospace;
+    font-family: var(--font-ui);
+    font-size: 10px;
     pointer-events: none;
   }
 
@@ -346,7 +345,7 @@
       inset 0 0 15px rgba(0, 243, 255, 0.05);
     color: #ffffff;
     z-index: 10000;
-    font-family: 'JetBrains Mono', monospace;
+    font-family: var(--font-ui);
     font-size: 11px;
     display: flex;
     flex-direction: column;

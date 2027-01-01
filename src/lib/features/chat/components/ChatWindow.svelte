@@ -405,7 +405,7 @@
     display: flex;
     flex-direction: column;
     overflow: hidden;
-    font-family: 'SF Mono', 'Consolas', 'Courier New', Courier, monospace;
+    font-family: var(--font-ui);
     clip-path: polygon(
       0 0,
       calc(100% - 25px) 0,
