@@ -321,20 +321,29 @@
     if (!(container instanceof HTMLElement)) return;
     const delta = event.deltaY || event.deltaX;
     if (!delta) return;
+
+    const maxScroll = container.scrollWidth - container.clientWidth;
+    const nextScroll = Math.max(0, Math.min(container.scrollLeft + delta, maxScroll));
+    if (nextScroll === container.scrollLeft) return;
+
     event.preventDefault();
     event.stopPropagation();
-    container.scrollLeft += delta;
+    container.scrollLeft = nextScroll;
   }
 
   function handleSend() {
     if (isLoading) return;
     const pastedTexts = pastedAttachments.map((attachment) => attachment.text);
     if (!inputValue.trim() && !pastedTexts.some((text) => text.trim())) return;
+    const shouldRestoreFocus = composerControls?.contains(document.activeElement) ?? false;
     onSend(inputValue, pastedTexts);
     pastedAttachments = [];
     pasteEditUndo = null;
     conversionNotice = null;
     notifyDraftChange('');
+    if (shouldRestoreFocus) {
+      void tick().then(() => textarea?.focus({ preventScroll: true }));
+    }
   }
 </script>
 
@@ -351,7 +360,14 @@
     </div>
   {/if}
   {#if pastedAttachments.length > 0}
-    <div class="pasted-attachments" onwheel={handleAttachmentWheel}>
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+    <div
+      class="pasted-attachments"
+      role="region"
+      aria-label="Pasted attachments"
+      tabindex="0"
+      onwheel={handleAttachmentWheel}
+    >
       {#each pastedAttachments as attachment (attachment.id)}
         {@const pastedLineCount = getLineCount(attachment.text)}
         {@const pastedPreview = getPastedPreview(attachment.text)}
@@ -682,7 +698,7 @@
     cursor: default;
   }
   .composer-controls > textarea::-webkit-scrollbar {
-    width: 3px;
+    width: var(--chat-scrollbar-size, 4px);
   }
   .composer-controls > textarea::-webkit-scrollbar-thumb {
     background: rgba(0, 243, 255, 0.2);
@@ -815,6 +831,10 @@
     scrollbar-width: thin;
     scrollbar-color: rgba(0, 243, 255, 0.2) transparent;
     mask-image: linear-gradient(90deg, transparent, #000 14px, #000 calc(100% - 14px), transparent);
+  }
+  .pasted-attachments:focus-visible {
+    outline: 1px solid rgba(0, 243, 255, 0.45);
+    outline-offset: -1px;
   }
   .pasted-attachments::-webkit-scrollbar {
     height: 3px;

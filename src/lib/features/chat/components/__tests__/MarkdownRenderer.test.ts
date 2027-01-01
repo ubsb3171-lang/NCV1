@@ -232,6 +232,10 @@ describe('MarkdownRenderer', () => {
       'Copy code',
     );
     expect(container.querySelector('pre')?.getAttribute('dir')).toBe('ltr');
+    expect(container.querySelector('pre')?.getAttribute('tabindex')).toBe('0');
+    expect(container.querySelector('pre')?.getAttribute('aria-label')).toBe(
+      'Scrollable code block',
+    );
     expect(container.querySelector('.hljs-keyword')?.textContent).toBe('const');
   });
 
@@ -259,6 +263,8 @@ describe('MarkdownRenderer', () => {
     expect(container.querySelector('del')?.textContent).toBe('removed');
     expect(container.querySelectorAll('input[type="checkbox"]')).toHaveLength(2);
     expect(container.querySelector('.table-scroll table')?.textContent).toContain('42');
+    expect(container.querySelector('.table-scroll')?.getAttribute('role')).toBe('region');
+    expect(container.querySelector('.table-scroll')?.getAttribute('tabindex')).toBe('0');
     expect(container.querySelector('.table-copy-button')?.getAttribute('aria-label')).toBe(
       'Copy table',
     );
@@ -413,6 +419,11 @@ describe('MarkdownRenderer', () => {
     expect(container.querySelector('.katex-html [style]')).not.toBeNull();
     expect(container.querySelector('[style="color: red"]')).toBeNull();
     expect(container.querySelector('.katex-mathml annotation')?.textContent).toBe('x^2');
+    expect(container.querySelector('.math-inline')?.getAttribute('tabindex')).toBe('0');
+    expect(container.querySelector('.math-display')?.getAttribute('tabindex')).toBe('0');
+    expect(container.querySelector('.math-inline')?.getAttribute('aria-label')).toBe(
+      'Math expression',
+    );
     const paragraph = Array.from(container.querySelectorAll('p')).find((item) =>
       item.querySelector('.math-inline'),
     );

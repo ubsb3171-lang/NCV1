@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, waitFor } from '@testing-library/svelte';
 import ChatInput from '../ChatInput.svelte';
 
 describe('ChatInput', () => {
@@ -55,6 +55,29 @@ describe('ChatInput', () => {
     expect(textarea?.value).toBe('draft while waiting');
   });
 
+  it('returns focus to the textarea after clicking Send', async () => {
+    const onSend = vi.fn();
+    const { container } = render(ChatInput, {
+      inputValue: 'send this',
+      isLoading: false,
+      onSend,
+      onInputChange: vi.fn(),
+      onStop: vi.fn(),
+      onOpenPaste: vi.fn(),
+    });
+    const textarea = container.querySelector<HTMLTextAreaElement>(
+      '.composer-controls > textarea:not(.compact-mirror)',
+    );
+    const sendButton = container.querySelector<HTMLButtonElement>('.send-btn');
+    expect(textarea).not.toBeNull();
+    expect(sendButton).not.toBeNull();
+
+    sendButton!.focus();
+    await fireEvent.click(sendButton!);
+    await waitFor(() => expect(document.activeElement).toBe(textarea));
+    expect(onSend).toHaveBeenCalledWith('send this', []);
+  });
+
   it('truncates paste previews without splitting grapheme clusters', () => {
     const previewText = `${'👩🏽‍💻'.repeat(70)}\nline 2\nline 3\nline 4\nline 5`;
     const { container } = render(ChatInput, {
@@ -73,6 +96,21 @@ describe('ChatInput', () => {
       clipboardData: { getData: () => previewText },
     });
 
+    const attachments = container.querySelector<HTMLElement>('.pasted-attachments');
+    expect(attachments?.getAttribute('role')).toBe('region');
+    expect(attachments?.getAttribute('tabindex')).toBe('0');
     expect(container.querySelector('.pasted-preview')?.textContent).toBe(`${'👩🏽‍💻'.repeat(59)}…`);
+
+    Object.defineProperty(attachments!, 'clientWidth', { configurable: true, value: 100 });
+    Object.defineProperty(attachments!, 'scrollWidth', { configurable: true, value: 300 });
+    const wheel = new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: 30 });
+    attachments!.dispatchEvent(wheel);
+    expect(wheel.defaultPrevented).toBe(true);
+    expect(attachments!.scrollLeft).toBe(30);
+
+    attachments!.scrollLeft = 200;
+    const edgeWheel = new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: 30 });
+    attachments!.dispatchEvent(edgeWheel);
+    expect(edgeWheel.defaultPrevented).toBe(false);
   });
 });

@@ -165,7 +165,7 @@ function createParser(mathParts: Map<string, MathPlaceholder>): Marked {
           : escapeHtml(text);
         const languageClass = supportedLanguage || 'plaintext';
         const languageLabel = escapeHtml(requestedLanguage || 'Code');
-        return `<div class="code-block"><div class="code-toolbar"><span class="code-language">${languageLabel}</span><button class="code-copy-button gesture-hoverable" type="button" aria-label="Copy code">Copy</button></div><pre dir="ltr"><code dir="ltr" class="hljs language-${languageClass}">${highlighted}</code></pre></div>`;
+        return `<div class="code-block"><div class="code-toolbar"><span class="code-language">${languageLabel}</span><button class="code-copy-button gesture-hoverable" type="button" aria-label="Copy code">Copy</button></div><pre dir="ltr" tabindex="0" aria-label="Scrollable code block"><code dir="ltr" class="hljs language-${languageClass}">${highlighted}</code></pre></div>`;
       },
       table({ header, rows }) {
         const headings = header
@@ -177,7 +177,7 @@ function createParser(mathParts: Map<string, MathPlaceholder>): Marked {
               `<tr>${row.map((cell) => `<td>${this.parser.parseInline(cell.tokens)}</td>`).join('')}</tr>`,
           )
           .join('');
-        return `<div class="table-wrap"><div class="table-toolbar"><button class="table-copy-button gesture-hoverable" type="button" aria-label="Copy table">Copy</button></div><div class="table-scroll"><table><thead><tr>${headings}</tr></thead><tbody>${body}</tbody></table></div></div>`;
+        return `<div class="table-wrap"><div class="table-toolbar"><button class="table-copy-button gesture-hoverable" type="button" aria-label="Copy table">Copy</button></div><div class="table-scroll" role="region" aria-label="Scrollable table" tabindex="0"><table><thead><tr>${headings}</tr></thead><tbody>${body}</tbody></table></div></div>`;
       },
       image({ href, text }) {
         const alt = escapeHtml(text || 'Image');
@@ -402,6 +402,8 @@ export function renderMarkdown(content: string, isStreaming = false): string {
 
     const renderedMath = document.createElement('span');
     renderedMath.className = math.displayMode ? 'math-display' : 'math-inline';
+    renderedMath.tabIndex = 0;
+    renderedMath.setAttribute('aria-label', 'Math expression');
     renderedMath.innerHTML = katex.renderToString(math.tex, {
       displayMode: math.displayMode,
       output: 'htmlAndMathml',

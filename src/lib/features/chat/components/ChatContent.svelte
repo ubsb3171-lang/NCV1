@@ -13,7 +13,6 @@
   let scrollRequest = $state(0);
   let draftBeforeEdit: { text: string; pastes: string[] } | null = null;
   let draftRevision = 0;
-  let wasLoading = false;
   let pastedContent = $state<{
     text: string;
     title: string;
@@ -23,6 +22,30 @@
   let previewActionError = $state<string | null>(null);
   let contentEl = $state<HTMLDivElement | null>(null);
   let previewCloseButton = $state<HTMLButtonElement | null>(null);
+
+  function handleCardWheel(event: WheelEvent) {
+    const target = event.target;
+    if (!(target instanceof Element) || target.closest('.terminal-feed')) return;
+
+    const feed = contentEl?.querySelector<HTMLElement>('.terminal-feed');
+    if (!feed || !event.deltaY) return;
+
+    const textarea = target.closest<HTMLTextAreaElement>('textarea:not(.compact-mirror)');
+    if (textarea && textarea.scrollHeight > textarea.clientHeight) {
+      const maxScroll = textarea.scrollHeight - textarea.clientHeight;
+      const canScroll = event.deltaY < 0 ? textarea.scrollTop > 0 : textarea.scrollTop < maxScroll;
+      if (canScroll) return;
+    }
+
+    const multiplier =
+      event.deltaMode === WheelEvent.DOM_DELTA_LINE
+        ? 20
+        : event.deltaMode === WheelEvent.DOM_DELTA_PAGE
+          ? Math.max(feed.clientHeight, 1)
+          : 1;
+    event.preventDefault();
+    feed.scrollTop += event.deltaY * multiplier;
+  }
 
   function sendMessage(typedText: string, pastedTexts: string[]) {
     if (chatState.isLoading) return;
@@ -128,30 +151,10 @@
       void tick().then(() => previewCloseButton?.focus());
     }
   });
-
-  $effect(() => {
-    const loading = chatState.isLoading;
-    if (wasLoading && !loading) {
-      wasLoading = false;
-      void tick().then(() => {
-        const activeElement = document.activeElement;
-        const lastMessage = chatState.messages[chatState.messages.length - 1];
-        const focusIsInChat =
-          activeElement === document.body ||
-          (activeElement instanceof HTMLElement && activeElement.closest('.window-body') !== null);
-        const textarea = contentEl?.querySelector<HTMLTextAreaElement>(
-          'textarea:not(.compact-mirror)',
-        );
-        if (focusIsInChat && lastMessage?.status !== 'stopped') textarea?.focus();
-      });
-    } else {
-      wasLoading = loading;
-    }
-  });
 </script>
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div bind:this={contentEl} class="window-body" onkeydown={handleKeydown}>
+<div bind:this={contentEl} class="window-body" onkeydown={handleKeydown} onwheel={handleCardWheel}>
   <ChatFeed
     messages={chatState.messages}
     isLoading={chatState.isLoading}
@@ -219,6 +222,7 @@
 
 <style>
   .window-body {
+    --chat-scrollbar-size: 4px;
     position: relative;
     flex: 1;
     display: flex;

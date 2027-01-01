@@ -199,6 +199,13 @@
     padding: 10px 14px;
     overflow-x: auto;
   }
+  .markdown-body :global(pre:focus-visible),
+  .markdown-body :global(.table-scroll:focus-visible),
+  .markdown-body :global(.math-display:focus-visible),
+  .markdown-body :global(.math-inline:focus-visible) {
+    outline: 1px solid rgba(0, 243, 255, 0.55);
+    outline-offset: 1px;
+  }
   .markdown-body :global(pre code) {
     background: none;
     border: none;

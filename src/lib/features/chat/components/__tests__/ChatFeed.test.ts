@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import ChatFeed from '../ChatFeed.svelte';
 import { chatState } from '$lib/features/chat/stores/chatStore.svelte';
 import { uiState } from '$lib/stores/uiStore.svelte';
@@ -38,7 +38,21 @@ describe('ChatFeed error actions', () => {
     expect(retry).toHaveBeenCalledOnce();
   });
 
-  it('hides message actions for every message while a response is loading', () => {
+  it('keeps assistant actions ordered and gives read aloud a disabled placeholder', () => {
+    render(ChatFeed, {
+      messages: [{ type: 'assistant', text: 'answer', timestamp: Date.now() }],
+      isLoading: false,
+    });
+
+    expect(
+      screen.getAllByRole('button').map((button) => button.getAttribute('aria-label')),
+    ).toEqual(['Copy response', 'Read aloud (coming soon)', 'Retry']);
+    expect(
+      screen.getByRole('button', { name: 'Read aloud (coming soon)' }).hasAttribute('disabled'),
+    ).toBe(true);
+  });
+
+  it('reserves hidden action rows while a response is loading', () => {
     const { container } = render(ChatFeed, {
       messages: [
         { type: 'user', text: 'prompt', timestamp: Date.now() },
@@ -47,7 +61,80 @@ describe('ChatFeed error actions', () => {
       isLoading: true,
     });
 
-    expect(container.querySelector('.msg-actions')).toBeNull();
+    const actionRows = Array.from(container.querySelectorAll('.msg-actions'));
+    expect(actionRows).toHaveLength(2);
+    expect(actionRows.every((row) => row.getAttribute('aria-hidden') === 'true')).toBe(true);
+    expect(actionRows.every((row) => row.classList.contains('loading'))).toBe(true);
+  });
+
+  it('scrolls the conversation with wheel and focused keyboard input', async () => {
+    const { container } = render(ChatFeed, {
+      messages: [{ type: 'assistant', text: 'answer' }],
+      isLoading: false,
+    });
+    const feed = container.querySelector<HTMLElement>('.terminal-feed');
+    expect(feed?.getAttribute('tabindex')).toBe('0');
+    expect(feed?.getAttribute('aria-label')).toBe('Conversation messages');
+    expect(feed).not.toBeNull();
+    Object.defineProperty(feed!, 'clientHeight', { configurable: true, value: 100 });
+    Object.defineProperty(feed!, 'scrollHeight', { configurable: true, value: 500 });
+    feed!.scrollTop = 100;
+
+    const wheel = new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: 30 });
+    feed!.dispatchEvent(wheel);
+    expect(wheel.defaultPrevented).toBe(true);
+    expect(feed!.scrollTop).toBe(130);
+
+    feed!.focus();
+    const pageDown = new KeyboardEvent('keydown', {
+      bubbles: true,
+      cancelable: true,
+      key: 'PageDown',
+    });
+    feed!.dispatchEvent(pageDown);
+    expect(pageDown.defaultPrevented).toBe(true);
+    expect(feed!.scrollTop).toBe(220);
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Scroll to bottom' })).toBeTruthy(),
+    );
+  });
+
+  it('scrolls overflowing message content horizontally before the feed', () => {
+    const { container } = render(ChatFeed, {
+      messages: [
+        {
+          type: 'assistant',
+          text: ['| A | B |', '| --- | --- |', '| one | two |'].join('\n'),
+        },
+      ],
+      isLoading: false,
+    });
+    const feed = container.querySelector<HTMLElement>('.terminal-feed');
+    const tableScroll = container.querySelector<HTMLElement>('.table-scroll');
+    expect(tableScroll?.getAttribute('tabindex')).toBe('0');
+    expect(tableScroll?.getAttribute('role')).toBe('region');
+    expect(tableScroll).not.toBeNull();
+    Object.defineProperty(feed!, 'clientHeight', { configurable: true, value: 100 });
+    Object.defineProperty(feed!, 'scrollHeight', { configurable: true, value: 500 });
+    Object.defineProperty(tableScroll!, 'clientWidth', { configurable: true, value: 100 });
+    Object.defineProperty(tableScroll!, 'scrollWidth', { configurable: true, value: 500 });
+    tableScroll!.scrollLeft = 10;
+
+    const horizontalWheel = new WheelEvent('wheel', {
+      bubbles: true,
+      cancelable: true,
+      deltaY: 30,
+    });
+    tableScroll!.dispatchEvent(horizontalWheel);
+    expect(horizontalWheel.defaultPrevented).toBe(true);
+    expect(tableScroll!.scrollLeft).toBe(40);
+    expect(feed!.scrollTop).toBe(0);
+
+    tableScroll!.scrollLeft = 400;
+    const edgeWheel = new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: 30 });
+    tableScroll!.dispatchEvent(edgeWheel);
+    expect(edgeWheel.defaultPrevented).toBe(true);
+    expect(feed!.scrollTop).toBe(30);
   });
 
   it('shows the thinking status row while an answer has not started', () => {

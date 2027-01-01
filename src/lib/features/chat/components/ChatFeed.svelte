@@ -22,8 +22,6 @@
 
   let feedEl = $state<HTMLDivElement | null>(null);
   let userScrolledUp = $state(false);
-  let pointerScrollActive = false;
-  let touchScrollStartY: number | null = null;
   // index of message whose copy button was just pressed (for ✓ flash)
   let copiedIdx = $state<number | null>(null);
   let lastScrollRequest = 0;
@@ -48,55 +46,97 @@
   });
 
   function handleScroll() {
-    if (!pointerScrollActive) return;
     updateScrollStateFromUser();
   }
 
-  function updateScrollStateFromUser() {
-    if (!feedEl) return;
-    const atBottom = feedEl.scrollHeight - feedEl.scrollTop - feedEl.clientHeight < 40;
+  function updateScrollStateFromUser(element = feedEl) {
+    if (!element) return;
+    const atBottom = element.scrollHeight - element.scrollTop - element.clientHeight < 40;
     userScrolledUp = !atBottom;
   }
 
-  function handlePointerDown(event: PointerEvent) {
-    if (!feedEl) return;
-    if (event.pointerType === 'touch') {
-      touchScrollStartY = event.clientY;
+  function normalizedWheelDelta(value: number, event: WheelEvent, size: number) {
+    if (event.deltaMode === WheelEvent.DOM_DELTA_LINE) return value * 20;
+    if (event.deltaMode === WheelEvent.DOM_DELTA_PAGE) return value * Math.max(size, 1);
+    return value;
+  }
+
+  function handleFeedKeydown(event: KeyboardEvent) {
+    const element = feedEl;
+    if (
+      !element ||
+      event.target !== element ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      element.scrollHeight <= element.clientHeight
+    ) {
       return;
     }
-    const bounds = feedEl.getBoundingClientRect();
-    const scrollbarWidth = feedEl.offsetWidth - feedEl.clientWidth;
-    pointerScrollActive = scrollbarWidth > 0 && event.clientX >= bounds.right - scrollbarWidth;
-  }
 
-  function handlePointerMove(event: PointerEvent) {
-    if (touchScrollStartY !== null && Math.abs(event.clientY - touchScrollStartY) > 4) {
-      pointerScrollActive = true;
+    const pageStep = Math.max(40, Math.round(element.clientHeight * 0.9));
+    let nextTop: number;
+    switch (event.key) {
+      case 'ArrowUp':
+        nextTop = element.scrollTop - 40;
+        break;
+      case 'ArrowDown':
+        nextTop = element.scrollTop + 40;
+        break;
+      case 'PageUp':
+        nextTop = element.scrollTop - pageStep;
+        break;
+      case 'PageDown':
+        nextTop = element.scrollTop + pageStep;
+        break;
+      case 'Home':
+        nextTop = 0;
+        break;
+      case 'End':
+        nextTop = element.scrollHeight;
+        break;
+      default:
+        return;
     }
+
+    event.preventDefault();
+    element.scrollTop = Math.max(0, Math.min(nextTop, element.scrollHeight));
+    updateScrollStateFromUser(element);
   }
 
-  function handlePointerEnd() {
-    touchScrollStartY = null;
-    if (pointerScrollActive) updateScrollStateFromUser();
-    pointerScrollActive = false;
+  function scrollNestedContent(event: WheelEvent): boolean {
+    const target = event.target;
+    if (!(target instanceof Element)) return false;
+    const nestedScroll = target.closest<HTMLElement>(
+      '.sent-paste-list, .table-scroll, .math-display, .math-inline, pre',
+    );
+    if (!nestedScroll || nestedScroll.scrollWidth <= nestedScroll.clientWidth) return false;
+
+    const rawDelta = event.deltaX || event.deltaY;
+    const delta = normalizedWheelDelta(rawDelta, event, nestedScroll.clientWidth);
+    const nextLeft = Math.max(
+      0,
+      Math.min(
+        nestedScroll.scrollLeft + delta,
+        nestedScroll.scrollWidth - nestedScroll.clientWidth,
+      ),
+    );
+    if (nextLeft === nestedScroll.scrollLeft) return false;
+
+    event.preventDefault();
+    event.stopPropagation();
+    nestedScroll.scrollLeft = nextLeft;
+    return true;
   }
 
-  // Explicit wheel handler: captures wheel/trackpad events before any parent
-  // can absorb them (Tauri WebView2 on Windows sometimes swallows wheel events
-  // at the window-drag layer). stopPropagation() ensures the event stays here;
-  // we then apply the delta manually so the feed scrolls even if the browser's
-  // default scroll path is blocked.
   function handleWheel(e: WheelEvent) {
     if (!feedEl) return;
+    if (scrollNestedContent(e)) return;
+
+    const delta = normalizedWheelDelta(e.deltaY, e, feedEl.clientHeight);
+    if (!delta) return;
+    e.preventDefault();
     e.stopPropagation();
-    // Let the browser default handle actual scrolling — only stop propagation.
-    // If that still doesn't work (deltaMode check for pixel/line/page units):
-    const delta =
-      e.deltaMode === 1
-        ? e.deltaY * 20 // LINE
-        : e.deltaMode === 2
-          ? e.deltaY * feedEl.clientHeight // PAGE
-          : e.deltaY; // PIXEL (default)
     feedEl.scrollTop += delta;
     updateScrollStateFromUser();
   }
@@ -171,17 +211,17 @@
 <!-- Wrapper needed for scroll-to-bottom button positioning -->
 <div class="feed-wrap">
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+  <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
   <div
     class="terminal-feed"
     bind:this={feedEl}
     onscroll={handleScroll}
     onwheel={handleWheel}
-    onpointerdown={handlePointerDown}
-    onpointermove={handlePointerMove}
-    onpointerup={handlePointerEnd}
-    onpointercancel={handlePointerEnd}
+    onkeydown={handleFeedKeydown}
     role="log"
     aria-live="polite"
+    aria-label="Conversation messages"
+    tabindex="0"
   >
     {#each messages as msg, i}
       {#if msg.type === 'system'}
@@ -253,55 +293,68 @@
               </details>
             {/if}
           </div>
-          {#if !isLoading}
-            <div class="msg-actions">
-              <button
-                class="action-btn gesture-hoverable"
-                class:copied={copiedIdx === i}
-                onclick={() => copyText(msg.text, i)}
-                title="Copy response"
-                aria-label="Copy response"
-              >
-                {#if copiedIdx === i}
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"
-                    ><polyline points="20 6 9 17 4 12" /></svg
-                  >
-                  Copied
-                {:else}
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
-                    ><rect x="9" y="9" width="13" height="13" rx="2" /><path
-                      d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"
-                    /></svg
-                  >
-                  Copy
-                {/if}
-              </button>
-              <button
-                class="action-btn ghost gesture-hoverable"
-                disabled={!isLatestAssistant(i)}
-                onclick={() => void chatState.retryLastAnswer()}
-                title="Retry"
-                aria-label="Retry"
-              >
+          <div class="msg-actions" class:loading={isLoading} aria-hidden={isLoading}>
+            <button
+              class="action-btn gesture-hoverable"
+              class:copied={copiedIdx === i}
+              disabled={isLoading}
+              onclick={() => copyText(msg.text, i)}
+              title={copiedIdx === i ? 'Copied response' : 'Copy response'}
+              aria-label={copiedIdx === i ? 'Copied response' : 'Copy response'}
+            >
+              {#if copiedIdx === i}
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"
+                  ><polyline points="20 6 9 17 4 12" /></svg
+                >
+              {:else}
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
-                  ><path d="M1 4v6h6M23 20v-6h-6" /><path
-                    d="M20.49 9A9 9 0 005.64 5.64L1 10M23 14l-4.64 4.36A9 9 0 013.51 15"
+                  ><rect x="9" y="9" width="13" height="13" rx="2" /><path
+                    d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"
                   /></svg
                 >
-                Retry
-              </button>
-              {#if msg.timestamp !== undefined}
-                <time class="message-time" datetime={new Date(msg.timestamp).toISOString()}>
-                  {getTimeLabel(msg.timestamp)}
-                </time>
               {/if}
-            </div>
-          {/if}
+              Copy
+            </button>
+            <button
+              class="action-btn ghost read-aloud-action"
+              type="button"
+              disabled
+              title="Read aloud (coming soon)"
+              aria-label="Read aloud (coming soon)"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                ><path d="M4 10v4h4l5 4V6l-5 4H4z" /><path
+                  d="M16 9a5 5 0 010 6m2-9a9 9 0 010 12"
+                /></svg
+              >
+              Read aloud
+            </button>
+            <button
+              class="action-btn ghost gesture-hoverable"
+              disabled={isLoading || !isLatestAssistant(i)}
+              onclick={() => void chatState.retryLastAnswer()}
+              title="Retry"
+              aria-label="Retry"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                ><path d="M1 4v6h6M23 20v-6h-6" /><path
+                  d="M20.49 9A9 9 0 005.64 5.64L1 10M23 14l-4.64 4.36A9 9 0 013.51 15"
+                /></svg
+              >
+              Retry
+            </button>
+            {#if msg.timestamp !== undefined}
+              <time class="message-time" datetime={new Date(msg.timestamp).toISOString()}>
+                {getTimeLabel(msg.timestamp)}
+              </time>
+            {/if}
+          </div>
         </div>
       {:else}
         <div class="msg-block user-block">
           {#if msg.pastes?.length}
-            <div class="sent-paste-list" aria-label="Pasted text">
+            <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+            <div class="sent-paste-list" role="region" aria-label="Pasted text" tabindex="0">
               {#each msg.pastes as paste, pasteIndex}
                 <button
                   class="sent-paste-chip"
@@ -325,51 +378,50 @@
               <span class="user-text">{msg.text}</span>
             </div>
           {/if}
-          {#if !isLoading}
-            <div class="msg-actions user-actions">
-              {#if msg.timestamp !== undefined}
-                <time class="message-time" datetime={new Date(msg.timestamp).toISOString()}>
-                  {getTimeLabel(msg.timestamp)}
-                </time>
-              {/if}
-              <button
-                class="action-btn gesture-hoverable"
-                class:copied={copiedIdx === i}
-                onclick={() => copyText(getCombinedUserText(msg), i)}
-                title="Copy message"
-                aria-label="Copy message"
-              >
-                {#if copiedIdx === i}
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"
-                    ><polyline points="20 6 9 17 4 12" /></svg
-                  >
-                  Copied
-                {:else}
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
-                    ><rect x="9" y="9" width="13" height="13" rx="2" /><path
-                      d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"
-                    /></svg
-                  >
-                  Copy
-                {/if}
-              </button>
-              {#if isLatestUser(i)}
-                <button
-                  class="action-btn ghost gesture-hoverable"
-                  onclick={() => onEdit(i, msg)}
-                  title="Edit"
-                  aria-label="Edit"
+          <div class="msg-actions user-actions" class:loading={isLoading} aria-hidden={isLoading}>
+            {#if msg.timestamp !== undefined}
+              <time class="message-time" datetime={new Date(msg.timestamp).toISOString()}>
+                {getTimeLabel(msg.timestamp)}
+              </time>
+            {/if}
+            <button
+              class="action-btn gesture-hoverable"
+              class:copied={copiedIdx === i}
+              disabled={isLoading}
+              onclick={() => copyText(getCombinedUserText(msg), i)}
+              title={copiedIdx === i ? 'Copied message' : 'Copy message'}
+              aria-label={copiedIdx === i ? 'Copied message' : 'Copy message'}
+            >
+              {#if copiedIdx === i}
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"
+                  ><polyline points="20 6 9 17 4 12" /></svg
                 >
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
-                    ><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7" /><path
-                      d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"
-                    /></svg
-                  >
-                  Edit
-                </button>
+              {:else}
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                  ><rect x="9" y="9" width="13" height="13" rx="2" /><path
+                    d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"
+                  /></svg
+                >
               {/if}
-            </div>
-          {/if}
+              Copy
+            </button>
+            {#if isLatestUser(i)}
+              <button
+                class="action-btn ghost gesture-hoverable"
+                disabled={isLoading}
+                onclick={() => onEdit(i, msg)}
+                title="Edit"
+                aria-label="Edit"
+              >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                  ><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7" /><path
+                    d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"
+                  /></svg
+                >
+                Edit
+              </button>
+            {/if}
+          </div>
         </div>
       {/if}
     {/each}
@@ -439,9 +491,14 @@
     will-change: scroll-position;
   }
 
+  .terminal-feed:focus-visible {
+    outline: 1px solid rgba(0, 243, 255, 0.45);
+    outline-offset: -2px;
+  }
+
   /* Thin neon scrollbar */
   .terminal-feed::-webkit-scrollbar {
-    width: 4px;
+    width: var(--chat-scrollbar-size, 4px);
   }
   .terminal-feed::-webkit-scrollbar-track {
     background: transparent;
@@ -704,6 +761,10 @@
     background: rgba(0, 243, 255, 0.24);
     border-radius: 2px;
   }
+  .sent-paste-list:focus-visible {
+    outline: 1px solid rgba(0, 243, 255, 0.45);
+    outline-offset: -1px;
+  }
   .sent-paste-chip {
     flex: 0 0 124px;
     display: grid;
@@ -750,20 +811,29 @@
     align-items: center;
     gap: 4px;
     padding-inline-start: 12px;
-    max-height: 0;
-    overflow: hidden;
+    height: 24px;
+    flex: 0 0 24px;
     opacity: 0;
     pointer-events: none;
-    transition:
-      max-height 0.16s ease,
-      opacity 0.16s ease;
+    transition: opacity 0.12s ease;
+  }
+  .msg-actions.loading {
+    visibility: hidden;
   }
   .msg-block:hover > .msg-actions,
-  .msg-block:focus-within > .msg-actions,
-  :global(html[data-pointer-source='gesture']) .msg-actions {
-    max-height: 30px;
+  .msg-block:focus-within > .msg-actions {
     opacity: 1;
     pointer-events: auto;
+  }
+  :global(html[data-pointer-source='gesture']) .msg-actions {
+    pointer-events: auto;
+  }
+  :global(
+    html[data-pointer-source='gesture']
+      .msg-block:has(.action-btn[data-gesture-hover])
+      > .msg-actions
+  ) {
+    opacity: 1;
   }
   .user-actions {
     padding-inline-start: 0;
@@ -797,6 +867,13 @@
       background 0.15s;
     user-select: none;
     -webkit-user-select: none;
+  }
+  .action-btn:focus-visible {
+    outline: 1px solid #00f3ff;
+    outline-offset: 1px;
+  }
+  .read-aloud-action {
+    cursor: not-allowed;
   }
   .action-btn svg {
     width: 11px;
