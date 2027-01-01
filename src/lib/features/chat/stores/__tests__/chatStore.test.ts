@@ -71,19 +71,15 @@ describe('ChatStore', () => {
       await promise;
     });
 
-    it('asks for real Markdown tables instead of space-aligned text', async () => {
+    it('defaults to conversational Markdown instead of forcing tables', async () => {
       vi.mocked(chatService.sendMessageStream).mockResolvedValueOnce(undefined);
 
-      await chatState.sendMessage('Make a table of names and ages.');
+      await chatState.sendMessage('Explain why regular backups matter.');
 
-      expect(chatService.sendMessageStream).toHaveBeenCalledWith(
-        'Make a table of names and ages.',
-        expect.any(Function),
-        [],
-        expect.objectContaining({
-          systemPrompt: expect.stringContaining('MUST return a GitHub-flavored Markdown table'),
-        }),
-      );
+      const systemPrompt = vi.mocked(chatService.sendMessageStream).mock.calls[0][3]?.systemPrompt;
+      expect(systemPrompt).toMatch(/Use prose by default/i);
+      expect(systemPrompt).toMatch(/do not force explanations or lists into tables/i);
+      expect(systemPrompt).toContain('GitHub-flavored Markdown table');
     });
 
     it('stores pasted content separately and sends the combined content to the model', async () => {

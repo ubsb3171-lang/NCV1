@@ -296,20 +296,13 @@ describe('MarkdownRenderer', () => {
     expect(code.querySelector('pre code')?.textContent).toContain('Name  Age');
   });
 
-  it('renders a heading and numbered Burmese rows as a lined three-column table', () => {
+  it('keeps ordered Markdown lists as lists instead of converting them into tables', () => {
     const container = render(
-      ['စဉ် အမည် နေရပ်', '၁ မောင်မောင် ရန်ကုန်', '၂ မခင် မန္တလေး'].join('\n'),
+      ['Key points', '1. First point', '2. Second point', '3. Third point'].join('\n'),
     );
-    const table = container.querySelector('.table-scroll table');
 
-    expect(table?.querySelectorAll('thead th')).toHaveLength(3);
-    expect(table?.querySelectorAll('tbody tr')).toHaveLength(2);
-    expect(table?.querySelector('tbody tr:first-child td:nth-child(2)')?.textContent).toBe(
-      'မောင်မောင်',
-    );
-    expect(table?.querySelector('tbody tr:first-child td:nth-child(3)')?.textContent).toBe(
-      'ရန်ကုန်',
-    );
+    expect(container.querySelector('.table-wrap')).toBeNull();
+    expect(container.querySelectorAll('ol li')).toHaveLength(3);
   });
 
   it('sanitizes hostile HTML after aligned-table normalization', () => {

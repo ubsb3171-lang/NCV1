@@ -274,29 +274,6 @@ function toMarkdownTable(rows: string[][]): string[] {
   return [formatRow(rows[0]), formatRow(rows[0].map(() => '---')), ...rows.slice(1).map(formatRow)];
 }
 
-function parseNumberedTableRow(line: string, columnCount: number): string[] | undefined {
-  const match = /^\s*([0-9၀-၉]+)[.)။]?\s+(.+?)\s*$/.exec(line);
-  if (!match) return undefined;
-
-  const spacedCells = match[2].split(/\t+| {2,}/).map((cell) => cell.trim());
-  if (spacedCells.length === columnCount - 1) {
-    return [match[1], ...spacedCells];
-  }
-  if (columnCount === 2) return [match[1], match[2]];
-  if (columnCount === 3) {
-    const [firstCell, ...remaining] = match[2].split(/\s+/);
-    if (!firstCell || remaining.length === 0) return undefined;
-    return [match[1], firstCell, remaining.join(' ')];
-  }
-  return undefined;
-}
-
-function findNumberedTableEnd(lines: string[], headerIndex: number, columnCount: number): number {
-  let end = headerIndex + 1;
-  while (end < lines.length && parseNumberedTableRow(lines[end], columnCount)) end++;
-  return end - headerIndex >= 3 ? end : headerIndex;
-}
-
 function normalizeAlignedTables(source: string): string {
   const lines = source.split(/\r?\n/);
   const output: string[] = [];
@@ -318,23 +295,6 @@ function normalizeAlignedTables(source: string): string {
       output.push(line);
       index++;
       continue;
-    }
-
-    const headerCells = parseAlignedTableRow(line) ?? line.trim().split(/\s+/);
-    if (headerCells.length >= 2 && headerCells.length <= 3) {
-      const numberedTableEnd = findNumberedTableEnd(lines, index, headerCells.length);
-      if (numberedTableEnd > index) {
-        const rows = [headerCells];
-        for (let rowIndex = index + 1; rowIndex < numberedTableEnd; rowIndex++) {
-          const row = parseNumberedTableRow(lines[rowIndex], headerCells.length);
-          if (row) rows.push(row);
-        }
-        if (output.length && output[output.length - 1].trim()) output.push('');
-        output.push(...toMarkdownTable(rows));
-        if (numberedTableEnd < lines.length && lines[numberedTableEnd].trim()) output.push('');
-        index = numberedTableEnd;
-        continue;
-      }
     }
 
     const firstRow = parseAlignedTableRow(line);
