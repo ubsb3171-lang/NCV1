@@ -3,10 +3,9 @@
 **Audit scope:** public GitHub repository and four local worktrees identified here as H1, Q3, Q6,
 and Nicetry. Absolute machine paths are intentionally omitted from this public-facing handoff.
 
-**Publication status:** local review branches are prepared, but no new branch has been confirmed
-public. `gh` has no authenticated session, and Git transport failed with a connection reset during
-the first push attempt. Do not treat local branch names or remote-tracking refs as proof of
-publication. The public refs below were independently checked through the anonymous GitHub API.
+**Publication status:** four separate review branches were pushed and verified through both
+`git ls-remote` and the public GitHub branch API. Public `main` was not modified. D1 remains
+explicitly incomplete; its review branch is WIP only.
 
 ## Status vocabulary
 
@@ -35,45 +34,54 @@ these documents with the public main tip before using them as current implementa
 **VERIFIED, queried 2027-01-01:** `ubsb3171-lang/NCV1` is public, with default branch `main`.
 GitHub API and `git ls-remote` both returned public main HEAD
 `6d0ba2c8ed55074b494b63e4fa462c3ae1d66309` (subject: “Render numbered Burmese rows as tables”).
-GitHub returned **44 public branches**, all with `protected=false`.
+The pre-publication audit found 44 branches; the repository now has 48 public branches after the
+four review branches were added. The four new branches report `protected=false`.
 
 Relevant public refs and divergence from public `main`:
 
-| Public branch             | Latest commit                              | Public comparison to `main` |
-| ------------------------- | ------------------------------------------ | --------------------------- |
-| `main`                    | `6d0ba2c8ed55074b494b63e4fa462c3ae1d66309` | base                        |
-| `feat/spk-calibration`    | `2785159356089638727aba1adc266e80fa0b1ce0` | 15 ahead, 43 behind         |
-| `feat/stt-fallback-chain` | `7746f3d7e498ade4a655399114dfa95d1c014a4a` | 0 ahead, 43 behind          |
-| `feat/spk-setup`          | `9d22259baa2fc5a3a2c36eb013ec2e47b98bdca7` | 0 ahead, 74 behind          |
-| `feat/moe-spk`            | `a2ecffda21ae922ca9b01f409580eb418a696fea` | 0 ahead, 92 behind          |
-| `ci/rust-gates`           | `cb16109a2163e4d86e98963cf510d207b20bf115` | 0 ahead, 60 behind          |
+| Public branch                   | Latest commit                              | Public comparison to `main`                   |
+| ------------------------------- | ------------------------------------------ | --------------------------------------------- |
+| `main`                          | `6d0ba2c8ed55074b494b63e4fa462c3ae1d66309` | base                                          |
+| `feat/spk-calibration`          | `2785159356089638727aba1adc266e80fa0b1ce0` | 15 ahead, 43 behind                           |
+| `feat/stt-fallback-chain`       | `7746f3d7e498ade4a655399114dfa95d1c014a4a` | 0 ahead, 43 behind                            |
+| `feat/spk-setup`                | `9d22259baa2fc5a3a2c36eb013ec2e47b98bdca7` | 0 ahead, 74 behind                            |
+| `feat/moe-spk`                  | `a2ecffda21ae922ca9b01f409580eb418a696fea` | 0 ahead, 92 behind                            |
+| `ci/rust-gates`                 | `cb16109a2163e4d86e98963cf510d207b20bf115` | 0 ahead, 60 behind                            |
+| `chore/chat-hardening`          | `914697f8ab260d5b5641c47c956ead2340bb9dcd` | 3 ahead, 0 behind                             |
+| `review/q3-d1-wip`              | `58dd13e537fc56cd350e9bb31c2e4bb4ef6a589c` | P2 + D1 WIP                                   |
+| `review/q6-default-capture-ear` | `ca6976f141ef9216e5b6d9fcc65d4390cbe5db94` | Q6 review                                     |
+| `review/engineering-handoff`    | `c4f3fc149a06174fbaf38b00a9d33e604d9bb172` | initial handoff commit; status update follows |
 
-The full branch list is available from the GitHub branches page. The review branches listed below
-remain local until an authenticated push and public-ref verification succeed.
+The full branch list is available from the GitHub branches page. Public URLs:
+
+- [H1–H3 review](https://github.com/ubsb3171-lang/NCV1/tree/chore/chat-hardening)
+- [Q3 D1 WIP review](https://github.com/ubsb3171-lang/NCV1/tree/review/q3-d1-wip)
+- [Q6 settings review](https://github.com/ubsb3171-lang/NCV1/tree/review/q6-default-capture-ear)
+- [Engineering handoff](https://github.com/ubsb3171-lang/NCV1/tree/review/engineering-handoff)
 
 ### Public reachability
 
-- **H1–H3: NOT PUBLIC.** None of the three exact commits is reachable from any current public remote
-  branch:
+- **H1–H3: PUBLIC REVIEW BRANCH, NOT MAIN.** The exact three commits are reachable on
+  `chore/chat-hardening`:
   - `be137a79ffd458998d0bb1fd39ece7f2c750c66b` — Fix DOMPurify security advisories
   - `a316daa9dfade6bb27a648b50a4515f601450d45` — Harden development error diagnostics
   - `914697f8ab260d5b5641c47c956ead2340bb9dcd` — Add Markdown XSS regression coverage
-- **Q3 P2 merge: NOT PUBLIC.** `4eeec9174609cd72999a8d78d6fb3efdc1c947f7` has no current
-  public-branch reachability. Its parents are public Q3 tip `2785159…` and public main
+- **Q3 P2 merge: PUBLIC ON REVIEW BRANCH, NOT MAIN.** `4eeec9174609cd72999a8d78d6fb3efdc1c947f7`
+  is an ancestor of `review/q3-d1-wip`; its parents are public Q3 tip `2785159…` and public main
   `6d0ba2c…`.
 - **Q3 P1 feature history: PUBLIC on its feature branch.** The current public
   `feat/spk-calibration` tip is `2785159…`; it is not merged into public main.
-- **D1: NOT PUBLIC.** The offline replay implementation is committed locally as WIP
-  `58dd13e…` on `review/q3-d1-wip`, based on local P2 merge `4eeec917…`. Neither commit is
-  reachable from public refs.
-- Q6 base `7746f3d…` is public as `feat/stt-fallback-chain`. Its settings work is committed locally
-  as `ca6976f…` on `review/q6-default-capture-ear`, not public.
-- H1–H3 are committed locally as `chore/chat-hardening` at `914697f…`, not public.
-- The handoff is committed locally on `review/engineering-handoff`, not public.
+- **D1: PUBLIC WIP, INCOMPLETE.** WIP commit `58dd13e…` on `review/q3-d1-wip` preserves P2
+  history. The README states that 0 of 599 files were processed and no manifest/runtime
+  measurements exist.
+- Q6 base `7746f3d…` is public as `feat/stt-fallback-chain`; Q6 changes are public separately at
+  `ca6976f…` on `review/q6-default-capture-ear`.
+- The handoff is public on `review/engineering-handoff`; its initial published commit is
+  `c4f3fc1…`. The latest handoff branch tip contains the publication-status update.
 
-The GitHub CLI was not authenticated (`gh auth login` is not configured). Public state was instead
-verified using anonymous GitHub REST API calls and `git ls-remote`; no credentials were requested
-or used.
+The GitHub CLI was not authenticated (`gh auth login` is not configured). The successful push used
+the Git transport’s configured credentials; no credential values were accessed or reported. Public
+refs were independently verified through GitHub’s anonymous API and `git ls-remote`.
 
 ## 3. Local worktree inventory
 
@@ -81,12 +89,12 @@ Local upstream counts below use each worktree’s existing remote-tracking refs,
 against the public refs above. “Ahead/behind” means local HEAD relative to the named upstream;
 working-tree changes are listed separately.
 
-| Worktree | Current branch / HEAD                          | Upstream relation                                  | Working-tree state                                | Publication assessment                         |
-| -------- | ---------------------------------------------- | -------------------------------------------------- | ------------------------------------------------- | ---------------------------------------------- |
-| H1       | `chore/chat-hardening` / `914697f8…`           | public `main`: 3 commits ahead                     | Clean                                             | Safe content for separate review; push pending |
-| Q3       | `review/q3-d1-wip` / `58dd13e…`                | based on P2 merge `4eeec917…`; includes Q3 history | Protected lock remains untracked; otherwise clean | WIP-only review branch; runtime batch not done |
-| Q6       | `review/q6-default-capture-ear` / `ca6976f…`   | based on public commit `7746f3d…`                  | Clean                                             | Separate review branch; tests pass             |
-| Nicetry  | `main` / `997221a4…` (handoff still untracked) | public `main`: 2 commits ahead, 43 behind          | Handoff doc untracked                             | Never push this local `main`                   |
+| Worktree | Current branch / HEAD                        | Upstream relation                                  | Working-tree state                                | Publication assessment                            |
+| -------- | -------------------------------------------- | -------------------------------------------------- | ------------------------------------------------- | ------------------------------------------------- |
+| H1       | `chore/chat-hardening` / `914697f8…`         | public `main`: 3 commits ahead                     | Clean                                             | Published review branch                           |
+| Q3       | `review/q3-d1-wip` / `58dd13e…`              | based on P2 merge `4eeec917…`; includes Q3 history | Protected lock remains untracked; otherwise clean | Published WIP-only branch; runtime batch not done |
+| Q6       | `review/q6-default-capture-ear` / `ca6976f…` | based on public commit `7746f3d…`                  | Clean                                             | Published review branch; focused tests pass       |
+| Nicetry  | local `main` / `997221a4…`; handoff separate | public `main`: 2 commits ahead, 43 behind          | Nested gitlink not staged                         | Never push this local `main`                      |
 
 Q3’s review commit contains only ten D1 files: replay documentation, the settings link, VAD
 finalization changes and tests, shared resampling code, the offline runner and tests, and the
@@ -104,7 +112,7 @@ needed source changes in a fresh branch only after the nested repository is unde
 
 ### H1–H3 status
 
-**VERIFIED locally, not public:** `chore/chat-hardening` contains exactly the three expected
+**VERIFIED and PUBLIC on a review branch, not main:** `chore/chat-hardening` contains exactly the three expected
 commits, based directly on public main. Focused Markdown/XSS and error-diagnostics tests passed
 (47 tests); `svelte-check` reported 0 errors and warnings, and focused ESLint completed without
 errors. The production dependency audit still reports 8 advisories (6 high, 1 moderate, 1 low),
@@ -120,15 +128,14 @@ separate from Q3.
   Existing Q3 code includes profile enrollment/classification gates, calibration/evaluation tooling,
   sidecar comparisons, and documentation. Speaker thresholds are explicitly marked
   **UNVALIDATED**.
-- **P2: VERIFIED locally only.** Merge commit `4eeec917…` merges Q3 tip `2785159…` with public
-  main `6d0ba2c…`. The Q3 review branch preserves this merge as its parent history. It is not yet
-  reachable from any public branch.
+- **P2: VERIFIED and PUBLIC on the Q3 review branch, not main.** Merge commit `4eeec917…` merges
+  Q3 tip `2785159…` with public main `6d0ba2c…`; `review/q3-d1-wip` preserves it as parent history.
 
 ## 4. D1–D8 status
 
 ### D1 — runtime VAD voiced duration
 
-**IMPLEMENTED BUT NOT RUNTIME-VERIFIED; production batch BLOCKED.** Local review branch
+**IMPLEMENTED BUT NOT RUNTIME-VERIFIED; production batch BLOCKED.** Public review branch
 `review/q3-d1-wip` at `58dd13e…` contains the isolated `/d1-vad-replay` developer route and offline
 runner, PCM16 mono WAV decoder, shared
 deterministic resampler, `SileroVad.finishInput()` drain/finalization, and manifest export. The
@@ -168,7 +175,7 @@ UNVALIDATED warnings; do not weaken them.
 
 ### Q6 — default capture/ear settings
 
-**IMPLEMENTED, focused-verified, not public.** Local branch `review/q6-default-capture-ear` at
+**IMPLEMENTED, focused-verified, PUBLIC ON REVIEW BRANCH.** `review/q6-default-capture-ear` at
 `ca6976f…` contains the four settings-store and test files, based on public commit `7746f3d…`.
 Changing the capture-floor default revealed a schema-marker persistence gap: turning the setting
 off would revert to on after reload. The marker is now written by microphone-setting persistence,
@@ -185,10 +192,10 @@ credential/certificate candidate file was found. The API-key settings UI is not 
 The generic credential scan found test/setting-context strings; no token-shaped credential was
 identified. These are pattern-based checks, not a proof that all secrets are absent.
 
-Potential personal-data review before publication: non-reserved email-like strings occur in
-`src-tauri/src/gesture_web_tab.rs` and `src-tauri/tauri.conf.json`; reserved-example email strings
-occur in Markdown renderer tests. Values are intentionally omitted here. Confirm the former are
-intended public contact/metadata, not personal data.
+Existing public-main files `src-tauri/src/gesture_web_tab.rs` and `src-tauri/tauri.conf.json`
+contain non-reserved email-like strings; reserved-example email strings occur in Markdown renderer
+tests. Values are omitted. These are pre-existing base content, not introduced by the review
+branches. Review them before future edits or copying the files to another repository.
 
 Local-only data that must not be added to Git:
 
@@ -244,11 +251,18 @@ recordings and the required acceptance evidence exist.
 
 ## 8. Review branches and definition of done
 
-The prepared branches are `chore/chat-hardening` (`914697f…`), `review/q3-d1-wip`
-(`58dd13e…`), `review/q6-default-capture-ear` (`ca6976f…`), and
-`review/engineering-handoff` (local documentation branch). They are **local only** until
-authenticated pushes are verified against GitHub’s public branch API. An initial Git push failed
-with a connection reset; `gh auth status` reports no authenticated session. Public main remains
+Published review branches and their verified heads:
+
+| Branch                          | HEAD                                                                                                          | Public URL                                                               |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| `chore/chat-hardening`          | `914697f8ab260d5b5641c47c956ead2340bb9dcd`                                                                    | https://github.com/ubsb3171-lang/NCV1/tree/chore/chat-hardening          |
+| `review/q3-d1-wip`              | `58dd13e537fc56cd350e9bb31c2e4bb4ef6a589c`                                                                    | https://github.com/ubsb3171-lang/NCV1/tree/review/q3-d1-wip              |
+| `review/q6-default-capture-ear` | `ca6976f141ef9216e5b6d9fcc65d4390cbe5db94`                                                                    | https://github.com/ubsb3171-lang/NCV1/tree/review/q6-default-capture-ear |
+| `review/engineering-handoff`    | `c4f3fc149a06174fbaf38b00a9d33e604d9bb172` (initial published handoff commit; a status-update commit follows) | https://github.com/ubsb3171-lang/NCV1/tree/review/engineering-handoff    |
+
+The branches were created with one atomic, non-forced push. `git ls-remote` and the public branch
+API confirmed every remote SHA matches its local branch head. The GitHub CLI itself is not
+authenticated, but Git transport credentials were available for the push. Public main remains
 `6d0ba2c8ed55074b494b63e4fa462c3ae1d66309`.
 
 The Nicetry two-commit `repository_check` gitlink change is not safe to publish: it points at a
@@ -256,16 +270,10 @@ nested repository with no `.gitmodules` mapping, and that nested repository coul
 Do not push local `main`.
 
 Definition of done for the next team: public/local refs rechecked; H1–H3 and Q3 remain separate;
-D1 manifest covers exactly 599 inputs with verified model and lock hashes; D2–D8 behaviors and
-tests are complete; required checks pass; docs and security scan are updated; no raw dataset or
-sensitive file is staged; and a final Overall Audit handoff clearly distinguishes local-only work
-from public history. Do not push to or merge into main, and do not release without separate approval.
-
-Definition of done for the next team: public/local refs rechecked; H1–H3 and Q3 remain separate;
 D1 manifest covers exactly 599 inputs with verified model and lock hashes; D2–D8 behaviors and tests
 are complete; required checks pass; docs and security scan are updated; no raw dataset or sensitive
 file is staged; and a final Overall Audit handoff clearly distinguishes local-only work from public
-history. Push/merge/release still require separate explicit authorization.
+history. Do not push to or merge into main; obtain separate approval for any merge or release.
 
 ## 9. Audit evidence and limitations
 
@@ -274,8 +282,9 @@ Evidence collected: GitHub repository/branch/commit/compare API, `git ls-remote`
 changed-file name/content-pattern scans that report paths only, local ignored dataset inventories,
 the model/lock hashes, and focused H1/Q3/Q6 checks recorded above.
 
-Public main was rechecked at `6d0ba2c8ed55074b494b63e4fa462c3ae1d66309` after the failed push
-attempt. `gh` is unauthenticated and Git transport reset; no new public branch was verified. The
-audit did not inspect SLR80 recording contents or run production VAD inference. The nested
-`repository_check` repository could not be inspected. These are explicit limitations, not assumed
-passes.
+Public main was rechecked at `6d0ba2c8ed55074b494b63e4fa462c3ae1d66309` after publication; it is
+unchanged. `git ls-remote` and the public API confirmed all four initial review-branch heads. The
+handoff branch is then fast-forwarded with this final publication update; its current exact HEAD is
+reported in the audit completion summary. The audit did not inspect SLR80 recording contents or run
+production VAD inference. The nested `repository_check` repository could not be inspected. These
+are explicit limitations, not assumed passes.
