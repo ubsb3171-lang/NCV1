@@ -265,9 +265,7 @@ describe('MarkdownRenderer', () => {
     expect(container.querySelector('.table-scroll table')?.textContent).toContain('42');
     expect(container.querySelector('.table-scroll')?.getAttribute('role')).toBe('region');
     expect(container.querySelector('.table-scroll')?.getAttribute('tabindex')).toBe('0');
-    expect(container.querySelector('.table-copy-button')?.getAttribute('aria-label')).toBe(
-      'Copy table',
-    );
+    expect(container.querySelector('.table-copy-button')).toBeNull();
   });
 
   it('renders Myanmar table cells as a bordered Markdown table', () => {
@@ -353,32 +351,6 @@ describe('MarkdownRenderer', () => {
       expect(writeText).toHaveBeenCalledWith('const answer = 42;');
       await fireEvent.keyDown(button!, { key: 'Enter' });
       await waitFor(() => expect(writeText).toHaveBeenCalledTimes(2));
-    } finally {
-      if (previousClipboard) {
-        Object.defineProperty(navigator, 'clipboard', previousClipboard);
-      } else {
-        Reflect.deleteProperty(navigator, 'clipboard');
-      }
-    }
-  });
-
-  it('copies table rows as tab-separated text', async () => {
-    const previousClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
-    const writeText = vi.fn().mockResolvedValue(undefined);
-    try {
-      Object.defineProperty(navigator, 'clipboard', {
-        configurable: true,
-        value: { writeText },
-      });
-      const { container } = renderComponent(MarkdownRenderer, {
-        content: ['| Name | Qty |', '| --- | --- |', '| Tea | 2 |'].join('\n'),
-      });
-      const button = container.querySelector<HTMLButtonElement>('.table-copy-button');
-
-      await fireEvent.click(button!);
-      await waitFor(() => expect(button?.textContent).toBe('Copied'));
-
-      expect(writeText).toHaveBeenCalledWith('Name\tQty\nTea\t2');
     } finally {
       if (previousClipboard) {
         Object.defineProperty(navigator, 'clipboard', previousClipboard);

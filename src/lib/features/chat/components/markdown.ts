@@ -177,7 +177,7 @@ function createParser(mathParts: Map<string, MathPlaceholder>): Marked {
               `<tr>${row.map((cell) => `<td>${this.parser.parseInline(cell.tokens)}</td>`).join('')}</tr>`,
           )
           .join('');
-        return `<div class="table-wrap"><div class="table-toolbar"><button class="table-copy-button gesture-hoverable" type="button" aria-label="Copy table">Copy</button></div><div class="table-scroll" role="region" aria-label="Scrollable table" tabindex="0"><table><thead><tr>${headings}</tr></thead><tbody>${body}</tbody></table></div></div>`;
+        return `<div class="table-wrap"><div class="table-scroll" role="region" aria-label="Scrollable table" tabindex="0"><table><thead><tr>${headings}</tr></thead><tbody>${body}</tbody></table></div></div>`;
       },
       image({ href, text }) {
         const alt = escapeHtml(text || 'Image');

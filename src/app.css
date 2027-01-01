@@ -73,7 +73,7 @@ body {
   overflow: hidden;
   font-family: var(--font-ui);
   /* Prevent accidental text selection across the whole app chrome.
-     Chat message text re-enables it via user-select: text on .markdown-content / .user-text. */
+     Chat message text re-enables it via user-select: text on .markdown-body / .user-text. */
   user-select: none;
   -webkit-user-select: none;
 }

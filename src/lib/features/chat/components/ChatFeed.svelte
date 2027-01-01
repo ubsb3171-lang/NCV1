@@ -649,6 +649,23 @@
     border-radius: 0 4px 4px 0;
   }
 
+  .terminal-feed .assistant-msg,
+  .terminal-feed .assistant-msg :not(button, button *, [role='button'], [role='button'] *),
+  .terminal-feed .user-msg,
+  .terminal-feed .user-msg * {
+    user-select: text;
+    -webkit-user-select: text;
+  }
+  :global(html[data-pointer-source='mouse']) .terminal-feed .assistant-msg,
+  :global(html[data-pointer-source='mouse'])
+    .terminal-feed
+    .assistant-msg
+    :not(button, button *, a, a *, summary, summary *, [role='button'], [role='button'] *),
+  :global(html[data-pointer-source='mouse']) .terminal-feed .user-msg,
+  :global(html[data-pointer-source='mouse']) .terminal-feed .user-msg * {
+    cursor: text !important;
+  }
+
   .response-notice {
     margin: 6px 0 0;
   }

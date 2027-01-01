@@ -24,12 +24,10 @@
 
   async function copyRenderedText(button: HTMLButtonElement) {
     const code = button.closest('.code-block')?.querySelector('pre code');
-    const table = button.closest('.table-wrap')?.querySelector('table');
-    const text = code?.textContent ?? (table ? getTableText(table) : null);
-    if (text === null) return;
+    if (!code) return;
 
     try {
-      await navigator.clipboard.writeText(text);
+      await navigator.clipboard.writeText(code.textContent ?? '');
       button.textContent = 'Copied';
     } catch {
       button.textContent = 'Copy failed';
@@ -37,12 +35,6 @@
     window.setTimeout(() => {
       if (button.isConnected) button.textContent = 'Copy';
     }, 1200);
-  }
-
-  function getTableText(table: HTMLTableElement): string {
-    return Array.from(table.rows, (row) =>
-      Array.from(row.cells, (cell) => cell.textContent ?? '').join('\t'),
-    ).join('\n');
   }
 
   function handleRenderedClick(event: MouseEvent) {
@@ -57,14 +49,14 @@
       void openExternalLink(url);
       return;
     }
-    const button = target.closest<HTMLButtonElement>('.code-copy-button, .table-copy-button');
+    const button = target.closest<HTMLButtonElement>('.code-copy-button');
     if (button) void copyRenderedText(button);
   }
 
   function handleRenderedKeydown(event: KeyboardEvent) {
     const target = event.target;
     if (!(target instanceof Element)) return;
-    const button = target.closest<HTMLButtonElement>('.code-copy-button, .table-copy-button');
+    const button = target.closest<HTMLButtonElement>('.code-copy-button');
     if (!button || (event.key !== 'Enter' && event.key !== ' ')) return;
     event.preventDefault();
     void copyRenderedText(button);
@@ -95,6 +87,22 @@
     word-break: break-word;
     font-size: 0.9rem;
     letter-spacing: 0;
+    user-select: text;
+    -webkit-user-select: text;
+  }
+  .markdown-body :global(:not(button, button *, [role='button'], [role='button'] *)) {
+    user-select: text;
+    -webkit-user-select: text;
+  }
+  :global(html[data-pointer-source='mouse']) .markdown-body {
+    cursor: text !important;
+  }
+  :global(html[data-pointer-source='mouse'])
+    .markdown-body
+    :global(
+      :not(button, button *, a, a *, summary, summary *, [role='button'], [role='button'] *)
+    ) {
+    cursor: text !important;
   }
 
   /* Paragraphs */
@@ -239,41 +247,8 @@
 
   /* Tables */
   .markdown-body :global(.table-wrap) {
-    position: relative;
     max-width: 100%;
     margin-block: 8px;
-  }
-  .markdown-body :global(.table-toolbar) {
-    position: absolute;
-    inset-block-start: 0;
-    inset-inline-end: 0;
-    z-index: 1;
-  }
-  .markdown-body :global(.table-copy-button) {
-    padding: 2px 6px;
-    border: 1px solid transparent;
-    border-radius: 3px;
-    background: transparent;
-    color: rgba(200, 238, 255, 0.76);
-    font: inherit;
-    cursor: pointer;
-    opacity: 0;
-  }
-  .markdown-body :global(.table-copy-button:focus-visible) {
-    outline: 1px solid #00f3ff;
-    outline-offset: 2px;
-    opacity: 1;
-  }
-  :global(html:not([data-pointer-source='gesture']))
-    .markdown-body
-    :global(.table-wrap:hover .table-copy-button),
-  .markdown-body :global(.table-copy-button[data-gesture-hover]) {
-    border-color: rgba(0, 243, 255, 0.35);
-    color: #00f3ff;
-    opacity: 1;
-  }
-  :global(html[data-pointer-source='gesture']) .markdown-body :global(.table-copy-button) {
-    opacity: 1;
   }
   .markdown-body :global(.table-scroll) {
     max-width: 100%;
