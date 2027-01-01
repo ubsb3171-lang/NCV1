@@ -11,7 +11,8 @@ describe('VoiceSettingsStore', () => {
     const store = new VoiceSettingsStore();
     expect(store.sttMode).toBe('live');
     expect(store.allowCloudStt).toBe(true);
-    expect(store.captureFloorEnabled).toBe(false);
+    expect(store.captureFloorEnabled).toBe(true);
+    expect(store.captureFloorAuto).toBe(true);
     expect(store.speakerIdEnabled).toBe(false);
   });
 
@@ -82,9 +83,39 @@ describe('VoiceSettingsStore', () => {
       }),
     );
     const store = new VoiceSettingsStore();
-    expect(store.captureFloorEnabled).toBe(false);
+    expect(store.captureFloorEnabled).toBe(true);
     expect(store.captureFloorDb).toBe(-70);
     expect(store.autoGainControl).toBe(true);
+  });
+
+  it('migrates a legacy Capture Floor off default to Adaptive on', () => {
+    localStorage.setItem(
+      VOICE_SETTINGS_STORAGE_KEY,
+      JSON.stringify({ captureFloorEnabled: false, captureFloorAuto: true }),
+    );
+    const restored = new VoiceSettingsStore();
+    expect(restored.captureFloorEnabled).toBe(true);
+    expect(restored.captureFloorAuto).toBe(true);
+
+    restored.setCaptureFloorEnabled(false);
+    expect(new VoiceSettingsStore().captureFloorEnabled).toBe(false);
+  });
+
+  it('preserves new-schema Capture Floor off and defaults corrupt storage to Adaptive on', () => {
+    localStorage.setItem(
+      VOICE_SETTINGS_STORAGE_KEY,
+      JSON.stringify({
+        captureFloorSchema: 1,
+        captureFloorEnabled: false,
+        captureFloorAuto: true,
+      }),
+    );
+    expect(new VoiceSettingsStore().captureFloorEnabled).toBe(false);
+
+    localStorage.setItem(VOICE_SETTINGS_STORAGE_KEY, '{not json');
+    const restored = new VoiceSettingsStore();
+    expect(restored.captureFloorEnabled).toBe(true);
+    expect(restored.captureFloorAuto).toBe(true);
   });
 
   it('invalidates and disables calibrated floors when microphone settings change', () => {
