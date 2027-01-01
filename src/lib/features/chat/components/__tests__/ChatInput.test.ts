@@ -55,6 +55,34 @@ describe('ChatInput', () => {
     expect(textarea?.value).toBe('draft while waiting');
   });
 
+  it('keeps Shift+Enter available for new lines and allows textarea scrolling', () => {
+    const onSend = vi.fn();
+    const { container } = render(ChatInput, {
+      inputValue: 'first line',
+      isLoading: false,
+      onSend,
+      onInputChange: vi.fn(),
+      onStop: vi.fn(),
+      onOpenPaste: vi.fn(),
+    });
+
+    const textarea = container.querySelector<HTMLTextAreaElement>(
+      '.composer-controls > textarea:not(.compact-mirror)',
+    );
+    expect(textarea).not.toBeNull();
+
+    const shiftEnter = new KeyboardEvent('keydown', {
+      bubbles: true,
+      cancelable: true,
+      key: 'Enter',
+      shiftKey: true,
+    });
+    textarea!.dispatchEvent(shiftEnter);
+
+    expect(shiftEnter.defaultPrevented).toBe(false);
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
   it('returns focus to the textarea after clicking Send', async () => {
     const onSend = vi.fn();
     const { container } = render(ChatInput, {

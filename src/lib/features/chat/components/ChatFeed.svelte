@@ -24,6 +24,7 @@
   let userScrolledUp = $state(false);
   // index of message whose copy button was just pressed (for ✓ flash)
   let copiedIdx = $state<number | null>(null);
+  let responseFeedback = $state<Record<number, 'positive' | 'negative'>>({});
   let lastScrollRequest = 0;
   let thinkingClock = $state(Date.now());
 
@@ -206,6 +207,16 @@
       /* clipboard may not be available */
     }
   }
+
+  function toggleResponseFeedback(index: number, feedback: 'positive' | 'negative') {
+    const nextFeedback = { ...responseFeedback };
+    if (nextFeedback[index] === feedback) {
+      delete nextFeedback[index];
+    } else {
+      nextFeedback[index] = feedback;
+    }
+    responseFeedback = nextFeedback;
+  }
 </script>
 
 <!-- Wrapper needed for scroll-to-bottom button positioning -->
@@ -293,9 +304,9 @@
               </details>
             {/if}
           </div>
-          <div class="msg-actions" class:loading={isLoading} aria-hidden={isLoading}>
+          <div class="msg-actions assistant-actions" class:loading={isLoading}>
             <button
-              class="action-btn gesture-hoverable"
+              class="action-btn icon-action gesture-hoverable"
               class:copied={copiedIdx === i}
               disabled={isLoading}
               onclick={() => copyText(msg.text, i)}
@@ -313,24 +324,61 @@
                   /></svg
                 >
               {/if}
-              Copy
             </button>
-            <button
-              class="action-btn ghost read-aloud-action"
-              type="button"
-              disabled
-              title="Read aloud (coming soon)"
-              aria-label="Read aloud (coming soon)"
-            >
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
-                ><path d="M4 10v4h4l5 4V6l-5 4H4z" /><path
-                  d="M16 9a5 5 0 010 6m2-9a9 9 0 010 12"
-                /></svg
+            <span class="action-tooltip-wrapper" title="Read aloud (coming soon)">
+              <button
+                class="action-btn ghost icon-action read-aloud-action"
+                type="button"
+                disabled
+                aria-label="Read aloud (coming soon)"
               >
-              Read aloud
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                  ><path d="M4 10v4h4l5 4V6l-5 4H4z" /><path
+                    d="M16 9a5 5 0 010 6m2-9a9 9 0 010 12"
+                  /></svg
+                >
+              </button>
+            </span>
+            <button
+              class="action-btn ghost icon-action gesture-hoverable"
+              class:feedback-selected={responseFeedback[i] === 'positive'}
+              disabled={isLoading}
+              onclick={() => toggleResponseFeedback(i, 'positive')}
+              title={responseFeedback[i] === 'positive' ? 'Remove positive feedback' : 'Helpful'}
+              aria-label="Helpful"
+              aria-pressed={responseFeedback[i] === 'positive'}
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                <path
+                  d="M7 10v12M15 5.9 14 10h5.83a2 2 0 0 1 1.94 2.5l-2.33 8A2 2 0 0 1 17.5 22H7V10l4.5-8a3.5 3.5 0 0 1 3.5 3.9Z"
+                />
+              </svg>
             </button>
             <button
-              class="action-btn ghost gesture-hoverable"
+              class="action-btn ghost icon-action gesture-hoverable"
+              class:feedback-selected={responseFeedback[i] === 'negative'}
+              disabled={isLoading}
+              onclick={() => toggleResponseFeedback(i, 'negative')}
+              title={responseFeedback[i] === 'negative'
+                ? 'Remove negative feedback'
+                : 'Not helpful'}
+              aria-label="Not helpful"
+              aria-pressed={responseFeedback[i] === 'negative'}
+            >
+              <svg
+                class="thumb-down"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.8"
+              >
+                <path
+                  d="M7 10v12M15 5.9 14 10h5.83a2 2 0 0 1 1.94 2.5l-2.33 8A2 2 0 0 1 17.5 22H7V10l4.5-8a3.5 3.5 0 0 1 3.5 3.9Z"
+                />
+              </svg>
+            </button>
+            <button
+              class="action-btn ghost icon-action gesture-hoverable"
               disabled={isLoading || !isLatestAssistant(i)}
               onclick={() => void chatState.retryLastAnswer()}
               title="Retry"
@@ -341,10 +389,12 @@
                   d="M20.49 9A9 9 0 005.64 5.64L1 10M23 14l-4.64 4.36A9 9 0 013.51 15"
                 /></svg
               >
-              Retry
             </button>
             {#if msg.timestamp !== undefined}
-              <time class="message-time" datetime={new Date(msg.timestamp).toISOString()}>
+              <time
+                class="message-time timestamp-on-hover"
+                datetime={new Date(msg.timestamp).toISOString()}
+              >
                 {getTimeLabel(msg.timestamp)}
               </time>
             {/if}
@@ -811,14 +861,21 @@
     align-items: center;
     gap: 4px;
     padding-inline-start: 12px;
-    height: 24px;
-    flex: 0 0 24px;
+    height: 28px;
+    flex: 0 0 28px;
     opacity: 0;
     pointer-events: none;
     transition: opacity 0.12s ease;
   }
   .msg-actions.loading {
     visibility: hidden;
+  }
+  .assistant-actions {
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .assistant-actions.loading {
+    visibility: visible;
   }
   .msg-block:hover > .msg-actions,
   .msg-block:focus-within > .msg-actions {
@@ -846,6 +903,20 @@
     white-space: nowrap;
     user-select: none;
     -webkit-user-select: none;
+  }
+  .assistant-actions .timestamp-on-hover {
+    opacity: 0;
+    transition: opacity 0.12s ease;
+  }
+  .msg-block:hover > .assistant-actions .timestamp-on-hover {
+    opacity: 1;
+  }
+  :global(
+    html[data-pointer-source='gesture']
+      .assistant-actions:has(.action-btn[data-gesture-hover])
+      .timestamp-on-hover
+  ) {
+    opacity: 1;
   }
 
   .action-btn {
@@ -879,6 +950,28 @@
     width: 11px;
     height: 11px;
     flex-shrink: 0;
+  }
+  .assistant-actions .icon-action {
+    width: 28px;
+    height: 28px;
+    justify-content: center;
+    padding: 5px;
+    gap: 0;
+    border-radius: 6px;
+  }
+  .assistant-actions .icon-action svg {
+    width: 16px;
+    height: 16px;
+  }
+  .action-tooltip-wrapper {
+    display: inline-flex;
+  }
+  .assistant-actions .feedback-selected {
+    color: #00f3ff;
+    background: rgba(0, 243, 255, 0.1);
+  }
+  .thumb-down {
+    transform: rotate(180deg);
   }
   :global(html:not([data-pointer-source='gesture'])) .action-btn:hover:not(:disabled),
   .action-btn:global([data-gesture-hover]):not(:disabled) {

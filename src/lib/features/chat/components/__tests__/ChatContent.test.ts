@@ -24,7 +24,7 @@ describe('ChatContent interaction behavior', () => {
     chatState.isLoading = previousLoading;
   });
 
-  it('routes wheel input over the composer to the conversation at scroll boundaries', () => {
+  it('keeps wheel scrolling in an overflowing textarea and hands off at its boundary', () => {
     const { container } = render(ChatContent);
     const feed = container.querySelector<HTMLElement>('.terminal-feed');
     const composer = container.querySelector<HTMLElement>('.composer');
@@ -50,6 +50,17 @@ describe('ChatContent interaction behavior', () => {
 
     Object.defineProperty(textarea!, 'clientHeight', { configurable: true, value: 100 });
     Object.defineProperty(textarea!, 'scrollHeight', { configurable: true, value: 200 });
+    textarea!.scrollTop = 50;
+    const textareaWheel = new WheelEvent('wheel', {
+      bubbles: true,
+      cancelable: true,
+      deltaY: 20,
+      deltaMode: WheelEvent.DOM_DELTA_PIXEL,
+    });
+    textarea!.dispatchEvent(textareaWheel);
+    expect(textareaWheel.defaultPrevented).toBe(false);
+    expect(feed!.scrollTop).toBe(80);
+
     textarea!.scrollTop = 100;
     const textareaEdgeWheel = new WheelEvent('wheel', {
       bubbles: true,
