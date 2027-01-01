@@ -69,7 +69,7 @@ remain local until an authenticated push and public-ref verification succeed.
 - Q6 base `7746f3d…` is public as `feat/stt-fallback-chain`. Its settings work is committed locally
   as `ca6976f…` on `review/q6-default-capture-ear`, not public.
 - H1–H3 are committed locally as `chore/chat-hardening` at `914697f…`, not public.
-- The handoff is not yet committed or public.
+- The handoff is committed locally on `review/engineering-handoff`, not public.
 
 The GitHub CLI was not authenticated (`gh auth login` is not configured). Public state was instead
 verified using anonymous GitHub REST API calls and `git ls-remote`; no credentials were requested
@@ -245,7 +245,8 @@ recordings and the required acceptance evidence exist.
 ## 8. Review branches and definition of done
 
 The prepared branches are `chore/chat-hardening` (`914697f…`), `review/q3-d1-wip`
-(`58dd13e…`), and `review/q6-default-capture-ear` (`ca6976f…`). They are **local only** until
+(`58dd13e…`), `review/q6-default-capture-ear` (`ca6976f…`), and
+`review/engineering-handoff` (local documentation branch). They are **local only** until
 authenticated pushes are verified against GitHub’s public branch API. An initial Git push failed
 with a connection reset; `gh auth status` reports no authenticated session. Public main remains
 `6d0ba2c8ed55074b494b63e4fa462c3ae1d66309`.
