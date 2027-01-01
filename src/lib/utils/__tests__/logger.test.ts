@@ -25,8 +25,32 @@ vi.mock('$lib/config/config', () => ({
   },
 }));
 
+const sensitiveValues = [
+  'Bearer fake-bearer-token',
+  'AIzaFakeApiKeyValue',
+  'password=fake-password',
+  'Authorization: Bearer fake-auth-token',
+  'Cookie: session=fake-cookie',
+  'https://example.invalid/?token=query-secret&api_key=query-key',
+  'nested-cause-secret',
+];
+
 import { logger } from '$lib/utils/logger';
 import { APP_CONFIG } from '$lib/config/config';
+
+function capturedConsoleOutput(): string {
+  const diagnostics = vi
+    .mocked(console.debug)
+    .mock.calls.flatMap(([label, fields]) => [
+      String(label),
+      ...(fields && typeof fields === 'object' ? Object.values(fields).map(String) : []),
+    ]);
+  return [
+    ...vi.mocked(console.error).mock.calls.flat().map(String),
+    ...diagnostics,
+    ...logMocks.writeTauriError.mock.calls.flat().map(String),
+  ].join('\n');
+}
 
 describe('logger', () => {
   beforeEach(() => {
@@ -40,6 +64,7 @@ describe('logger', () => {
 
   afterEach(() => {
     delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+    vi.unstubAllEnvs();
     vi.restoreAllMocks();
   });
 
@@ -55,8 +80,10 @@ describe('logger', () => {
     });
 
     it('should log only a generic safe error marker to the console', () => {
+      vi.stubEnv('DEV', false);
       logger.error('error msg');
       expect(console.error).toHaveBeenCalledWith('[ERROR] Application error');
+      expect(console.debug).not.toHaveBeenCalled();
     });
 
     it('should NOT call console.debug when level is info', () => {
@@ -77,6 +104,72 @@ describe('logger', () => {
       expect(logMocks.writeTauriError).not.toHaveBeenCalledWith(
         expect.stringContaining('Transcript'),
       );
+    });
+
+    it('emits only allowlisted diagnostics in DEV and omits messages and nested causes', () => {
+      vi.stubEnv('DEV', true);
+      (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+      const error = new TypeError(sensitiveValues.join(' '), {
+        cause: new Error('nested-cause-secret'),
+      });
+
+      logger.error(sensitiveValues.join(' '), error);
+
+      expect(console.error).toHaveBeenCalledWith('[ERROR] Application error');
+      expect(console.debug).toHaveBeenCalledWith('[DEV] Application error', {
+        code: 'E_FRONTEND_ERROR',
+        source: 'app',
+        type: 'TypeError',
+      });
+      expect(logMocks.writeTauriError).toHaveBeenCalledExactlyOnceWith('E_FRONTEND_ERROR|app');
+      const captured = capturedConsoleOutput();
+      for (const secret of sensitiveValues) expect(captured).not.toContain(secret);
+    });
+
+    it('emits no additional production diagnostics for sensitive error values', () => {
+      vi.stubEnv('DEV', false);
+      (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+      const error = new Error(sensitiveValues.join(' '), {
+        cause: new Error('nested-cause-secret'),
+      });
+
+      logger.error(sensitiveValues.join(' '), error);
+
+      expect(console.error).toHaveBeenCalledExactlyOnceWith('[ERROR] Application error');
+      expect(console.debug).not.toHaveBeenCalled();
+      expect(logMocks.writeTauriError).toHaveBeenCalledExactlyOnceWith('E_FRONTEND_ERROR|app');
+      const captured = capturedConsoleOutput();
+      for (const secret of sensitiveValues) expect(captured).not.toContain(secret);
+    });
+
+    it('does not read a custom Error name accessor', () => {
+      vi.stubEnv('DEV', true);
+      const error = new Error('private');
+      Object.defineProperty(error, 'name', {
+        get: () => 'Bearer secret-name-value',
+      });
+
+      logger.error('private callsite', error);
+
+      expect(console.debug).toHaveBeenCalledWith('[DEV] Application error', {
+        code: 'E_FRONTEND_ERROR',
+        source: 'app',
+        type: 'Error',
+      });
+      expect(capturedConsoleOutput()).not.toContain('secret-name-value');
+    });
+
+    it('reports the same Error object only once', () => {
+      vi.stubEnv('DEV', true);
+      (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+      const error = new Error('private');
+
+      logger.error('first observation', error);
+      logger.error('second observation', error);
+
+      expect(console.error).toHaveBeenCalledTimes(2);
+      expect(logMocks.writeTauriError).toHaveBeenCalledExactlyOnceWith('E_FRONTEND_ERROR|app');
+      expect(console.debug).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -105,6 +198,7 @@ describe('logger', () => {
     });
 
     it('should only show errors when level is error', () => {
+      vi.stubEnv('DEV', true);
       (APP_CONFIG as { logLevel: string }).logLevel = 'error';
 
       logger.debug('nope');
@@ -112,7 +206,10 @@ describe('logger', () => {
       logger.warn('nope');
       logger.error('yes');
 
-      expect(console.debug).not.toHaveBeenCalled();
+      expect(console.debug).toHaveBeenCalledWith('[DEV] Application error', {
+        code: 'E_FRONTEND_ERROR',
+        source: 'app',
+      });
       expect(console.info).not.toHaveBeenCalled();
       expect(console.warn).not.toHaveBeenCalled();
       expect(console.error).toHaveBeenCalledTimes(1);

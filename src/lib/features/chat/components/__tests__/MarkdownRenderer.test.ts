@@ -33,6 +33,97 @@ describe('MarkdownRenderer', () => {
     expect(container.querySelector('img')?.hasAttribute('onerror')).toBe(false);
   });
 
+  it('removes nested SVG elements, animation elements, and dangerous xlink URLs', () => {
+    const container = render(
+      [
+        '<svg onload="alert(1)">',
+        '<g onmouseover="alert(2)"><foreignObject><img src=x onerror="alert(3)"></foreignObject></g>',
+        '<animate attributeName="href" values="javascript:alert(4)"></animate>',
+        '<set attributeName="href" to="javascript:alert(5)"></set>',
+        '<a xlink:href="javascript:alert(6)"><text onclick="alert(7)">unsafe</text></a>',
+        '<script>alert(8)</script>',
+        '</svg>',
+      ].join('\n'),
+    );
+
+    expect(container.querySelector('script, foreignObject, animate, set')).toBeNull();
+    expect(container.querySelectorAll('[xlink\\:href]')).toHaveLength(0);
+    expect(
+      Array.from(container.querySelectorAll('*')).some((element) =>
+        Array.from(element.attributes).some((attribute) => /^on/i.test(attribute.name)),
+      ),
+    ).toBe(false);
+    expect(container.querySelector('a')?.getAttribute('href')).toBeNull();
+    expect(container.textContent).toContain('unsafe');
+  });
+
+  it.each(['onerror', 'onload', 'onclick', 'onmouseover', 'onfocus', 'onanimationstart'])(
+    'removes %s event-handler attributes from rendered HTML',
+    (eventAttribute) => {
+      const container = render(
+        `<div ${eventAttribute}="alert(1)"><img src="https://example.com/image.png" ${eventAttribute}="alert(2)"><a href="https://example.com" ${eventAttribute}="alert(3)">safe</a></div>`,
+      );
+
+      expect(container.querySelectorAll(`[${eventAttribute}]`)).toHaveLength(0);
+      expect(container.querySelector('a')?.textContent).toContain('safe');
+    },
+  );
+
+  it.each([
+    'javascript:alert(1)',
+    'JaVaScRiPt:alert(1)',
+    'javascript&#58;alert(1)',
+    'java&#x09;script:alert(1)',
+    'java\nscript:alert(1)',
+    ' javascript:alert(1) ',
+    'data:text/html,<script>alert(1)</script>',
+    'vbscript:msgbox(1)',
+    'ftp://example.com/file',
+  ])('removes unsafe or unapproved raw HTML href value %s', (href) => {
+    const container = render(`<a href="${href}">link</a>`);
+    const link = container.querySelector('a');
+
+    expect(link?.getAttribute('href')).toBeNull();
+    expect(link?.getAttribute('target')).toBe('_blank');
+  });
+
+  it('removes obfuscated unsafe Markdown links and dangerous data URL images', () => {
+    const container = render(
+      [
+        '[mixed](JaVaScRiPt:alert(1))',
+        '[entity](javascript&#58;alert(2))',
+        '[control](java%0Ascript:alert(3))',
+        '![unsafe](data:text/html;base64,PHNjcmlwdD4=)',
+      ].join('\n\n'),
+    );
+
+    for (const link of container.querySelectorAll('a')) {
+      expect(link.getAttribute('href')).toBeNull();
+    }
+    expect(container.querySelector('img')).toBeNull();
+  });
+
+  it('neutralizes malformed and nested dangerous HTML while preserving normal Markdown', () => {
+    const container = render(
+      [
+        '# Safe heading',
+        '',
+        '<div onclick="alert(1)"><form><iframe src="javascript:alert(2)"><object data="data:text/html,bad">',
+        '<img src=x onerror="alert(3)"><script>nested-secret()</script>',
+        '</object></iframe></form>',
+        '',
+        '<a href="https://example.com" onmouseover="alert(4)">safe link</a>',
+      ].join('\n'),
+    );
+
+    expect(container.querySelector('h1')?.textContent).toBe('Safe heading');
+    expect(container.querySelector('script, form, iframe, object')).toBeNull();
+    expect(container.querySelectorAll('[onclick], [onerror], [onmouseover]')).toHaveLength(0);
+    expect(container.querySelector('a')?.getAttribute('href')).toBe('https://example.com');
+    expect(container.querySelector('a')?.textContent).toContain('safe link');
+    expect(container.textContent).not.toContain('nested-secret()');
+  });
+
   it('blocks javascript links', () => {
     const container = render('[unsafe](javascript:alert(1))');
     const link = container.querySelector('a');
@@ -58,6 +149,31 @@ describe('MarkdownRenderer', () => {
     expect(getAllowedExternalUrl('tel:+15551234567')).toBeNull();
     expect(getAllowedExternalUrl('javascript:alert(1)')).toBeNull();
     expect(getAllowedExternalUrl('not a URL')).toBeNull();
+  });
+
+  it.each([
+    ['https', '[safe](https://example.com/path)', 'https://example.com/path'],
+    ['http', '[safe](http://example.com/path)', 'http://example.com/path'],
+    ['mailto', '[safe](mailto:hello@example.com)', 'mailto:hello@example.com'],
+  ])('preserves %s links for the restricted Tauri opener', async (_protocol, content, url) => {
+    vi.mocked(isTauri).mockReturnValue(true);
+    vi.mocked(openUrl).mockResolvedValue(undefined);
+    const { container } = renderComponent(MarkdownRenderer, { content });
+    const link = container.querySelector<HTMLAnchorElement>('a[href]');
+
+    expect(link?.getAttribute('href')).toBe(url);
+    await fireEvent.click(link!);
+    await waitFor(() => expect(openUrl).toHaveBeenCalledWith(url));
+  });
+
+  it('does not pass dangerous URLs to the Tauri opener', async () => {
+    vi.mocked(isTauri).mockReturnValue(true);
+    const { container } = renderComponent(MarkdownRenderer, {
+      content: '[unsafe](javascript:alert(1))',
+    });
+
+    expect(container.querySelector('a[href]')).toBeNull();
+    expect(openUrl).not.toHaveBeenCalled();
   });
 
   it('preserves normal markdown and secures links', () => {
@@ -192,6 +308,26 @@ describe('MarkdownRenderer', () => {
     );
   });
 
+  it('sanitizes hostile HTML after aligned-table normalization', () => {
+    const container = render(
+      [
+        'Name    Value',
+        '1 <img src=x onerror="alert(1)">    <a href="javascript:alert(2)" onclick="alert(3)">bad</a>',
+        '2 <svg onload="alert(4)"><animate attributeName="href"></animate></svg>    normal',
+      ].join('\n'),
+    );
+    const table = container.querySelector('.table-scroll table');
+
+    expect(table).not.toBeNull();
+    expect(table?.querySelectorAll('tbody tr')).toHaveLength(2);
+    expect(container.querySelector('animate')).toBeNull();
+    expect(container.querySelector('a[href]')).toBeNull();
+    expect(container.querySelectorAll('[onerror], [onclick], [onload]')).toHaveLength(0);
+    expect(container.querySelector('img')?.getAttribute('src')).toBe('x');
+    expect(table?.textContent).toContain('bad');
+    expect(table?.textContent).toContain('normal');
+  });
+
   it('copies code block content from its rendered control', async () => {
     const previousClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
     const writeText = vi.fn().mockResolvedValue(undefined);
@@ -302,6 +438,26 @@ describe('MarkdownRenderer', () => {
 
     expect(container.querySelector('.katex')).not.toBeNull();
     expect(container.querySelector('a[href^="javascript:"]')).toBeNull();
+  });
+
+  it('does not create active HTML or URL elements from hostile KaTeX commands', () => {
+    const container = render(
+      [
+        '$\\href{javascript:alert(1)}{unsafe}$',
+        '',
+        '$\\htmlClass{onload=alert(2)}{unsafe}$',
+        '',
+        '$\\includegraphics{https://example.com/attacker.svg}$',
+      ].join('\n'),
+    );
+
+    expect(container.querySelectorAll('.katex')).toHaveLength(3);
+    expect(container.querySelector('a[href], img, svg, iframe')).toBeNull();
+    expect(
+      Array.from(container.querySelectorAll('*')).some((element) =>
+        Array.from(element.attributes).some((attribute) => /^on/i.test(attribute.name)),
+      ),
+    ).toBe(false);
   });
 
   it('keeps the streaming cursor inline and hides unfinished Markdown syntax', () => {
