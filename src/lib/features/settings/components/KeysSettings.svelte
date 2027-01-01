@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import { getApiKey, saveApiKey, testApiKey } from '$lib/features/chat/services/geminiService';
+  import { getChatErrorMessage } from '$lib/features/chat/messages';
 
   const MASKED_API_KEY = '••••••••••••••••';
 
@@ -8,6 +9,11 @@
   let hasExistingKey = $state(false);
   let connectionStatus = $state('');
   let isTestingConnection = $state(false);
+  let statusTimer: ReturnType<typeof setTimeout> | undefined;
+
+  onDestroy(() => {
+    if (statusTimer !== undefined) clearTimeout(statusTimer);
+  });
 
   onMount(async () => {
     const existing = await getApiKey();
@@ -18,33 +24,48 @@
   });
 
   async function handleSave() {
+    if (statusTimer !== undefined) {
+      clearTimeout(statusTimer);
+      statusTimer = undefined;
+    }
+
     if (apiKey === MASKED_API_KEY) {
       connectionStatus = 'No changes made.';
-      setTimeout(() => (connectionStatus = ''), 3000);
+      statusTimer = setTimeout(() => {
+        connectionStatus = '';
+        statusTimer = undefined;
+      }, 3000);
       return;
     }
 
     if (!apiKey.trim()) {
-      connectionStatus = '✗ Please enter an API key.';
-      setTimeout(() => (connectionStatus = ''), 4000);
+      connectionStatus = `✗ ${getChatErrorMessage(new Error('API key is missing')).message}`;
       return;
     }
 
     isTestingConnection = true;
     connectionStatus = 'Connecting...';
 
-    const { valid, error } = await testApiKey(apiKey);
-    if (valid) {
+    try {
+      const { valid, error } = await testApiKey(apiKey);
+      if (!valid) {
+        connectionStatus = `✗ ${getChatErrorMessage(error ?? 'Invalid API key').message}`;
+        return;
+      }
+
       await saveApiKey(apiKey.trim());
       hasExistingKey = true;
       connectionStatus = '✓ Connected & saved securely';
       apiKey = MASKED_API_KEY;
-    } else {
-      connectionStatus = `✗ ${error ?? 'Invalid API Key. Please check and try again.'}`;
+      statusTimer = setTimeout(() => {
+        connectionStatus = '';
+        statusTimer = undefined;
+      }, 6000);
+    } catch (error) {
+      connectionStatus = `✗ ${getChatErrorMessage(error).message}`;
+    } finally {
+      isTestingConnection = false;
     }
-
-    isTestingConnection = false;
-    setTimeout(() => (connectionStatus = ''), 6000);
   }
 
   function handleApiKeyFocus() {

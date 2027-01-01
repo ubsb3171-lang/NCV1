@@ -1,12 +1,37 @@
 <!-- src/lib/components/chat/ChatInput.svelte -->
 <script lang="ts">
-  import { tick } from 'svelte';
+  import { onMount, tick } from 'svelte';
+  import { convertZawgyiLines } from '$lib/features/chat/zawgyi';
 
-  let { inputValue, isLoading, onSend, onInputChange } = $props<{
+  type PasteAttachment = { id: number; text: string; originalText?: string };
+  type DraftLoadRequest = { revision: number; pastes: string[] };
+  type ConversionNotice =
+    | { kind: 'typed'; originalText: string; convertedText: string }
+    | { kind: 'inline'; originalText: string; convertedText: string; start: number }
+    | { kind: 'attachment'; attachmentId: number; originalText: string };
+
+  let {
+    inputValue,
+    isLoading,
+    isEditing = false,
+    draftLoad = null,
+    onSend,
+    onInputChange,
+    onDraftChange = () => {},
+    onCancelEdit = () => {},
+    onStop,
+    onOpenPaste,
+  } = $props<{
     inputValue: string;
     isLoading: boolean;
-    onSend: (pastedText: string | null) => void;
+    isEditing?: boolean;
+    draftLoad?: DraftLoadRequest | null;
+    onSend: (typedText: string, pastedTexts: string[]) => void;
     onInputChange: (value: string) => void;
+    onDraftChange?: (typedText: string, pastedTexts: string[]) => void;
+    onCancelEdit?: () => void;
+    onStop: () => void;
+    onOpenPaste: (text: string) => void;
   }>();
 
   let textarea = $state<HTMLTextAreaElement | null>(null);
@@ -14,9 +39,17 @@
   let compactWidthMarker = $state<HTMLSpanElement | null>(null);
   let composerControls = $state<HTMLDivElement | null>(null);
   let footerRight = $state<HTMLDivElement | null>(null);
-  let pastedAttachments = $state<Array<{ id: number; text: string }>>([]);
-  let editingPasteId = $state<number | null>(null);
+  let pastedAttachments = $state<PasteAttachment[]>([]);
+  let conversionNotice = $state<ConversionNotice | null>(null);
+  let typedUnicodeText = $state('');
+  let pasteEditUndo: {
+    attachment: PasteAttachment;
+    index: number;
+    previousInputValue: string;
+    previousConversionNotice: ConversionNotice | null;
+  } | null = null;
   let nextPasteId = 0;
+  let appliedDraftRevision = 0;
   let isExpanded = $state(false);
   let textareaHeight = $state(24);
   let resizeRequestId = 0;
@@ -26,6 +59,29 @@
   const LARGE_PASTE_MIN_LINES = 5;
   const LARGE_PASTE_MIN_CHARS = 1000;
 
+  onMount(() => {
+    textarea?.focus();
+  });
+
+  $effect(() => {
+    const request = draftLoad;
+    if (!request || request.revision === appliedDraftRevision) return;
+    appliedDraftRevision = request.revision;
+    pastedAttachments = request.pastes.map((text: string) => ({ id: nextPasteId++, text }));
+    conversionNotice = null;
+    pasteEditUndo = null;
+    void tick().then(() => textarea?.focus());
+  });
+
+  $effect(() => {
+    const text = inputValue;
+    const timeout = setTimeout(() => {
+      const conversion = convertZawgyiLines(text);
+      typedUnicodeText = conversion.changed ? conversion.text : '';
+    }, 180);
+    return () => clearTimeout(timeout);
+  });
+
   let isMultiline = $derived(isExpanded);
   let hasText = $derived(Boolean(inputValue.trim() || pastedAttachments.length > 0));
   function getLineCount(value: string) {
@@ -33,7 +89,22 @@
   }
 
   function getPastedPreview(value: string) {
-    return (value.split(/\r\n?|\n/).find((line) => line.trim()) ?? '').slice(0, 60);
+    const line = value.split(/\r\n?|\n/).find((item) => item.trim()) ?? '';
+    const segments =
+      typeof Intl.Segmenter === 'function'
+        ? Array.from(
+            new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(line),
+            (part) => part.segment,
+          )
+        : Array.from(line);
+    return segments.length > 60 ? `${segments.slice(0, 59).join('')}…` : line;
+  }
+
+  function notifyDraftChange(typedText = inputValue) {
+    onDraftChange(
+      typedText,
+      pastedAttachments.map((attachment) => attachment.text),
+    );
   }
 
   function updateCompactWidth() {
@@ -106,36 +177,165 @@
   });
 
   function handleKeydown(e: KeyboardEvent) {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && pasteEditUndo) {
+      e.preventDefault();
+      const restored = [...pastedAttachments];
+      restored.splice(pasteEditUndo.index, 0, pasteEditUndo.attachment);
+      pastedAttachments = restored;
+      onInputChange(pasteEditUndo.previousInputValue);
+      conversionNotice = pasteEditUndo.previousConversionNotice;
+      notifyDraftChange(pasteEditUndo.previousInputValue);
+      pasteEditUndo = null;
+      return;
+    }
+
     if (e.key !== 'Enter' || e.isComposing || e.shiftKey) return;
+    if (e.target !== textarea) return;
+    if (isLoading) return;
     e.preventDefault();
     handleSend();
   }
 
-  function handlePaste(event: ClipboardEvent) {
-    const text = event.clipboardData?.getData('text/plain') ?? '';
-    const lineCount = getLineCount(text);
-    if (
-      !text.trim() ||
-      (lineCount < LARGE_PASTE_MIN_LINES && text.length < LARGE_PASTE_MIN_CHARS)
+  function movePasteToDraft(index: number, attachment: PasteAttachment) {
+    pasteEditUndo = {
+      attachment,
+      index,
+      previousInputValue: inputValue,
+      previousConversionNotice: conversionNotice,
+    };
+    pastedAttachments = pastedAttachments.filter((item) => item.id !== attachment.id);
+    if (attachment.originalText !== undefined) {
+      conversionNotice = {
+        kind: 'typed',
+        originalText: attachment.originalText,
+        convertedText: attachment.text,
+      };
+    } else if (
+      conversionNotice?.kind === 'attachment' &&
+      conversionNotice.attachmentId === attachment.id
     ) {
+      conversionNotice = null;
+    }
+    onInputChange(attachment.text);
+    notifyDraftChange(attachment.text);
+    void tick().then(() => {
+      textarea?.focus();
+      const end = attachment.text.length;
+      textarea?.setSelectionRange(end, end);
+    });
+  }
+
+  function handlePaste(event: ClipboardEvent) {
+    pasteEditUndo = null;
+    const originalText = event.clipboardData?.getData('text/plain') ?? '';
+    if (!originalText.trim()) return;
+
+    event.preventDefault();
+    conversionNotice = null;
+    const conversion = convertZawgyiLines(originalText);
+    const text = conversion.text;
+    const lineCount = getLineCount(text);
+    if (lineCount >= LARGE_PASTE_MIN_LINES || text.length >= LARGE_PASTE_MIN_CHARS) {
+      const attachment: PasteAttachment = {
+        id: nextPasteId++,
+        text,
+        ...(conversion.changed ? { originalText } : {}),
+      };
+      pastedAttachments = [...pastedAttachments, attachment];
+      notifyDraftChange();
+      if (conversion.changed) {
+        conversionNotice = {
+          kind: 'attachment',
+          attachmentId: attachment.id,
+          originalText,
+        };
+      }
       return;
     }
 
+    const start = textarea?.selectionStart ?? inputValue.length;
+    const end = textarea?.selectionEnd ?? start;
+    const nextValue = `${inputValue.slice(0, start)}${text}${inputValue.slice(end)}`;
+    onInputChange(nextValue);
+    notifyDraftChange(nextValue);
+    if (conversion.changed) {
+      conversionNotice = { kind: 'inline', originalText, convertedText: text, start };
+    }
+    void tick().then(() => {
+      const caret = start + text.length;
+      textarea?.focus();
+      textarea?.setSelectionRange(caret, caret);
+    });
+  }
+
+  function handleInput(value: string) {
+    if (conversionNotice?.kind === 'typed' || conversionNotice?.kind === 'inline') {
+      conversionNotice = null;
+    }
+    pasteEditUndo = null;
+    onInputChange(value);
+    notifyDraftChange(value);
+  }
+
+  function convertTypedText() {
+    const conversion = convertZawgyiLines(inputValue);
+    if (!conversion.changed) return;
+    conversionNotice = {
+      kind: 'typed',
+      originalText: inputValue,
+      convertedText: conversion.text,
+    };
+    typedUnicodeText = '';
+    onInputChange(conversion.text);
+    notifyDraftChange(conversion.text);
+  }
+
+  function restoreOriginalText() {
+    const notice = conversionNotice;
+    if (!notice) return;
+    pasteEditUndo = null;
+    let restoredTypedText = inputValue;
+
+    if (notice.kind === 'attachment') {
+      pastedAttachments = pastedAttachments.map((attachment) =>
+        attachment.id === notice.attachmentId
+          ? { ...attachment, text: notice.originalText, originalText: undefined }
+          : attachment,
+      );
+    } else if (notice.kind === 'typed' && inputValue === notice.convertedText) {
+      restoredTypedText = notice.originalText;
+      onInputChange(restoredTypedText);
+    } else if (notice.kind === 'inline') {
+      const end = notice.start + notice.convertedText.length;
+      if (inputValue.slice(notice.start, end) === notice.convertedText) {
+        restoredTypedText = `${inputValue.slice(0, notice.start)}${notice.originalText}${inputValue.slice(end)}`;
+        onInputChange(restoredTypedText);
+      }
+    }
+    conversionNotice = null;
+    notifyDraftChange(restoredTypedText);
+  }
+
+  function handleAttachmentWheel(event: WheelEvent) {
+    const container = event.currentTarget;
+    if (!(container instanceof HTMLElement)) return;
+    const delta = event.deltaY || event.deltaX;
+    if (!delta) return;
     event.preventDefault();
-    pastedAttachments = [...pastedAttachments, { id: nextPasteId++, text }];
-    editingPasteId = null;
+    event.stopPropagation();
+    container.scrollLeft += delta;
   }
 
   function handleSend() {
-    const pastedText = pastedAttachments.map((attachment) => attachment.text).join('\n');
-    if (!inputValue.trim() && !pastedText.trim()) return;
-    onSend(pastedText || null);
+    if (isLoading) return;
+    const pastedTexts = pastedAttachments.map((attachment) => attachment.text);
+    if (!inputValue.trim() && !pastedTexts.some((text) => text.trim())) return;
+    onSend(inputValue, pastedTexts);
     pastedAttachments = [];
-    editingPasteId = null;
+    pasteEditUndo = null;
+    conversionNotice = null;
+    notifyDraftChange('');
   }
-
-  // Rough character count for the counter badge
-  let charCount = $derived(inputValue.length);
 </script>
 
 <div
@@ -144,48 +344,43 @@
   class:multiline={isMultiline}
   style="--textarea-height: {textareaHeight}px"
 >
+  {#if isEditing}
+    <div class="composer-editing">
+      <span>Editing message</span>
+      <button type="button" class="composer-edit-cancel" onclick={onCancelEdit}>Cancel edit</button>
+    </div>
+  {/if}
   {#if pastedAttachments.length > 0}
-    <div class="pasted-attachments">
+    <div class="pasted-attachments" onwheel={handleAttachmentWheel}>
       {#each pastedAttachments as attachment (attachment.id)}
         {@const pastedLineCount = getLineCount(attachment.text)}
         {@const pastedPreview = getPastedPreview(attachment.text)}
         <div class="pasted-attachment">
-          {#if editingPasteId === attachment.id}
-            <textarea
-              class="pasted-editor"
-              aria-label="Edit pasted text"
-              bind:value={attachment.text}
-              rows="4"
-              spellcheck="false"></textarea>
-          {:else}
-            <div class="pasted-preview" title={attachment.text}>{pastedPreview}</div>
-            <div class="pasted-meta">
+          <button
+            class="pasted-content-button"
+            type="button"
+            aria-label="View pasted content"
+            onclick={() => onOpenPaste(attachment.text)}
+          >
+            <span class="pasted-preview" title={attachment.text}>{pastedPreview}</span>
+            <span class="pasted-meta">
               Pasted · {pastedLineCount}
               {pastedLineCount === 1 ? 'line' : 'lines'}
-            </div>
-          {/if}
+            </span>
+          </button>
 
           <div class="paste-actions">
-            {#if editingPasteId === attachment.id}
-              <button
-                class="paste-action done-editing"
-                type="button"
-                aria-label="Done editing pasted text"
-                onclick={() => (editingPasteId = null)}>Done</button
-              >
-            {:else}
-              <button
-                class="paste-action gesture-hoverable"
-                type="button"
-                title="Edit pasted text"
-                aria-label="Edit pasted text"
-                onclick={() => (editingPasteId = attachment.id)}
-              >
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <path d="m16 5 3 3M4 20l4-.8L19 8a2.1 2.1 0 0 0-3-3L5 16z" />
-                </svg>
-              </button>
-            {/if}
+            <button
+              class="paste-action gesture-hoverable"
+              type="button"
+              title="Edit pasted text"
+              aria-label="Edit pasted text"
+              onclick={() => movePasteToDraft(pastedAttachments.indexOf(attachment), attachment)}
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="m16 5 3 3M4 20l4-.8L19 8a2.1 2.1 0 0 0-3-3L5 16z" />
+              </svg>
+            </button>
             <button
               class="paste-action gesture-hoverable"
               type="button"
@@ -193,7 +388,14 @@
               aria-label="Remove pasted text"
               onclick={() => {
                 pastedAttachments = pastedAttachments.filter((item) => item.id !== attachment.id);
-                if (editingPasteId === attachment.id) editingPasteId = null;
+                if (
+                  conversionNotice?.kind === 'attachment' &&
+                  conversionNotice.attachmentId === attachment.id
+                ) {
+                  conversionNotice = null;
+                }
+                pasteEditUndo = null;
+                notifyDraftChange();
               }}
             >
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -203,6 +405,17 @@
           </div>
         </div>
       {/each}
+    </div>
+  {/if}
+
+  {#if conversionNotice}
+    <div class="conversion-notice" role="status">
+      <span>Zawgyi စာကို Unicode ပြောင်းထားပါတယ် ·</span>
+      <button type="button" onclick={restoreOriginalText}>မူရင်းပြန်ထား</button>
+    </div>
+  {:else if typedUnicodeText}
+    <div class="conversion-notice" role="status">
+      <button type="button" onclick={convertTypedText}>Unicode ပြောင်းမည်</button>
     </div>
   {/if}
 
@@ -222,12 +435,11 @@
       bind:this={textarea}
       rows="1"
       wrap="soft"
-      placeholder={isLoading ? 'Processing…' : 'Write a message...'}
+      placeholder="Write a message..."
       value={inputValue}
-      oninput={(e) => onInputChange(e.currentTarget.value)}
+      oninput={(e) => handleInput(e.currentTarget.value)}
       onpaste={handlePaste}
       onkeydown={handleKeydown}
-      disabled={isLoading}
       spellcheck="false"
       autocomplete="off"></textarea>
 
@@ -254,12 +466,6 @@
       </div>
 
       <div bind:this={footerRight} class="footer-right">
-        {#if charCount > 80}
-          <span class="char-count" class:warn={charCount > 900} aria-live="polite">
-            {charCount}
-          </span>
-        {/if}
-
         <button
           class="mic-btn gesture-hoverable"
           title="Voice input (coming soon)"
@@ -287,21 +493,18 @@
             title="Stop generation"
             aria-label="Stop generation"
             type="button"
-            onclick={() => {
-              /* future: stop stream */
-            }}
+            onclick={onStop}
           >
             <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
               <rect x="6" y="6" width="12" height="12" rx="1" />
             </svg>
-            Stop
           </button>
         {:else if hasText}
           <button
             class="send-btn gesture-hoverable"
             onclick={handleSend}
-            aria-label="Send message"
-            title="Send message"
+            aria-label={isEditing ? 'Update message' : 'Send message'}
+            title={isEditing ? 'Update message' : 'Send message'}
             type="button"
           >
             <svg
@@ -343,6 +546,43 @@
     box-shadow:
       0 0 0 1px rgba(0, 243, 255, 0.08),
       0 0 20px rgba(0, 243, 255, 0.1) inset;
+  }
+
+  .conversion-notice {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 4px 10px 0;
+    color: rgba(0, 243, 255, 0.62);
+    font-size: 0.68rem;
+  }
+  .conversion-notice button {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: #00f3ff;
+    font: inherit;
+    text-decoration: underline;
+    cursor: pointer;
+  }
+
+  .composer-editing {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 10px 0;
+    color: #c8eeff;
+    font-size: 0.72rem;
+  }
+  .composer-edit-cancel {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: #00f3ff;
+    font: inherit;
+    text-decoration: underline;
+    cursor: pointer;
   }
 
   .composer-controls {
@@ -435,7 +675,7 @@
     line-height: 1.45;
   }
   .composer-controls > textarea::placeholder {
-    color: rgba(0, 243, 255, 0.28);
+    color: rgba(0, 243, 255, 0.5);
   }
   .composer-controls > textarea:disabled {
     color: #888888;
@@ -500,20 +740,6 @@
     cursor: default;
   }
 
-  /* ── Char counter ─────────────────────────────────────────── */
-  .char-count {
-    font-size: 0.6rem;
-    color: rgba(0, 243, 255, 0.35);
-    font-variant-numeric: tabular-nums;
-    min-width: 24px;
-    text-align: right;
-    user-select: none;
-    -webkit-user-select: none;
-  }
-  .char-count.warn {
-    color: rgba(255, 170, 0, 0.7);
-  }
-
   .send-btn {
     display: inline-flex;
     align-items: center;
@@ -571,8 +797,8 @@
     width: 20px;
     height: 20px;
   }
-  :global(html:not([data-pointer-source='gesture'])) .mic-btn:hover,
-  .mic-btn:global([data-gesture-hover]) {
+  :global(html:not([data-pointer-source='gesture'])) .mic-btn:hover:not(:disabled),
+  .mic-btn:global([data-gesture-hover]):not(:disabled) {
     color: #00f3ff;
     background: rgba(0, 243, 255, 0.07);
   }
@@ -580,31 +806,52 @@
   /* ── Pasted attachment ───────────────────────────────────── */
   .pasted-attachments {
     display: flex;
+    flex-wrap: nowrap;
     gap: 10px;
     max-width: 100%;
     padding: 8px 10px 0;
     overflow-x: auto;
     overflow-y: hidden;
     scrollbar-width: thin;
+    scrollbar-color: rgba(0, 243, 255, 0.2) transparent;
+    mask-image: linear-gradient(90deg, transparent, #000 14px, #000 calc(100% - 14px), transparent);
   }
   .pasted-attachments::-webkit-scrollbar {
     height: 3px;
+  }
+  .pasted-attachments::-webkit-scrollbar-track {
+    background: transparent;
   }
   .pasted-attachments::-webkit-scrollbar-thumb {
     background: rgba(0, 243, 255, 0.2);
     border-radius: 2px;
   }
   .pasted-attachment {
-    flex: 0 0 min(320px, calc(100% - 20px));
+    position: relative;
+    flex: 0 0 150px;
+    box-sizing: border-box;
+    min-width: 0;
+    min-height: 56px;
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    align-items: center;
-    gap: 6px 10px;
+    grid-template-columns: minmax(0, 1fr);
+    align-content: center;
+    gap: 2px;
     margin: 0;
-    padding: 8px 10px;
+    padding: 8px 30px 8px 8px;
     border: 1px solid rgba(0, 243, 255, 0.22);
     border-radius: 8px;
     background: rgba(0, 243, 255, 0.035);
+  }
+  .pasted-content-button {
+    display: grid;
+    min-width: 0;
+    gap: 2px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    text-align: left;
+    cursor: pointer;
   }
   .pasted-preview {
     min-width: 0;
@@ -615,29 +862,28 @@
     font-size: 0.78rem;
   }
   .pasted-meta {
-    margin-top: 3px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     color: rgba(0, 243, 255, 0.35);
     font-size: 0.65rem;
   }
-  .pasted-editor {
-    grid-column: 1 / -1;
-    width: 100%;
-    min-height: 84px;
-    padding: 6px;
-    box-sizing: border-box;
-    resize: vertical;
-    background: rgba(1, 8, 16, 0.75);
-    border: 1px solid rgba(0, 243, 255, 0.25);
-    color: #c8eeff;
-    font-family: inherit;
-    font-size: 0.78rem;
-  }
   .paste-actions {
-    grid-column: 2;
-    grid-row: 1 / span 2;
+    position: absolute;
+    top: 2px;
+    right: 2px;
     display: flex;
     align-items: center;
-    gap: 4px;
+    gap: 0;
+    opacity: 0;
+    visibility: hidden;
+    transition: opacity 0.12s;
+  }
+  .pasted-attachment:hover .paste-actions,
+  .pasted-attachment:focus-within .paste-actions,
+  :global(html[data-pointer-source='gesture']) .paste-actions {
+    opacity: 1;
+    visibility: visible;
   }
   .paste-action {
     display: inline-flex;
@@ -656,13 +902,6 @@
     width: 15px;
     height: 15px;
   }
-  .paste-action.done-editing {
-    width: auto;
-    padding: 0 8px;
-    border-radius: 4px;
-    font-family: inherit;
-    font-size: 0.65rem;
-  }
   .paste-action:hover {
     background: rgba(0, 243, 255, 0.08);
     color: #00f3ff;
@@ -670,17 +909,14 @@
   .stop-btn {
     display: inline-flex;
     align-items: center;
-    gap: 5px;
+    justify-content: center;
+    width: 32px;
+    height: 32px;
+    padding: 0;
     background: rgba(255, 60, 60, 0.08);
     border: 1px solid rgba(255, 80, 80, 0.3);
     border-radius: 4px;
     color: rgba(255, 120, 120, 0.9);
-    font-family: inherit;
-    font-size: 0.68rem;
-    font-weight: 600;
-    letter-spacing: 1px;
-    text-transform: uppercase;
-    padding: 4px 12px 4px 9px;
     cursor: pointer;
     transition:
       background 0.15s,
@@ -689,8 +925,8 @@
     -webkit-user-select: none;
   }
   .stop-btn svg {
-    width: 10px;
-    height: 10px;
+    width: 13px;
+    height: 13px;
     flex-shrink: 0;
   }
   :global(html:not([data-pointer-source='gesture'])) .stop-btn:hover,

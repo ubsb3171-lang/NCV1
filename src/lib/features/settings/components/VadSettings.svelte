@@ -26,7 +26,7 @@
   ];
   const EAR_MODES: { mode: EarMode; label: string }[] = [
     { mode: 'off', label: 'Off' },
-    { mode: 'shadow', label: 'Shadow' },
+    { mode: 'shadow', label: 'Parallel' },
     { mode: 'on', label: 'On' },
   ];
   let devices = $state<MediaDeviceInfo[]>([]);
@@ -297,10 +297,7 @@
 
   <div class="section-header">
     <span class="section-title">Hear everyone</span>
-    <p class="section-hint">
-      Idle listening routes Live STT transcripts. Low-confidence decisions fail open so speech is
-      not silently discarded.
-    </p>
+    <p class="section-hint">Idle listening routes speech based on its context.</p>
   </div>
   <div class="toggle-group" role="group" aria-label="Hear everyone">
     {#each EAR_MODES as option (option.mode)}
@@ -315,204 +312,215 @@
       </button>
     {/each}
   </div>
-  <p class="mode-note">
-    Shadow runs classification in parallel without changing replies or memory. On stores confident
-    unrelated speech in RAM and answers the rest. Only Live STT is routed.
-  </p>
-
-  <div class="section-header">
-    <span class="section-title">Capture Floor</span>
+  <details class="advanced-settings">
+    <summary>Advanced</summary>
+    <p class="mode-note">
+      Shadow runs classification in parallel without changing replies or memory. Low-confidence
+      decisions fail open so speech is not silently discarded. On stores confident unrelated speech
+      in RAM and answers the rest.
+    </p>
     <p class="section-hint">
-      A microphone level threshold, not a distance measurement. Calibrate from your farthest
-      intended speaking position.
+      Diagnostics include dBFS levels, voice p10 measurements, and AGC (automatic microphone gain).
     </p>
-  </div>
-  <label class="agc-control">
-    <span>Enable Capture Floor gate</span>
+
+    <div class="section-header">
+      <span class="section-title">Capture Floor</span>
+      <p class="section-hint">
+        A microphone level threshold, not a distance measurement. Calibrate from your farthest
+        intended speaking position.
+      </p>
+    </div>
+    <label class="agc-control">
+      <span>Enable Capture Floor gate</span>
+      <input
+        type="checkbox"
+        checked={voiceSettings.captureFloorEnabled}
+        disabled={voiceSettings.captureFloorCalibrationInvalidated}
+        onchange={(event) =>
+          voiceSettings.setCaptureFloorEnabled((event.currentTarget as HTMLInputElement).checked)}
+      />
+    </label>
+    <label class="floor-control" for="capture-floor">
+      <span>Farther ← → Closer</span>
+      <strong>
+        {captureFloorLive.inCall &&
+        (voiceSettings.captureFloorAuto || voiceSettings.calibratedCaptureFloorDb !== null)
+          ? captureFloorLive.effectiveDb.toFixed(0)
+          : voiceSettings.captureFloorDb.toFixed(0)} dBFS
+      </strong>
+    </label>
     <input
-      type="checkbox"
-      checked={voiceSettings.captureFloorEnabled}
-      disabled={voiceSettings.captureFloorCalibrationInvalidated}
-      onchange={(event) =>
-        voiceSettings.setCaptureFloorEnabled((event.currentTarget as HTMLInputElement).checked)}
+      id="capture-floor"
+      class="floor-slider"
+      type="range"
+      min="-70"
+      max="-10"
+      step="1"
+      value={voiceSettings.captureFloorDb}
+      disabled={voiceSettings.captureFloorAuto ||
+        voiceSettings.calibratedCaptureFloorDb !== null ||
+        calibrating}
+      oninput={setCaptureFloor}
+      aria-label="Farther to closer Capture Floor threshold"
     />
-  </label>
-  <label class="floor-control" for="capture-floor">
-    <span>Farther ← → Closer</span>
-    <strong>
-      {captureFloorLive.inCall &&
-      (voiceSettings.captureFloorAuto || voiceSettings.calibratedCaptureFloorDb !== null)
-        ? captureFloorLive.effectiveDb.toFixed(0)
-        : voiceSettings.captureFloorDb.toFixed(0)} dBFS
-    </strong>
-  </label>
-  <input
-    id="capture-floor"
-    class="floor-slider"
-    type="range"
-    min="-70"
-    max="-10"
-    step="1"
-    value={voiceSettings.captureFloorDb}
-    disabled={voiceSettings.captureFloorAuto ||
-      voiceSettings.calibratedCaptureFloorDb !== null ||
-      calibrating}
-    oninput={setCaptureFloor}
-    aria-label="Farther to closer Capture Floor threshold"
-  />
-  <div class="toggle-group" role="group" aria-label="Capture Floor calibration">
-    <button
-      class="toggle-btn gesture-hoverable"
-      class:active={voiceSettings.captureFloorAuto}
-      type="button"
-      aria-pressed={voiceSettings.captureFloorAuto}
-      aria-label="Adaptive"
-      onclick={() => voiceSettings.setCaptureFloorAuto(true)}
-    >
-      Adaptive
-    </button>
-    <button
-      class="toggle-btn gesture-hoverable"
-      class:active={!voiceSettings.captureFloorAuto &&
-        voiceSettings.calibratedCaptureFloorDb !== null}
-      type="button"
-      aria-pressed={!voiceSettings.captureFloorAuto &&
-        voiceSettings.calibratedCaptureFloorDb !== null}
-      disabled={voiceSettings.calibratedCaptureFloorDb === null}
-      onclick={() =>
-        voiceSettings.setCalibratedCaptureFloorDb(voiceSettings.calibratedCaptureFloorDb)}
-    >
-      Calibrated
-    </button>
-    <button
-      class="toggle-btn gesture-hoverable"
-      class:active={!voiceSettings.captureFloorAuto &&
-        voiceSettings.calibratedCaptureFloorDb === null}
-      type="button"
-      aria-pressed={!voiceSettings.captureFloorAuto &&
-        voiceSettings.calibratedCaptureFloorDb === null}
-      onclick={() => voiceSettings.setCaptureFloorAuto(false)}
-    >
-      Manual
-    </button>
-  </div>
-  <p class="mode-note">
-    Adaptive follows room noise and is not a distance setting. Calibrated keeps your far-position
-    distance floor and raises it automatically if the room gets noisier. Manual is a fixed level.
-  </p>
-  {#if captureFloorLive.inCall}
-    <p class="live-floor-readout" role="status">
-      Now: floor {captureFloorLive.effectiveDb.toFixed(1)} dBFS · room {captureFloorLive.noiseDb.toFixed(
-        1,
-      )} dBFS
+    <div class="toggle-group" role="group" aria-label="Capture Floor calibration">
+      <button
+        class="toggle-btn gesture-hoverable"
+        class:active={voiceSettings.captureFloorAuto}
+        type="button"
+        aria-pressed={voiceSettings.captureFloorAuto}
+        aria-label="Adaptive"
+        onclick={() => voiceSettings.setCaptureFloorAuto(true)}
+      >
+        Adaptive
+      </button>
+      <button
+        class="toggle-btn gesture-hoverable"
+        class:active={!voiceSettings.captureFloorAuto &&
+          voiceSettings.calibratedCaptureFloorDb !== null}
+        type="button"
+        aria-pressed={!voiceSettings.captureFloorAuto &&
+          voiceSettings.calibratedCaptureFloorDb !== null}
+        disabled={voiceSettings.calibratedCaptureFloorDb === null}
+        onclick={() =>
+          voiceSettings.setCalibratedCaptureFloorDb(voiceSettings.calibratedCaptureFloorDb)}
+      >
+        Calibrated
+      </button>
+      <button
+        class="toggle-btn gesture-hoverable"
+        class:active={!voiceSettings.captureFloorAuto &&
+          voiceSettings.calibratedCaptureFloorDb === null}
+        type="button"
+        aria-pressed={!voiceSettings.captureFloorAuto &&
+          voiceSettings.calibratedCaptureFloorDb === null}
+        onclick={() => voiceSettings.setCaptureFloorAuto(false)}
+      >
+        Manual
+      </button>
+    </div>
+    <p class="mode-note">
+      Adaptive follows room noise and is not a distance setting. Calibrated keeps your far-position
+      distance floor and raises it automatically if the room gets noisier. Manual is a fixed level.
     </p>
-  {:else}
-    <p class="live-floor-readout" role="status">Not in a call</p>
-  {/if}
-  {#if voiceSettings.captureFloorCalibrationInvalidated}
-    <p class="calibration-warning" role="status">
-      Microphone or AGC changed. Recalibrate before enabling the floor again.
-    </p>
-  {/if}
-  <p class="section-hint">
-    Stay quiet for 2 seconds, then speak naturally for 5 seconds from your farthest intended
-    position.
-  </p>
-  <button
-    class="toggle-btn gesture-hoverable"
-    type="button"
-    disabled={calibrating}
-    onclick={calibrateCaptureFloor}
-  >
-    {#if calibrating}
-      {calibrationPhase === 'ambient' ? 'Room silence' : 'Speak from far position'} · {calibrationRemaining}s
+    {#if captureFloorLive.inCall}
+      <p class="live-floor-readout" role="status">
+        Now: floor {captureFloorLive.effectiveDb.toFixed(1)} dBFS · room {captureFloorLive.noiseDb.toFixed(
+          1,
+        )} dBFS
+      </p>
     {:else}
-      Calibrate
+      <p class="live-floor-readout" role="status">Not in a call</p>
     {/if}
-  </button>
-  {#if calibrationResult?.ok}
-    <p class="calibration-result" role="status">
-      Floor {calibrationResult.floorDb} dBFS · voice p10 {calibrationResult.voicedP10Db?.toFixed(1)}
-      / median {calibrationResult.voicedMedianDb?.toFixed(1)} dBFS · room {calibrationResult.ambientDb?.toFixed(
-        1,
-      )}
-      dBFS
-    </p>
-    {#if calibrationResult.reason === 'too-noisy'}
-      <p class="calibration-warning" role="alert">
-        Room noise is close to your calibrated speech level. Reduce the noise or move farther from
-        the microphone and recalibrate.
+    {#if voiceSettings.captureFloorCalibrationInvalidated}
+      <p class="calibration-warning" role="status">
+        Microphone or AGC changed. Recalibrate before enabling the floor again.
       </p>
     {/if}
-  {:else if calibrationResult && !calibrationResult.ok}
-    <p class="calibration-warning" role="alert">
-      Calibration could not find enough speech above room noise. Try again and speak continuously.
+    <p class="section-hint">
+      Stay quiet for 2 seconds, then speak naturally for 5 seconds from your farthest intended
+      position.
     </p>
-  {/if}
-  {#if calibrationError}
-    <p class="calibration-warning" role="alert">{calibrationError}</p>
-  {/if}
-
-  <div class="level-meter" role="img" aria-label="Live microphone level and Capture Floor marker">
-    <span class="level-meter-fill" style={`width: ${dbToPercent(meterDb)}%`}></span>
-    {#if voiceSettings.captureFloorEnabled && !voiceSettings.captureFloorCalibrationInvalidated}
-      <span class="level-meter-floor" style={`left: ${dbToPercent(voiceSettings.captureFloorDb)}%`}
-      ></span>
-    {/if}
-  </div>
-  <p class="meter-status" role="status">
-    {meterRunning || calibrating ? `${meterDb.toFixed(1)} dBFS` : 'Mic meter stopped'}
-    ·
-    {#if !voiceSettings.captureFloorEnabled}
-      gate off
-    {:else if voiceSettings.captureFloorCalibrationInvalidated}
-      recalibration required
-    {:else if meterDb >= voiceSettings.captureFloorDb}
-      would be captured
-    {:else}
-      would be ignored
-    {/if}
-    · AGC {(actualAgc ?? voiceSettings.autoGainControl) ? 'on' : 'off'}
-  </p>
-  {#if meterError}
-    <p class="calibration-warning" role="alert">{meterError}</p>
-  {/if}
-  <button
-    class="toggle-btn gesture-hoverable"
-    type="button"
-    disabled={calibrating}
-    onclick={toggleMeter}
-  >
-    {meterRunning ? 'Stop live mic meter' : 'Start live mic meter'}
-  </button>
-
-  {#if devices.length > 0}
-    <label class="device-control">
-      <span>Microphone</span>
-      <select value={voiceSettings.microphoneDeviceId} onchange={changeMicrophone}>
-        <option value="">System default</option>
-        {#each devices as device}
-          <option value={device.deviceId}>
-            {device.label || `Microphone ${device.deviceId.slice(0, 6)}`}
-          </option>
-        {/each}
-      </select>
-    </label>
-  {/if}
-  <label class="agc-control">
-    <span>
-      Automatic microphone gain
-      <small
-        >AGC equalizes near/far loudness. Turn it off and recalibrate when using Capture Floor.</small
-      >
-    </span>
-    <input
-      type="checkbox"
-      checked={voiceSettings.autoGainControl}
+    <button
+      class="toggle-btn gesture-hoverable"
+      type="button"
       disabled={calibrating}
-      onchange={changeAgc}
-    />
-  </label>
+      onclick={calibrateCaptureFloor}
+    >
+      {#if calibrating}
+        {calibrationPhase === 'ambient' ? 'Room silence' : 'Speak from far position'} · {calibrationRemaining}s
+      {:else}
+        Calibrate
+      {/if}
+    </button>
+    {#if calibrationResult?.ok}
+      <p class="calibration-result" role="status">
+        Floor {calibrationResult.floorDb} dBFS · voice p10 {calibrationResult.voicedP10Db?.toFixed(
+          1,
+        )}
+        / median {calibrationResult.voicedMedianDb?.toFixed(1)} dBFS · room {calibrationResult.ambientDb?.toFixed(
+          1,
+        )}
+        dBFS
+      </p>
+      {#if calibrationResult.reason === 'too-noisy'}
+        <p class="calibration-warning" role="alert">
+          Room noise is close to your calibrated speech level. Reduce the noise or move farther from
+          the microphone and recalibrate.
+        </p>
+      {/if}
+    {:else if calibrationResult && !calibrationResult.ok}
+      <p class="calibration-warning" role="alert">
+        Calibration could not find enough speech above room noise. Try again and speak continuously.
+      </p>
+    {/if}
+    {#if calibrationError}
+      <p class="calibration-warning" role="alert">{calibrationError}</p>
+    {/if}
+
+    <div class="level-meter" role="img" aria-label="Live microphone level and Capture Floor marker">
+      <span class="level-meter-fill" style={`width: ${dbToPercent(meterDb)}%`}></span>
+      {#if voiceSettings.captureFloorEnabled && !voiceSettings.captureFloorCalibrationInvalidated}
+        <span
+          class="level-meter-floor"
+          style={`left: ${dbToPercent(voiceSettings.captureFloorDb)}%`}
+        ></span>
+      {/if}
+    </div>
+    <p class="meter-status" role="status">
+      {meterRunning || calibrating ? `${meterDb.toFixed(1)} dBFS` : 'Mic meter stopped'}
+      ·
+      {#if !voiceSettings.captureFloorEnabled}
+        gate off
+      {:else if voiceSettings.captureFloorCalibrationInvalidated}
+        recalibration required
+      {:else if meterDb >= voiceSettings.captureFloorDb}
+        would be captured
+      {:else}
+        would be ignored
+      {/if}
+      · AGC {(actualAgc ?? voiceSettings.autoGainControl) ? 'on' : 'off'}
+    </p>
+    {#if meterError}
+      <p class="calibration-warning" role="alert">{meterError}</p>
+    {/if}
+    <button
+      class="toggle-btn gesture-hoverable"
+      type="button"
+      disabled={calibrating}
+      onclick={toggleMeter}
+    >
+      {meterRunning ? 'Stop live mic meter' : 'Start live mic meter'}
+    </button>
+
+    {#if devices.length > 0}
+      <label class="device-control">
+        <span>Microphone</span>
+        <select value={voiceSettings.microphoneDeviceId} onchange={changeMicrophone}>
+          <option value="">System default</option>
+          {#each devices as device}
+            <option value={device.deviceId}>
+              {device.label || `Microphone ${device.deviceId.slice(0, 6)}`}
+            </option>
+          {/each}
+        </select>
+      </label>
+    {/if}
+    <label class="agc-control">
+      <span>
+        Automatic microphone gain
+        <small
+          >AGC equalizes near/far loudness. Turn it off and recalibrate when using Capture Floor.</small
+        >
+      </span>
+      <input
+        type="checkbox"
+        checked={voiceSettings.autoGainControl}
+        disabled={calibrating}
+        onchange={changeAgc}
+      />
+    </label>
+  </details>
   {#if devToolsEnabled}
     <div class="section-header">
       <span class="section-title">Developer</span>
@@ -597,6 +605,20 @@
     display: flex;
     flex-direction: column;
     gap: 15px;
+  }
+
+  .advanced-settings {
+    display: flex;
+    flex-direction: column;
+    gap: 15px;
+    border-top: 1px solid rgba(0, 243, 255, 0.18);
+    padding-top: 12px;
+  }
+
+  .advanced-settings summary {
+    color: rgba(215, 251, 255, 0.75);
+    cursor: pointer;
+    font-size: 0.78rem;
     margin-top: 20px;
   }
 

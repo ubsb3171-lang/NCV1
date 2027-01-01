@@ -3,18 +3,82 @@
   import type { ChatMessage } from '$lib/types';
   import MarkdownRenderer from './MarkdownRenderer.svelte';
   import { chatState } from '$lib/features/chat/stores/chatStore.svelte';
+  import { uiState } from '$lib/stores/uiStore.svelte';
+  import { getCombinedUserText } from '$lib/features/chat/messageContent';
 
-  let { messages, isLoading }: { messages: ChatMessage[]; isLoading: boolean } = $props();
+  let {
+    messages,
+    isLoading,
+    scrollRequest = 0,
+    onOpenPaste = () => {},
+    onEdit = () => {},
+  }: {
+    messages: ChatMessage[];
+    isLoading: boolean;
+    scrollRequest?: number;
+    onOpenPaste?: (text: string) => void;
+    onEdit?: (index: number, message: ChatMessage) => void;
+  } = $props();
 
   let feedEl = $state<HTMLDivElement | null>(null);
   let userScrolledUp = $state(false);
+  let pointerScrollActive = false;
+  let touchScrollStartY: number | null = null;
   // index of message whose copy button was just pressed (for ✓ flash)
   let copiedIdx = $state<number | null>(null);
+  let lastScrollRequest = 0;
+  let thinkingClock = $state(Date.now());
+
+  $effect(() => {
+    if (!isLoading) return;
+    const interval = window.setInterval(() => {
+      thinkingClock = Date.now();
+    }, 1000);
+    return () => window.clearInterval(interval);
+  });
+
+  $effect(() => {
+    const element = feedEl;
+    if (!element || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      if (feedEl && !userScrolledUp) feedEl.scrollTop = feedEl.scrollHeight;
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  });
 
   function handleScroll() {
+    if (!pointerScrollActive) return;
+    updateScrollStateFromUser();
+  }
+
+  function updateScrollStateFromUser() {
     if (!feedEl) return;
     const atBottom = feedEl.scrollHeight - feedEl.scrollTop - feedEl.clientHeight < 40;
     userScrolledUp = !atBottom;
+  }
+
+  function handlePointerDown(event: PointerEvent) {
+    if (!feedEl) return;
+    if (event.pointerType === 'touch') {
+      touchScrollStartY = event.clientY;
+      return;
+    }
+    const bounds = feedEl.getBoundingClientRect();
+    const scrollbarWidth = feedEl.offsetWidth - feedEl.clientWidth;
+    pointerScrollActive = scrollbarWidth > 0 && event.clientX >= bounds.right - scrollbarWidth;
+  }
+
+  function handlePointerMove(event: PointerEvent) {
+    if (touchScrollStartY !== null && Math.abs(event.clientY - touchScrollStartY) > 4) {
+      pointerScrollActive = true;
+    }
+  }
+
+  function handlePointerEnd() {
+    touchScrollStartY = null;
+    if (pointerScrollActive) updateScrollStateFromUser();
+    pointerScrollActive = false;
   }
 
   // Explicit wheel handler: captures wheel/trackpad events before any parent
@@ -34,7 +98,7 @@
           ? e.deltaY * feedEl.clientHeight // PAGE
           : e.deltaY; // PIXEL (default)
     feedEl.scrollTop += delta;
-    handleScroll();
+    updateScrollStateFromUser();
   }
 
   function scrollToBottom() {
@@ -45,15 +109,50 @@
 
   $effect(() => {
     void messages;
-    if (feedEl && !userScrolledUp) {
+    const request = scrollRequest;
+    const forceScroll = request !== lastScrollRequest;
+    lastScrollRequest = request;
+    if (forceScroll) userScrolledUp = false;
+    if (feedEl && (forceScroll || !userScrolledUp)) {
       requestAnimationFrame(() => {
-        if (feedEl && !userScrolledUp) feedEl.scrollTop = feedEl.scrollHeight;
+        if (feedEl && (forceScroll || !userScrolledUp)) {
+          feedEl.scrollTop = feedEl.scrollHeight;
+        }
       });
     }
   });
 
   function isLastStreamingMessage(index: number, msg: ChatMessage): boolean {
     return chatState.isStreaming && msg.type === 'assistant' && index === messages.length - 1;
+  }
+
+  function isLatestAssistant(index: number): boolean {
+    for (let currentIndex = messages.length - 1; currentIndex >= 0; currentIndex--) {
+      if (messages[currentIndex].type === 'assistant') return currentIndex === index;
+    }
+    return false;
+  }
+
+  function isLatestUser(index: number): boolean {
+    for (let currentIndex = messages.length - 1; currentIndex >= 0; currentIndex--) {
+      if (messages[currentIndex].type === 'user') return currentIndex === index;
+    }
+    return false;
+  }
+
+  function getTimeLabel(timestamp?: number): string {
+    if (timestamp === undefined) return '';
+    return new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }).format(
+      timestamp,
+    );
+  }
+
+  function getThinkingSeconds(message: ChatMessage): number {
+    if (message.thinkingDurationMs !== undefined) {
+      return Math.floor(message.thinkingDurationMs / 1000);
+    }
+    if (message.thinkingStartedAt === undefined) return 0;
+    return Math.floor(Math.max(0, thinkingClock - message.thinkingStartedAt) / 1000);
   }
 
   async function copyText(text: string, idx: number) {
@@ -77,6 +176,10 @@
     bind:this={feedEl}
     onscroll={handleScroll}
     onwheel={handleWheel}
+    onpointerdown={handlePointerDown}
+    onpointermove={handlePointerMove}
+    onpointerup={handlePointerEnd}
+    onpointercancel={handlePointerEnd}
     role="log"
     aria-live="polite"
   >
@@ -85,89 +188,188 @@
         <p class="system-msg">{msg.text}</p>
       {:else if msg.type === 'assistant'}
         <div class="msg-block">
-          <div class="assistant-msg">
-            <span class="label">AI:</span>
+          <div class="assistant-msg" dir="auto">
+            <span class="sr-only">Assistant response</span>
+            {#if msg.thinkingSummary}
+              <details
+                class="thinking-details"
+                open={isLoading && !msg.text}
+                aria-label="Thinking summary"
+              >
+                <summary class="thinking-summary gesture-hoverable" aria-live="polite">
+                  {#if isLoading && !msg.text}
+                    <span class="thinking-pulse" aria-hidden="true"></span>
+                    စဉ်းစားနေပါတယ်… {getThinkingSeconds(msg)}s
+                  {:else}
+                    <svg
+                      class="thinking-chevron"
+                      viewBox="0 0 16 16"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="2"
+                      aria-hidden="true"
+                    >
+                      <path d="m5 3 5 5-5 5" />
+                    </svg>
+                    စဉ်းစားချိန် {getThinkingSeconds(msg)}s
+                  {/if}
+                </summary>
+                <div class="thinking-content">
+                  <MarkdownRenderer
+                    content={msg.thinkingSummary}
+                    isStreaming={isLoading && !msg.text}
+                  />
+                </div>
+              </details>
+            {:else if isLoading && !msg.text}
+              <div class="thinking-status" role="status">
+                <span class="thinking-pulse" aria-hidden="true"></span>
+                <span>စဉ်းစားနေပါတယ်… {getThinkingSeconds(msg)}s</span>
+              </div>
+            {:else}
+              {#if msg.thinkingStartedAt !== undefined}
+                <div class="thinking-status" role="status">
+                  <span>စဉ်းစားချိန် {getThinkingSeconds(msg)}s</span>
+                </div>
+              {/if}
+            {/if}
             <MarkdownRenderer content={msg.text} isStreaming={isLastStreamingMessage(i, msg)} />
+            {#if msg.notice}
+              <p class="response-notice">{msg.notice}</p>
+            {/if}
+            {#if msg.requiresSettings}
+              <button
+                class="settings-action"
+                type="button"
+                onclick={() => {
+                  if (!uiState.isSettingsOpen) uiState.toggleSettings();
+                }}>Settings ဖွင့်မည်</button
+              >
+            {/if}
+            {#if msg.errorDetails}
+              <details class="error-details">
+                <summary>အသေးစိတ်</summary>
+                <pre>{msg.errorDetails}</pre>
+              </details>
+            {/if}
           </div>
-          <div class="msg-actions">
-            <button
-              class="action-btn gesture-hoverable"
-              class:copied={copiedIdx === i}
-              onclick={() => copyText(msg.text, i)}
-              title="Copy response"
-              aria-label="Copy response"
-            >
-              {#if copiedIdx === i}
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"
-                  ><polyline points="20 6 9 17 4 12" /></svg
-                >
-                Copied
-              {:else}
+          {#if !isLoading}
+            <div class="msg-actions">
+              <button
+                class="action-btn gesture-hoverable"
+                class:copied={copiedIdx === i}
+                onclick={() => copyText(msg.text, i)}
+                title="Copy response"
+                aria-label="Copy response"
+              >
+                {#if copiedIdx === i}
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"
+                    ><polyline points="20 6 9 17 4 12" /></svg
+                  >
+                  Copied
+                {:else}
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                    ><rect x="9" y="9" width="13" height="13" rx="2" /><path
+                      d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"
+                    /></svg
+                  >
+                  Copy
+                {/if}
+              </button>
+              <button
+                class="action-btn ghost gesture-hoverable"
+                disabled={!isLatestAssistant(i)}
+                onclick={() => void chatState.retryLastAnswer()}
+                title="Retry"
+                aria-label="Retry"
+              >
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
-                  ><rect x="9" y="9" width="13" height="13" rx="2" /><path
-                    d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"
+                  ><path d="M1 4v6h6M23 20v-6h-6" /><path
+                    d="M20.49 9A9 9 0 005.64 5.64L1 10M23 14l-4.64 4.36A9 9 0 013.51 15"
                   /></svg
                 >
-                Copy
+                Retry
+              </button>
+              {#if msg.timestamp !== undefined}
+                <time class="message-time" datetime={new Date(msg.timestamp).toISOString()}>
+                  {getTimeLabel(msg.timestamp)}
+                </time>
               {/if}
-            </button>
-            <button
-              class="action-btn ghost gesture-hoverable"
-              disabled
-              title="Retry (coming soon)"
-              aria-label="Retry"
-            >
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
-                ><path d="M1 4v6h6M23 20v-6h-6" /><path
-                  d="M20.49 9A9 9 0 005.64 5.64L1 10M23 14l-4.64 4.36A9 9 0 013.51 15"
-                /></svg
-              >
-              Retry
-            </button>
-          </div>
+            </div>
+          {/if}
         </div>
       {:else}
         <div class="msg-block user-block">
-          <div class="user-msg">
-            <span class="label">You:</span>
-            <span class="user-text">{msg.text}</span>
-          </div>
-          <div class="msg-actions user-actions">
-            <button
-              class="action-btn gesture-hoverable"
-              class:copied={copiedIdx === i}
-              onclick={() => copyText(msg.text, i)}
-              title="Copy message"
-              aria-label="Copy message"
-            >
-              {#if copiedIdx === i}
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"
-                  ><polyline points="20 6 9 17 4 12" /></svg
+          {#if msg.pastes?.length}
+            <div class="sent-paste-list" aria-label="Pasted text">
+              {#each msg.pastes as paste, pasteIndex}
+                <button
+                  class="sent-paste-chip"
+                  type="button"
+                  aria-label="Open pasted text {pasteIndex + 1}"
+                  onclick={() => onOpenPaste(paste)}
                 >
-                Copied
-              {:else}
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
-                  ><rect x="9" y="9" width="13" height="13" rx="2" /><path
-                    d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"
-                  /></svg
-                >
-                Copy
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
+                    <path d="M7 3h7l5 5v13H7z" />
+                    <path d="M14 3v6h5M9 14h8M9 17h8" />
+                  </svg>
+                  <span class="sent-paste-type">TXT</span>
+                  <span class="sent-paste-name">Pasted text</span>
+                </button>
+              {/each}
+            </div>
+          {/if}
+          {#if msg.text.trim()}
+            <div class="user-msg" dir="auto">
+              <span class="sr-only">Your message</span>
+              <span class="user-text">{msg.text}</span>
+            </div>
+          {/if}
+          {#if !isLoading}
+            <div class="msg-actions user-actions">
+              {#if msg.timestamp !== undefined}
+                <time class="message-time" datetime={new Date(msg.timestamp).toISOString()}>
+                  {getTimeLabel(msg.timestamp)}
+                </time>
               {/if}
-            </button>
-            <button
-              class="action-btn ghost gesture-hoverable"
-              disabled
-              title="Edit (coming soon)"
-              aria-label="Edit"
-            >
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
-                ><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7" /><path
-                  d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"
-                /></svg
+              <button
+                class="action-btn gesture-hoverable"
+                class:copied={copiedIdx === i}
+                onclick={() => copyText(getCombinedUserText(msg), i)}
+                title="Copy message"
+                aria-label="Copy message"
               >
-              Edit
-            </button>
-          </div>
+                {#if copiedIdx === i}
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"
+                    ><polyline points="20 6 9 17 4 12" /></svg
+                  >
+                  Copied
+                {:else}
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                    ><rect x="9" y="9" width="13" height="13" rx="2" /><path
+                      d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"
+                    /></svg
+                  >
+                  Copy
+                {/if}
+              </button>
+              {#if isLatestUser(i)}
+                <button
+                  class="action-btn ghost gesture-hoverable"
+                  onclick={() => onEdit(i, msg)}
+                  title="Edit"
+                  aria-label="Edit"
+                >
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                    ><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7" /><path
+                      d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"
+                    /></svg
+                  >
+                  Edit
+                </button>
+              {/if}
+            </div>
+          {/if}
         </div>
       {/if}
     {/each}
@@ -342,38 +544,204 @@
   }
 
   .assistant-msg {
-    color: #00f3ff;
-    line-height: 1.5;
-    border-left: 2px solid rgba(0, 243, 255, 0.3);
-    padding: 6px 10px;
+    color: #e6f4f8;
+    font-family: 'Noto Sans Myanmar', 'Segoe UI', sans-serif;
+    line-height: 1.7;
+    letter-spacing: 0;
+    border-inline-start: 2px solid rgba(0, 243, 255, 0.3);
+    padding-block: 6px;
+    padding-inline: 10px;
     background: linear-gradient(90deg, rgba(0, 243, 255, 0.05) 0%, transparent 100%);
     border-radius: 0 4px 4px 0;
   }
 
+  .response-notice {
+    margin: 6px 0 0;
+  }
+
+  .thinking-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    color: rgba(230, 244, 248, 0.72);
+    font-size: 0.75rem;
+  }
+
+  .thinking-details {
+    margin: 0 0 6px;
+    color: rgba(230, 244, 248, 0.72);
+    font-size: 0.75rem;
+  }
+
+  .thinking-summary {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    list-style: none;
+    cursor: pointer;
+  }
+
+  .thinking-summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .thinking-chevron {
+    width: 12px;
+    height: 12px;
+    color: #00f3ff;
+    transition: transform 0.15s ease;
+  }
+
+  .thinking-details[open] .thinking-chevron {
+    transform: rotate(90deg);
+  }
+
+  .thinking-content {
+    font-family: 'Noto Sans Myanmar', 'Segoe UI', sans-serif;
+    line-height: 1.7;
+    letter-spacing: 0;
+    margin-block: 6px 0;
+    margin-inline-start: 14px;
+    padding-inline-start: 9px;
+    border-inline-start: 1px solid rgba(0, 243, 255, 0.22);
+  }
+
+  .thinking-pulse {
+    width: 6px;
+    height: 6px;
+    flex: 0 0 6px;
+    border-radius: 50%;
+    background: #00f3ff;
+    box-shadow: 0 0 7px rgba(0, 243, 255, 0.42);
+    animation: thinking-pulse 1.6s ease-in-out infinite;
+  }
+
+  @keyframes thinking-pulse {
+    50% {
+      opacity: 0.45;
+      transform: scale(0.8);
+    }
+  }
+
+  .settings-action {
+    display: block;
+    margin-top: 6px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-decoration: underline;
+    cursor: pointer;
+  }
+
+  .error-details {
+    margin-top: 6px;
+    color: rgba(0, 243, 255, 0.65);
+  }
+
+  .error-details summary {
+    cursor: pointer;
+  }
+
+  .error-details pre {
+    margin: 4px 0 0;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    font: inherit;
+  }
+
   .user-msg {
+    align-self: flex-end;
+    max-width: 85%;
     color: #a0c0d0;
-    text-align: right;
-    border-right: 2px solid rgba(160, 192, 208, 0.3);
-    padding: 6px 10px;
+    font-family: 'Noto Sans Myanmar', 'Segoe UI', sans-serif;
+    line-height: 1.7;
+    letter-spacing: 0;
+    text-align: left;
+    border-inline-end: 2px solid rgba(160, 192, 208, 0.3);
+    padding-block: 6px;
+    padding-inline: 10px;
     border-radius: 4px 0 0 4px;
   }
 
-  .label {
-    color: #fff;
-    font-weight: bold;
-    text-shadow: 0 0 8px rgba(255, 255, 255, 0.8);
-    font-size: 0.72rem;
-    display: block;
-    margin-bottom: 3px;
-  }
-  .user-msg .label {
-    text-align: right;
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
   }
 
   .user-text {
     display: block;
+    text-align: left;
     white-space: pre-wrap;
     word-break: break-word;
+  }
+
+  .sent-paste-list {
+    align-self: flex-end;
+    display: flex;
+    flex-wrap: nowrap;
+    gap: 7px;
+    width: max-content;
+    max-width: 100%;
+    overflow-x: auto;
+    overflow-y: hidden;
+    padding: 2px 2px 4px;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(0, 243, 255, 0.24) transparent;
+  }
+  .sent-paste-list::-webkit-scrollbar {
+    height: 3px;
+  }
+  .sent-paste-list::-webkit-scrollbar-thumb {
+    background: rgba(0, 243, 255, 0.24);
+    border-radius: 2px;
+  }
+  .sent-paste-chip {
+    flex: 0 0 124px;
+    display: grid;
+    grid-template-columns: 24px auto 1fr;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+    padding: 6px 8px;
+    border: 1px solid rgba(0, 243, 255, 0.23);
+    border-radius: 5px;
+    background: rgba(0, 16, 25, 0.78);
+    color: #c8eeff;
+    text-align: start;
+    font: inherit;
+    font-size: 0.68rem;
+    cursor: pointer;
+  }
+  .sent-paste-chip:hover,
+  .sent-paste-chip:focus-visible {
+    border-color: rgba(0, 243, 255, 0.58);
+    outline: none;
+  }
+  .sent-paste-chip svg {
+    grid-row: 1 / 3;
+    width: 22px;
+    height: 22px;
+    color: #00f3ff;
+  }
+  .sent-paste-type {
+    color: rgba(0, 243, 255, 0.7);
+    font-size: 0.56rem;
+    line-height: 1;
+  }
+  .sent-paste-name {
+    grid-column: 2 / 4;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   /* ── Action bar under each bubble ─────────────────────────── */
@@ -381,12 +749,33 @@
     display: flex;
     align-items: center;
     gap: 4px;
-    padding-left: 12px;
+    padding-inline-start: 12px;
+    max-height: 0;
+    overflow: hidden;
+    opacity: 0;
+    pointer-events: none;
+    transition:
+      max-height 0.16s ease,
+      opacity 0.16s ease;
+  }
+  .msg-block:hover > .msg-actions,
+  .msg-block:focus-within > .msg-actions,
+  :global(html[data-pointer-source='gesture']) .msg-actions {
+    max-height: 30px;
+    opacity: 1;
+    pointer-events: auto;
   }
   .user-actions {
-    padding-left: 0;
-    padding-right: 12px;
+    padding-inline-start: 0;
+    padding-inline-end: 12px;
     justify-content: flex-end;
+  }
+  .message-time {
+    color: #b8d5dd;
+    font-size: 0.72rem;
+    white-space: nowrap;
+    user-select: none;
+    -webkit-user-select: none;
   }
 
   .action-btn {
@@ -395,9 +784,9 @@
     gap: 4px;
     background: transparent;
     border: 1px solid transparent;
-    color: rgba(0, 243, 255, 0.35);
+    color: rgba(200, 238, 255, 0.72);
     font-family: inherit;
-    font-size: 0.65rem;
+    font-size: 0.75rem;
     letter-spacing: 0.5px;
     padding: 2px 7px 2px 5px;
     border-radius: 3px;
@@ -425,7 +814,7 @@
     border-color: rgba(57, 255, 20, 0.3);
   }
   .action-btn.ghost {
-    color: rgba(0, 243, 255, 0.18);
+    color: rgba(200, 238, 255, 0.72);
   }
   .action-btn:disabled {
     cursor: default;

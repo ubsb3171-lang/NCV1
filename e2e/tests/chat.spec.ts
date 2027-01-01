@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { readFile } from 'node:fs/promises';
 import { mockTauriBridge } from './helpers/mockTauri';
 
 /**
@@ -69,6 +70,48 @@ test.describe('Chat Feature', () => {
     await expect(textarea).toHaveValue('');
   });
 
+  test('focuses Chat input when opened and keeps focus there after a reply', async ({ page }) => {
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Chat' }).click();
+
+    const chatWindow = page.locator('.chat-window-wrapper');
+    const textarea = chatWindow.locator('.composer-controls > textarea:not(.compact-mirror)');
+    await expect(textarea).toBeFocused();
+    await expect(textarea).toHaveAttribute('placeholder', 'Write a message...');
+    await expect(chatWindow.locator('.char-count')).toHaveCount(0);
+    await textarea.fill('Focus after reply');
+    await textarea.press('Enter');
+
+    await expect(chatWindow.locator('.response-notice')).toBeVisible();
+    await expect(textarea).toBeFocused();
+  });
+
+  test('disabled attach and mic placeholders do not highlight on hover', async ({ page }) => {
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Chat' }).click();
+
+    const chatWindow = page.locator('.chat-window-wrapper');
+    const attach = chatWindow.getByRole('button', { name: 'Attach file' });
+    const mic = chatWindow.getByRole('button', { name: 'Voice input (coming soon)' });
+
+    for (const button of [attach, mic]) {
+      await expect(button).toBeDisabled();
+      const base = await button.evaluate((element) => ({
+        color: getComputedStyle(element).color,
+        background: getComputedStyle(element).backgroundColor,
+      }));
+      await button.hover();
+      await expect
+        .poll(() =>
+          button.evaluate((element) => ({
+            color: getComputedStyle(element).color,
+            background: getComputedStyle(element).backgroundColor,
+          })),
+        )
+        .toEqual(base);
+    }
+  });
+
   test('chat window can be closed', async ({ page }) => {
     await page.goto('/');
     await page.waitForLoadState('networkidle');
@@ -94,6 +137,7 @@ test.describe('Chat Feature', () => {
     const chatWindow = page.locator('.chat-window-wrapper');
     const textarea = chatWindow.locator('textarea:not(.compact-mirror)').first();
     const pastedText = Array.from({ length: 8 }, (_, index) => `Line ${index + 1}`).join('\n');
+    await textarea.fill('Existing draft');
 
     const shortPasteWasPrevented = await textarea.evaluate((element) => {
       const clipboardData = new DataTransfer();
@@ -106,8 +150,10 @@ test.describe('Chat Feature', () => {
       element.dispatchEvent(event);
       return event.defaultPrevented;
     });
-    expect(shortPasteWasPrevented).toBe(false);
+    expect(shortPasteWasPrevented).toBe(true);
     await expect(chatWindow.getByText(/^Pasted ·/)).toHaveCount(0);
+    await expect(textarea).toHaveValue('Existing draftShort paste');
+    await textarea.fill('Existing draft');
 
     async function pasteLongText() {
       await textarea.evaluate((element, text) => {
@@ -122,25 +168,33 @@ test.describe('Chat Feature', () => {
     await pasteLongText();
 
     await expect(chatWindow.getByText('Pasted · 8 lines')).toBeVisible();
-    await expect(textarea).toHaveValue('');
+    await expect(textarea).toHaveValue('Existing draft');
 
+    await chatWindow.locator('.pasted-attachment').hover();
     await chatWindow.getByRole('button', { name: 'Remove pasted text' }).click();
     await expect(chatWindow.getByText('Pasted · 8 lines')).toHaveCount(0);
 
     await pasteLongText();
+    await chatWindow.locator('.pasted-attachment').hover();
     await chatWindow.getByRole('button', { name: 'Edit pasted text' }).click();
-    const pasteEditor = chatWindow.getByRole('textbox', { name: 'Edit pasted text' });
-    await expect(pasteEditor).toHaveValue(pastedText);
-    await pasteEditor.fill('Updated pasted content');
-    await chatWindow.getByRole('button', { name: 'Done editing pasted text' }).click();
-    await expect(chatWindow.getByText('Updated pasted content')).toBeVisible();
+    await expect(chatWindow.getByText('Pasted · 8 lines')).toHaveCount(0);
+    await expect(textarea).toHaveValue(pastedText);
+
+    await textarea.press('Control+z');
+    await expect(chatWindow.getByText('Pasted · 8 lines')).toBeVisible();
+    await expect(textarea).toHaveValue('Existing draft');
+
+    await chatWindow.locator('.pasted-attachment').hover();
+    await chatWindow.getByRole('button', { name: 'Edit pasted text' }).click();
+    await textarea.fill('Updated pasted content');
+    await expect(textarea).toHaveValue('Updated pasted content');
 
     await chatWindow.getByRole('button', { name: 'Send message' }).click();
     const sentMessage = chatWindow.locator('.user-msg').last();
     await expect(sentMessage).toContainText('Updated pasted content');
   });
 
-  test('multiple long pasted attachments expand horizontally', async ({ page }) => {
+  test('paste cards stay compact and scroll horizontally with wheel input', async ({ page }) => {
     await page.goto('/');
     await page.getByRole('button', { name: 'Chat' }).click();
 
@@ -173,9 +227,236 @@ test.describe('Chat Feature', () => {
     });
 
     expect(metrics.scrollWidth).toBeGreaterThan(metrics.clientWidth);
-    expect(metrics.cardWidths.every((width) => width > 0)).toBe(true);
+    expect(metrics.cardWidths.every((width) => Math.abs(width - 150) < 1)).toBe(true);
     expect(metrics.cardPositions[1]).toBeGreaterThan(metrics.cardPositions[0]);
     expect(metrics.cardPositions[2]).toBeGreaterThan(metrics.cardPositions[1]);
+
+    await expect(chatWindow.getByRole('button', { name: 'Edit pasted text' }).first()).toBeHidden();
+    await attachments.nth(1).hover();
+    await expect(
+      chatWindow.getByRole('button', { name: 'Edit pasted text' }).first(),
+    ).toBeVisible();
+    await attachments.nth(0).evaluate((element) => {
+      element.dispatchEvent(
+        new WheelEvent('wheel', { deltaY: 120, bubbles: true, cancelable: true }),
+      );
+    });
+    await expect
+      .poll(() =>
+        chatWindow.locator('.pasted-attachments').evaluate((element) => element.scrollLeft),
+      )
+      .toBeGreaterThan(0);
+
+    await page.evaluate(() => {
+      document.documentElement.dataset.pointerSource = 'gesture';
+    });
+    await expect(
+      chatWindow.getByRole('button', { name: 'Remove pasted text' }).first(),
+    ).toBeVisible();
+  });
+
+  test('pasted content opens in a contained read-only preview and Esc closes it', async ({
+    page,
+  }) => {
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Chat' }).click();
+
+    const chatWindow = page.locator('.chat-window-wrapper');
+    const textarea = chatWindow.locator('.composer-controls > textarea:not(.compact-mirror)');
+    const pastedText = Array.from({ length: 100 }, (_, index) => `Line ${index + 1}`).join('\n');
+    await textarea.evaluate((element, text) => {
+      const clipboardData = new DataTransfer();
+      clipboardData.setData('text/plain', text);
+      element.dispatchEvent(
+        new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }),
+      );
+    }, pastedText);
+
+    await chatWindow.getByRole('button', { name: 'View pasted content' }).click();
+    const dialog = chatWindow.getByRole('dialog', { name: 'Pasted content' });
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toContainText(/\d+\.\d kB · 100 lines/);
+    await expect(dialog.locator('pre')).toHaveText(pastedText);
+    await expect(dialog.locator('textarea')).toHaveCount(0);
+    await expect(dialog.locator('pre')).toHaveCSS('overflow-y', 'auto');
+
+    const windowBox = await chatWindow.boundingBox();
+    const dialogBox = await dialog.boundingBox();
+    expect(windowBox).not.toBeNull();
+    expect(dialogBox).not.toBeNull();
+    expect(dialogBox!.x).toBeGreaterThanOrEqual(windowBox!.x);
+    expect(dialogBox!.y).toBeGreaterThanOrEqual(windowBox!.y);
+    expect(dialogBox!.x + dialogBox!.width).toBeLessThanOrEqual(windowBox!.x + windowBox!.width);
+    expect(dialogBox!.y + dialogBox!.height).toBeLessThanOrEqual(windowBox!.y + windowBox!.height);
+
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    await expect(chatWindow).toBeVisible();
+
+    await chatWindow.getByRole('button', { name: 'View pasted content' }).click();
+    await chatWindow.getByRole('button', { name: 'Close pasted content' }).last().click();
+    await expect(dialog).toHaveCount(0);
+  });
+
+  test('sent pastes render as scrollable chips above a typed message bubble', async ({ page }) => {
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Chat' }).click();
+
+    const chatWindow = page.locator('.chat-window-wrapper');
+    const textarea = chatWindow.locator('.composer-controls > textarea:not(.compact-mirror)');
+    const pastedText = Array.from({ length: 5 }, (_, index) => `Source line ${index + 1}`).join(
+      '\n',
+    );
+    await textarea.fill('Question');
+
+    for (let index = 0; index < 5; index += 1) {
+      await textarea.evaluate((element, text) => {
+        const clipboardData = new DataTransfer();
+        clipboardData.setData('text/plain', text);
+        element.dispatchEvent(
+          new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }),
+        );
+      }, pastedText);
+    }
+
+    await chatWindow.getByRole('button', { name: 'Send message' }).click();
+    const userBlock = chatWindow.locator('.user-block').last();
+    const chips = userBlock.locator('.sent-paste-chip');
+    await expect(chips).toHaveCount(5);
+    await expect(userBlock.locator('.user-text')).toHaveText('Question');
+
+    const layout = await userBlock.evaluate((block) => {
+      const chipList = block.querySelector('.sent-paste-list');
+      const bubble = block.querySelector('.user-msg');
+      return {
+        chipsBeforeBubble: Boolean(
+          chipList &&
+          bubble &&
+          chipList.compareDocumentPosition(bubble) & Node.DOCUMENT_POSITION_FOLLOWING,
+        ),
+        overflowsHorizontally: Boolean(chipList && chipList.scrollWidth > chipList.clientWidth),
+        bubbleTextAlign: bubble ? getComputedStyle(bubble).textAlign : '',
+        bubbleMaxWidth: bubble ? getComputedStyle(bubble).maxWidth : '',
+      };
+    });
+    expect(layout.chipsBeforeBubble).toBe(true);
+    expect(layout.overflowsHorizontally).toBe(true);
+    expect(layout.bubbleTextAlign).toBe('left');
+    expect(layout.bubbleMaxWidth).toBe('85%');
+
+    await chips.first().click();
+    await expect(chatWindow.getByRole('dialog')).toContainText(pastedText);
+  });
+
+  test('sent paste preview copies and downloads a text file', async ({ page }) => {
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Chat' }).click();
+
+    const chatWindow = page.locator('.chat-window-wrapper');
+    const textarea = chatWindow.locator('.composer-controls > textarea:not(.compact-mirror)');
+    const pastedText = Array.from({ length: 5 }, (_, index) => `source line ${index + 1}`).join(
+      '\n',
+    );
+    await textarea.evaluate((element, text) => {
+      const clipboardData = new DataTransfer();
+      clipboardData.setData('text/plain', text);
+      element.dispatchEvent(
+        new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }),
+      );
+    }, pastedText);
+    await chatWindow.getByRole('button', { name: 'Send message' }).click();
+    await chatWindow.getByRole('button', { name: 'Open pasted text 1' }).click();
+
+    const dialog = chatWindow.getByRole('dialog', { name: 'Pasted text.txt' });
+    await expect(dialog).toContainText(pastedText);
+    await dialog.getByRole('button', { name: 'Copy' }).click();
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          navigator.clipboard.readText().then((text) => text.replace(/\r\n/g, '\n')),
+        ),
+      )
+      .toBe(pastedText);
+
+    const downloadPromise = page.waitForEvent('download');
+    await dialog.getByRole('button', { name: 'Download' }).click();
+    const download = await downloadPromise;
+    expect(download.suggestedFilename()).toBe('Pasted text.txt');
+    const filePath = await download.path();
+    expect(filePath).not.toBeNull();
+    await expect(readFile(filePath!, 'utf8')).resolves.toBe(pastedText);
+  });
+
+  test('converts only confident pasted Myanmar lines and lets the user restore Zawgyi', async ({
+    page,
+  }) => {
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Chat' }).click();
+
+    const chatWindow = page.locator('.chat-window-wrapper');
+    const textarea = chatWindow.locator('.composer-controls > textarea:not(.compact-mirror)');
+    const original = 'prefix မဂၤလာပါ suffix\nမင်္ဂလာပါ\nၵႃႈ\nမန်ဘာသာ';
+    const converted = 'prefix မင်္ဂလာပါ suffix\nမင်္ဂလာပါ\nၵႃႈ\nမန်ဘာသာ';
+    const pasteWasPrevented = await textarea.evaluate((element, text) => {
+      const clipboardData = new DataTransfer();
+      clipboardData.setData('text/plain', text);
+      const event = new ClipboardEvent('paste', {
+        clipboardData,
+        bubbles: true,
+        cancelable: true,
+      });
+      element.dispatchEvent(event);
+      return event.defaultPrevented;
+    }, original);
+
+    expect(pasteWasPrevented).toBe(true);
+    await expect(textarea).toHaveValue(converted);
+    await expect(chatWindow.getByText('Zawgyi စာကို Unicode ပြောင်းထားပါတယ် ·')).toBeVisible();
+    await chatWindow.getByRole('button', { name: 'မူရင်းပြန်ထား' }).click();
+    await expect(textarea).toHaveValue(original);
+
+    await textarea.fill('မဂၤလာပါ');
+    const convertButton = chatWindow.getByRole('button', { name: 'Unicode ပြောင်းမည်' });
+    await expect(convertButton).toBeVisible();
+    await expect(textarea).toHaveValue('မဂၤလာပါ');
+    await convertButton.click();
+    await expect(textarea).toHaveValue('မင်္ဂလာပါ');
+    await expect(chatWindow.getByRole('button', { name: 'မူရင်းပြန်ထား' })).toBeVisible();
+    await chatWindow.getByRole('button', { name: 'မူရင်းပြန်ထား' }).click();
+    await expect(textarea).toHaveValue('မဂၤလာပါ');
+
+    await textarea.fill('က');
+    await expect(chatWindow.getByRole('button', { name: 'Unicode ပြောင်းမည်' })).toHaveCount(0);
+  });
+
+  test('converts long pasted Zawgyi before making a card and can restore the original', async ({
+    page,
+  }) => {
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Chat' }).click();
+
+    const chatWindow = page.locator('.chat-window-wrapper');
+    const textarea = chatWindow.locator('.composer-controls > textarea:not(.compact-mirror)');
+    const original = Array.from({ length: 5 }, () => 'မဂၤလာပါ').join('\n');
+    const converted = Array.from({ length: 5 }, () => 'မင်္ဂလာပါ').join('\n');
+    await textarea.evaluate((element, text) => {
+      const clipboardData = new DataTransfer();
+      clipboardData.setData('text/plain', text);
+      element.dispatchEvent(
+        new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }),
+      );
+    }, original);
+
+    await expect(chatWindow.getByText('Pasted · 5 lines')).toBeVisible();
+    await expect(chatWindow.getByRole('button', { name: 'မူရင်းပြန်ထား' })).toBeVisible();
+    await chatWindow.getByRole('button', { name: 'View pasted content' }).click();
+    await expect(chatWindow.getByRole('dialog')).toContainText(converted);
+    await page.keyboard.press('Escape');
+
+    await chatWindow.getByRole('button', { name: 'မူရင်းပြန်ထား' }).click();
+    await chatWindow.getByRole('button', { name: 'View pasted content' }).click();
+    await expect(chatWindow.getByRole('dialog')).toContainText(original);
   });
 
   test('plain Enter sends and Shift+Enter expands the composer', async ({ page }) => {

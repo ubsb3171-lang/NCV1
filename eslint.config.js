@@ -14,6 +14,7 @@ export default [
       'build',
       'package',
       'static',
+      'src-tauri/target',
       '*.config.js',
       '*.config.ts',
     ],

@@ -3,7 +3,6 @@
   import ChatBox from '$lib/features/chat/components/ChatBox.svelte';
   import SettingsBox from '$lib/features/settings/components/SettingsBox.svelte';
   import VoiceCall from '$lib/features/voice/components/VoiceCall.svelte';
-  import { chatState } from '$lib/features/chat/stores/chatStore.svelte';
   import { uiState } from '$lib/stores/uiStore.svelte';
   import type { MenuItem } from '$lib/types';
 
@@ -14,9 +13,8 @@
     { id: 'action-4', label: '4' },
   ]);
 
-  function onSubMenuItemActivate(item: MenuItem) {
+  function onSubMenuItemActivate() {
     if (!uiState.isChatOpen) uiState.toggleChat();
-    chatState.addSystemMessage(`Action ${item.label} is ready for backend integration.`);
   }
 </script>
 

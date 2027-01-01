@@ -21,8 +21,11 @@ test('phone call can be retried after a microphone error and closed separately',
 
   const callDialog = page.getByRole('region', { name: 'အသံဖြင့် စကားပြောမည်' });
   await expect(callDialog).toBeVisible();
-  await expect(page.getByRole('status')).toContainText('မိုက်ခရိုဖုန်း ချိတ်ဆက်မရပါ');
-  await expect(page.getByRole('alert')).toContainText('Microphone access denied in test');
+  await expect(page.getByRole('status')).toContainText('ခေါ်ဆိုမှုတွင် ပြဿနာဖြစ်နေသည်');
+  await expect(page.getByRole('alert')).toContainText(
+    'မိုက်ခရိုဖုန်း အသုံးပြုခွင့် မရပါ။ စစ်ဆေးပြီး ထပ်ကြိုးစားပါ။',
+  );
+  await expect(page.getByRole('alert')).not.toContainText('Microphone access denied in test');
 
   const retryButton = page.getByRole('button', { name: 'ပြန်လည်ခေါ်ဆိုမည်' });
   await expect(retryButton).toBeVisible();

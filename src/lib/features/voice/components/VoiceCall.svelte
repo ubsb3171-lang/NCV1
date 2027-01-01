@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
   import type { ConversationTurn } from '$lib/features/chat/services/geminiService';
+  import { getChatErrorMessage, getPhoneErrorMessage } from '$lib/features/chat/messages';
   import { resetCloudStt } from '../services/speechToText';
   import { directAudio, resetDirectAudio } from '../services/directAudio';
   import { liveStt, resetLiveStt, warmupLiveStt, type LiveSttStream } from '../services/liveStt';
@@ -161,8 +162,9 @@
   let liveGateOpen = $state(true);
   let captureEvents = $state<CaptureEvent[]>([]);
   let errorMessage = $state('');
+  let fallbackNotice = $state('');
   let ttsNotice = $state('');
-  let messages = $state<ConversationTurn[]>([]);
+  let messages = $state<Array<ConversationTurn & { interrupted?: boolean }>>([]);
   let conversationEl = $state<HTMLDivElement | null>(null);
   let userScrolledUp = $state(false);
 
@@ -344,7 +346,7 @@
       classifying: 'စကားကို စစ်ဆေးနေသည်…',
       thinking: 'Gemini ထံမှ အဖြေကို စောင့်နေသည်…',
       speaking: 'ပြန်လည်ပြောဆိုနေသည်…',
-      error: 'မိုက်ခရိုဖုန်း ချိတ်ဆက်မရပါ',
+      error: 'ခေါ်ဆိုမှုတွင် ပြဿနာဖြစ်နေသည်',
     }[phase],
   );
 
@@ -369,6 +371,7 @@
     resetLiveStt();
     phase = 'connecting';
     errorMessage = '';
+    fallbackNotice = '';
     answerInProgress = false;
     interruptionContext = '';
     if (ttsNoticeTimer !== null) clearTimeout(ttsNoticeTimer);
@@ -536,7 +539,7 @@
       phase = 'listening';
     } catch (error) {
       if (!isCurrentCall(generation)) return;
-      errorMessage = errorText(error);
+      errorMessage = getPhoneErrorMessage(error);
       teardownCall('error');
     }
   }
@@ -1386,6 +1389,7 @@
     tts.setGain(SMART_BASE_GAIN);
     const previousQuestion = turnTranscript;
     const previousAnswer = currentAnswerText;
+    fallbackNotice = '';
     messages = [...messages, { role: 'user', text: transcript }, { role: 'assistant', text: '' }];
     const assistantIndex = messages.length - 1;
     turnAssistantIndex = assistantIndex;
@@ -1450,8 +1454,8 @@
       }
       count('answer_failure');
       if (!shown.trim()) {
-        const message = errorText(error);
-        errorMessage = 'Nova အဖြေကို မရရှိနိုင်ပါ။';
+        const message = getChatErrorMessage(error).message;
+        errorMessage = message;
         phase = 'listening';
         smartBarge.decide('passthrough');
         smartV2.complete(turnId);
@@ -1561,7 +1565,7 @@
           `The previous Nova answer was interrupted after this spoken text: ${heard}. ` +
           'Continue from that point if relevant; do not repeat it unless asked.';
         messages = messages.map((message, index) =>
-          index === turnAssistantIndex ? { role: 'assistant', text: heard } : message,
+          index === turnAssistantIndex ? { ...message, text: heard, interrupted: true } : message,
         );
       } else {
         carryText = turnTranscript;
@@ -1569,7 +1573,6 @@
       }
     }
     answerInProgress = false;
-    errorMessage = '';
     phase = 'listening';
     // A smart capture already carries this speech; a second live stream would be left dangling.
     if (silero?.isSpeaking && !shadowLiveStream) {
@@ -1809,6 +1812,7 @@
           }
           transcript = carryText ? mergeTranscripts(carryText, text) : text;
           carryText = '';
+          fallbackNotice = '';
           messages = [
             ...messages,
             { role: 'user', text: transcript },
@@ -1830,7 +1834,7 @@
           answer += chunk;
           currentAnswerText = answer;
           messages = messages.map((message, index) =>
-            index === assistantIndex ? { role: 'assistant', text: answer } : message,
+            index === assistantIndex ? { ...message, text: answer } : message,
           );
           if (chunk.trim()) {
             if (phase !== 'speaking') {
@@ -1944,7 +1948,7 @@
       const tail = answerGuard.flush();
       if (tail) callbacks.onAnswer(tail);
       if (!transcript) transcript = result.transcript;
-      errorMessage = [...new Set([liveFallbackNote, result.note].filter(Boolean))].join(' ');
+      fallbackNotice = [...new Set([liveFallbackNote, result.note].filter(Boolean))].join(' ');
       if (!transcript) {
         phase = 'listening';
         resumeCarry(generation);
@@ -1962,6 +1966,7 @@
           { role: 'user', text: transcript },
           { role: 'assistant', text: answer },
         ];
+        errorMessage = '';
       } else {
         messages = messages.slice(0, -1);
         errorMessage = 'Gemini က အသံပြန်ဖတ်ရန် အဖြေမပေးခဲ့ပါ။';
@@ -1981,7 +1986,8 @@
       tts.stop();
       answerInProgress = false;
       resetDetectors();
-      errorMessage = errorText(error);
+      errorMessage = getPhoneErrorMessage(error);
+      fallbackNotice = '';
       const emptyIndex = turnAssistantIndex;
       if (
         emptyIndex >= 0 &&
@@ -2296,6 +2302,9 @@
     {#if errorMessage}
       <p class="call-error" role="alert">{errorMessage}</p>
     {/if}
+    {#if fallbackNotice}
+      <p class="call-hint fallback-notice" role="status">{fallbackNotice}</p>
+    {/if}
     {#if ttsNotice}
       <p class="call-hint" role="status" aria-live="polite">{ttsNotice}</p>
     {/if}
@@ -2372,6 +2381,9 @@
         <article class="message" class:user={message.role === 'user'}>
           <span class="message-role">{message.role === 'user' ? 'သင်' : 'NOVA'}</span>
           <p>{message.text || (phase === 'thinking' || phase === 'speaking' ? '…' : '')}</p>
+          {#if message.interrupted}
+            <small class="interrupted-note">အဖြေကို စကားပြောခြင်းဖြင့် ရပ်ထားသည်</small>
+          {/if}
         </article>
       {/each}
       {#if liveInterimText.trim() && phase === 'listening'}
@@ -2504,6 +2516,12 @@
     border: 1px solid rgba(255, 100, 80, 0.35);
     overflow-wrap: anywhere;
     font-size: 0.8rem;
+  }
+
+  .interrupted-note {
+    display: block;
+    color: rgba(215, 251, 255, 0.55);
+    font-size: 0.68rem;
   }
 
   .conversation {

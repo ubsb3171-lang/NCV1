@@ -1,5 +1,5 @@
 // src/lib/services/errorHandler.ts
-import { logger } from '$lib/utils/logger';
+import { logger, reportAppError } from '$lib/utils/logger';
 
 /**
  * Centralized error handler for the entire application.
@@ -9,23 +9,17 @@ export function initGlobalErrorHandler() {
   if (typeof window === 'undefined') return;
 
   // Catch uncaught exceptions
-  window.onerror = (message, source, lineno, colno, error) => {
-    logger.error(`Uncaught Exception: ${message}`, {
-      source,
-      lineno,
-      colno,
-      error: error?.stack ?? error,
-    });
+  window.onerror = () => {
+    reportAppError('E_UNCAUGHT_EXCEPTION', 'window');
+    window.dispatchEvent(new Event('nova-global-error'));
     // Return true to prevent default browser error handler (optional)
     return true;
   };
 
   // Catch unhandled promise rejections
   window.onunhandledrejection = (event) => {
-    logger.error('Unhandled Promise Rejection', {
-      reason: event.reason?.message ?? event.reason,
-      stack: event.reason?.stack,
-    });
+    reportAppError('E_UNHANDLED_REJECTION', 'window');
+    window.dispatchEvent(new Event('nova-global-error'));
     // Prevent default console error
     event.preventDefault();
   };

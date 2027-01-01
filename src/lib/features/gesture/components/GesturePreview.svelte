@@ -105,7 +105,7 @@
       <div class="hud-header">
         <div class="header-indicator">
           <span class="status-dot" class:engaged={gestureStore.isHandDetected}></span>
-          <span class="header-title">HAND DETECTOR v1.0</span>
+          <span class="header-title">GESTURE HUD</span>
         </div>
         <div class="header-actions">
           <button
@@ -141,36 +141,34 @@
               {gestureStore.interactionState}
             </span>
           </div>
-          {#if gestureStore.interactionState === 'DRAGGING' && !gestureStore.isDragging}
-            <div class="telemetry-item">
-              <span class="label" style="color:#ff8c00">GUARD:</span>
-              <span class="value" style="color:#ff8c00"
-                >{gestureStore.firstBlockingGuard ?? 'unknown'}</span
-              >
-            </div>
-          {/if}
-          {#if gestureStore.minEdgeInfo}
-            <div class="telemetry-item">
-              <span class="label">EDGE:</span>
-              <span
-                class="value"
-                style="color:{gestureStore.edgeGuardActive ? '#ff8c00' : '#00f3ff'}"
-              >
-                lm{gestureStore.minEdgeInfo.landmarkIdx}
-                {gestureStore.minEdgeInfo.edge}
-                {(gestureStore.minEdgeInfo.dist * 100).toFixed(1)}%
-              </span>
-            </div>
+          {#if gestureStore.debugHudEnabled}
+            {#if gestureStore.interactionState === 'DRAGGING' && !gestureStore.isDragging}
+              <div class="telemetry-item">
+                <span class="label" style="color:#ff8c00">GUARD:</span>
+                <span class="value" style="color:#ff8c00"
+                  >{gestureStore.firstBlockingGuard ?? 'unknown'}</span
+                >
+              </div>
+            {/if}
+            {#if gestureStore.minEdgeInfo}
+              <div class="telemetry-item">
+                <span class="label">EDGE:</span>
+                <span
+                  class="value"
+                  style="color:{gestureStore.edgeGuardActive ? '#ff8c00' : '#00f3ff'}"
+                >
+                  lm{gestureStore.minEdgeInfo.landmarkIdx}
+                  {gestureStore.minEdgeInfo.edge}
+                  {(gestureStore.minEdgeInfo.dist * 100).toFixed(1)}%
+                </span>
+              </div>
+            {/if}
           {/if}
           {#if gestureStore.edgeGuardHintActive}
             <div class="telemetry-item hud-hint">
               <span class="value" style="color:#ff4444">↓ Move hand back</span>
             </div>
           {/if}
-          <div class="telemetry-item">
-            <span class="label">MODEL:</span>
-            <span class="value font-mono">READY</span>
-          </div>
         </div>
       </div>
     </div>
@@ -198,7 +196,7 @@
       <div class="hud-header">
         <div class="header-indicator">
           <span class="status-dot" class:engaged={gestureStore.isHandDetected}></span>
-          <span class="header-title">HAND DETECTOR v1.0</span>
+          <span class="header-title">GESTURE HUD</span>
         </div>
         <div class="header-actions">
           <button
@@ -238,36 +236,34 @@
                 {gestureStore.interactionState}
               </span>
             </div>
-            {#if gestureStore.interactionState === 'DRAGGING' && !gestureStore.isDragging}
-              <div class="telemetry-item">
-                <span class="label" style="color:#ff8c00">GUARD:</span>
-                <span class="value" style="color:#ff8c00"
-                  >{gestureStore.firstBlockingGuard ?? 'unknown'}</span
-                >
-              </div>
-            {/if}
-            {#if gestureStore.minEdgeInfo}
-              <div class="telemetry-item">
-                <span class="label">EDGE:</span>
-                <span
-                  class="value"
-                  style="color:{gestureStore.edgeGuardActive ? '#ff8c00' : '#00f3ff'}"
-                >
-                  lm{gestureStore.minEdgeInfo.landmarkIdx}
-                  {gestureStore.minEdgeInfo.edge}
-                  {(gestureStore.minEdgeInfo.dist * 100).toFixed(1)}%
-                </span>
-              </div>
+            {#if gestureStore.debugHudEnabled}
+              {#if gestureStore.interactionState === 'DRAGGING' && !gestureStore.isDragging}
+                <div class="telemetry-item">
+                  <span class="label" style="color:#ff8c00">GUARD:</span>
+                  <span class="value" style="color:#ff8c00"
+                    >{gestureStore.firstBlockingGuard ?? 'unknown'}</span
+                  >
+                </div>
+              {/if}
+              {#if gestureStore.minEdgeInfo}
+                <div class="telemetry-item">
+                  <span class="label">EDGE:</span>
+                  <span
+                    class="value"
+                    style="color:{gestureStore.edgeGuardActive ? '#ff8c00' : '#00f3ff'}"
+                  >
+                    lm{gestureStore.minEdgeInfo.landmarkIdx}
+                    {gestureStore.minEdgeInfo.edge}
+                    {(gestureStore.minEdgeInfo.dist * 100).toFixed(1)}%
+                  </span>
+                </div>
+              {/if}
             {/if}
             {#if gestureStore.edgeGuardHintActive}
               <div class="telemetry-item hud-hint">
                 <span class="value" style="color:#ff4444">↓ Move hand back</span>
               </div>
             {/if}
-            <div class="telemetry-item">
-              <span class="label">MODEL:</span>
-              <span class="value font-mono">READY</span>
-            </div>
           </div>
         </div>
       {:else}

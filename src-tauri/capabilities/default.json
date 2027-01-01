@@ -16,6 +16,11 @@
     "core:window:allow-scale-factor",
     "core:window:allow-set-position",
     "core:window:allow-current-monitor",
-    "core:webview:allow-set-webview-zoom"
+    "core:webview:allow-set-webview-zoom",
+    "log:default",
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [{ "url": "http://*" }, { "url": "https://*" }, { "url": "mailto:*" }]
+    }
   ]
 }
