@@ -91,6 +91,39 @@ describe('ChatFeed error actions', () => {
     expect(buttons.every((button) => button.textContent?.trim() === '')).toBe(true);
   });
 
+  it('shows version navigation for the latest user turn and selects another version', async () => {
+    const onSelectVersion = vi.fn();
+    render(ChatFeed, {
+      messages: [
+        {
+          type: 'user',
+          text: 'Revised prompt',
+          selectedTurnVersion: 1,
+          turnVersions: [
+            {
+              user: { text: 'Original prompt' },
+              assistant: { text: 'Original answer' },
+            },
+            {
+              user: { text: 'Revised prompt' },
+              assistant: { text: 'Revised answer' },
+            },
+          ],
+        },
+        { type: 'assistant', text: 'Revised answer' },
+      ],
+      isLoading: false,
+      onSelectVersion,
+    });
+
+    expect(screen.getByText('2/2')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Next version' }).hasAttribute('disabled')).toBe(
+      true,
+    );
+    await fireEvent.click(screen.getByRole('button', { name: 'Previous version' }));
+    expect(onSelectVersion).toHaveBeenCalledWith(0, 0);
+  });
+
   it('keeps assistant icons available while a response is loading', () => {
     const { container } = render(ChatFeed, {
       messages: [
@@ -140,7 +173,7 @@ describe('ChatFeed error actions', () => {
     );
   });
 
-  it('scrolls overflowing message content horizontally before the feed', () => {
+  it('keeps table wheel axes independent and scrolls both axes on diagonal input', () => {
     const { container } = render(ChatFeed, {
       messages: [
         {
@@ -161,21 +194,43 @@ describe('ChatFeed error actions', () => {
     Object.defineProperty(tableScroll!, 'scrollWidth', { configurable: true, value: 500 });
     tableScroll!.scrollLeft = 10;
 
-    const horizontalWheel = new WheelEvent('wheel', {
+    const verticalWheel = new WheelEvent('wheel', {
       bubbles: true,
       cancelable: true,
       deltaY: 30,
     });
+    tableScroll!.dispatchEvent(verticalWheel);
+    expect(verticalWheel.defaultPrevented).toBe(true);
+    expect(tableScroll!.scrollLeft).toBe(10);
+    expect(feed!.scrollTop).toBe(30);
+
+    const horizontalWheel = new WheelEvent('wheel', {
+      bubbles: true,
+      cancelable: true,
+      deltaX: 30,
+    });
     tableScroll!.dispatchEvent(horizontalWheel);
     expect(horizontalWheel.defaultPrevented).toBe(true);
     expect(tableScroll!.scrollLeft).toBe(40);
-    expect(feed!.scrollTop).toBe(0);
+    expect(feed!.scrollTop).toBe(30);
+
+    const diagonalWheel = new WheelEvent('wheel', {
+      bubbles: true,
+      cancelable: true,
+      deltaX: 20,
+      deltaY: 10,
+    });
+    tableScroll!.dispatchEvent(diagonalWheel);
+    expect(diagonalWheel.defaultPrevented).toBe(true);
+    expect(tableScroll!.scrollLeft).toBe(60);
+    expect(feed!.scrollTop).toBe(40);
 
     tableScroll!.scrollLeft = 400;
     const edgeWheel = new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: 30 });
     tableScroll!.dispatchEvent(edgeWheel);
     expect(edgeWheel.defaultPrevented).toBe(true);
-    expect(feed!.scrollTop).toBe(30);
+    expect(tableScroll!.scrollLeft).toBe(400);
+    expect(feed!.scrollTop).toBe(70);
   });
 
   it('shows the thinking status row while an answer has not started', () => {

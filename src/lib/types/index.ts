@@ -1,7 +1,7 @@
 // src/lib/types/index.ts
 
 // Chat
-export type { ChatMessage, ChatConfig } from './chat';
+export type { ChatMessage, ChatMessageSnapshot, ChatTurnVersion, ChatConfig } from './chat';
 
 // Auth
 export type { User, LoginCredentials, AuthResponse } from './auth';

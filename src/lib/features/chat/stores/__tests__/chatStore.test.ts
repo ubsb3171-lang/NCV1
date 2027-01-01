@@ -347,6 +347,30 @@ describe('ChatStore', () => {
         type: 'assistant',
         text: 'retried answer',
       });
+      expect(chatState.messages[0]).toMatchObject({
+        type: 'user',
+        selectedTurnVersion: 1,
+        turnVersions: [
+          {
+            user: { text: 'Retry this', pastes: ['source excerpt'] },
+            assistant: { text: 'first answer' },
+          },
+          {
+            user: { text: 'Retry this', pastes: ['source excerpt'] },
+            assistant: { text: 'retried answer' },
+          },
+        ],
+      });
+
+      chatState.selectTurnVersion(0, 0);
+      expect(chatState.messages[0]).toMatchObject({
+        text: 'Retry this',
+        selectedTurnVersion: 0,
+      });
+      expect(chatState.messages[1]).toMatchObject({ type: 'assistant', text: 'first answer' });
+
+      chatState.selectTurnVersion(0, 1);
+      expect(chatState.messages[1]).toMatchObject({ type: 'assistant', text: 'retried answer' });
     });
 
     it('replaces only the latest user turn and regenerates it with its pastes', async () => {
@@ -380,6 +404,30 @@ describe('ChatStore', () => {
       expect(chatState.messages[lastUserIndex + 1]).toMatchObject({
         type: 'assistant',
         text: 'new answer',
+      });
+      expect(chatState.messages[lastUserIndex]).toMatchObject({
+        selectedTurnVersion: 1,
+        turnVersions: [
+          {
+            user: { text: 'Old question', pastes: ['old source'] },
+            assistant: { text: 'old answer' },
+          },
+          {
+            user: { text: 'Revised question', pastes: ['new source'] },
+            assistant: { text: 'new answer' },
+          },
+        ],
+      });
+
+      chatState.selectTurnVersion(lastUserIndex, 0);
+      expect(chatState.messages[lastUserIndex]).toMatchObject({
+        text: 'Old question',
+        pastes: ['old source'],
+        selectedTurnVersion: 0,
+      });
+      expect(chatState.messages[lastUserIndex + 1]).toMatchObject({
+        type: 'assistant',
+        text: 'old answer',
       });
     });
 

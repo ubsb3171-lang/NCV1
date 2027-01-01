@@ -12,12 +12,14 @@
     scrollRequest = 0,
     onOpenPaste = () => {},
     onEdit = () => {},
+    onSelectVersion = () => {},
   }: {
     messages: ChatMessage[];
     isLoading: boolean;
     scrollRequest?: number;
     onOpenPaste?: (text: string) => void;
     onEdit?: (index: number, message: ChatMessage) => void;
+    onSelectVersion?: (userIndex: number, versionIndex: number) => void;
   } = $props();
 
   let feedEl = $state<HTMLDivElement | null>(null);
@@ -112,8 +114,8 @@
     );
     if (!nestedScroll || nestedScroll.scrollWidth <= nestedScroll.clientWidth) return false;
 
-    const rawDelta = event.deltaX || event.deltaY;
-    const delta = normalizedWheelDelta(rawDelta, event, nestedScroll.clientWidth);
+    const delta = normalizedWheelDelta(event.deltaX, event, nestedScroll.clientWidth);
+    if (!delta) return false;
     const nextLeft = Math.max(
       0,
       Math.min(
@@ -123,22 +125,21 @@
     );
     if (nextLeft === nestedScroll.scrollLeft) return false;
 
-    event.preventDefault();
-    event.stopPropagation();
     nestedScroll.scrollLeft = nextLeft;
     return true;
   }
 
   function handleWheel(e: WheelEvent) {
     if (!feedEl) return;
-    if (scrollNestedContent(e)) return;
-
+    const nestedScrolled = scrollNestedContent(e);
     const delta = normalizedWheelDelta(e.deltaY, e, feedEl.clientHeight);
-    if (!delta) return;
+    if (!nestedScrolled && !delta) return;
     e.preventDefault();
     e.stopPropagation();
-    feedEl.scrollTop += delta;
-    updateScrollStateFromUser();
+    if (delta) {
+      feedEl.scrollTop += delta;
+      updateScrollStateFromUser();
+    }
   }
 
   function scrollToBottom() {
@@ -178,6 +179,11 @@
       if (messages[currentIndex].type === 'user') return currentIndex === index;
     }
     return false;
+  }
+
+  function getSelectedTurnVersion(message: ChatMessage): number {
+    const versionCount = message.turnVersions?.length ?? 0;
+    return Math.max(0, Math.min(message.selectedTurnVersion ?? versionCount - 1, versionCount - 1));
   }
 
   function getTimeLabel(timestamp?: number): string {
@@ -419,6 +425,38 @@
                   /></svg
                 >
               </button>
+              {#if msg.turnVersions && msg.turnVersions.length > 1}
+                {@const selectedVersion = getSelectedTurnVersion(msg)}
+                <div class="version-nav" aria-label="Message versions">
+                  <button
+                    class="action-btn ghost icon-action version-nav-btn"
+                    type="button"
+                    disabled={isLoading || selectedVersion === 0}
+                    onclick={() => onSelectVersion(i, selectedVersion - 1)}
+                    title="Previous version"
+                    aria-label="Previous version"
+                  >
+                    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"
+                      ><path d="m10 3-5 5 5 5" /></svg
+                    >
+                  </button>
+                  <span class="version-count" aria-live="polite">
+                    {selectedVersion + 1}/{msg.turnVersions.length}
+                  </span>
+                  <button
+                    class="action-btn ghost icon-action version-nav-btn"
+                    type="button"
+                    disabled={isLoading || selectedVersion === msg.turnVersions.length - 1}
+                    onclick={() => onSelectVersion(i, selectedVersion + 1)}
+                    title="Next version"
+                    aria-label="Next version"
+                  >
+                    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"
+                      ><path d="m6 3 5 5-5 5" /></svg
+                    >
+                  </button>
+                </div>
+              {/if}
             {/if}
           </div>
         </div>
@@ -845,6 +883,25 @@
     padding-inline-start: 0;
     padding-inline-end: 12px;
     justify-content: flex-end;
+  }
+  .version-nav {
+    display: inline-flex;
+    align-items: center;
+    gap: 1px;
+    margin-inline-start: 2px;
+  }
+  .msg-actions .version-nav-btn {
+    width: 22px;
+  }
+  .version-count {
+    min-width: 2.4em;
+    color: rgba(200, 238, 255, 0.72);
+    font-size: 0.72rem;
+    line-height: 1;
+    text-align: center;
+    white-space: nowrap;
+    user-select: none;
+    -webkit-user-select: none;
   }
   .message-time {
     color: #b8d5dd;

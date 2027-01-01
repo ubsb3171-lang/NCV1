@@ -1,5 +1,5 @@
 // src/lib/features/chat/stores/chatStore.svelte.ts
-import type { ChatMessage } from '$lib/types';
+import type { ChatMessage, ChatMessageSnapshot, ChatTurnVersion } from '$lib/types';
 import { chatService } from '$lib/features/chat/services/chatService';
 import { getChatErrorMessage } from '$lib/features/chat/messages';
 import { combineUserText, getCombinedUserText } from '$lib/features/chat/messageContent';
@@ -84,8 +84,13 @@ class ChatStore {
       }
     }
 
-    const updatedMessages = [...this.messages];
-    updatedMessages[userIndex] = {
+    const currentUser = this.messages[userIndex];
+    const currentAssistant = assistantIndex >= 0 ? this.messages[assistantIndex] : undefined;
+    const priorVersions =
+      currentAssistant?.type === 'assistant'
+        ? this.getTurnVersions(currentUser, currentAssistant)
+        : [];
+    const updatedUser: ChatMessage = {
       type: 'user',
       text: typedText,
       ...(pastes.length > 0 ? { pastes: [...pastes] } : {}),
@@ -97,6 +102,23 @@ class ChatStore {
       timestamp: Date.now(),
       thinkingStartedAt: Date.now(),
     };
+    const turnVersions =
+      currentAssistant?.type === 'assistant'
+        ? [
+            ...priorVersions,
+            {
+              user: this.snapshotUser(updatedUser),
+              assistant: this.snapshotAssistant(assistantPlaceholder),
+            },
+          ]
+        : undefined;
+    if (turnVersions) {
+      updatedUser.turnVersions = turnVersions;
+      updatedUser.selectedTurnVersion = turnVersions.length - 1;
+    }
+
+    const updatedMessages = [...this.messages];
+    updatedMessages[userIndex] = updatedUser;
     if (assistantIndex < 0) {
       assistantIndex = updatedMessages.length;
       updatedMessages.push(assistantPlaceholder);
@@ -136,21 +158,34 @@ class ChatStore {
     } else {
       const previous = this.messages[assistantIndex];
       if (previous?.type !== 'assistant') return;
-      this.messages = this.messages.map((message, index) =>
-        index === assistantIndex
-          ? {
-              ...message,
-              text: '',
-              status: undefined,
-              notice: undefined,
-              errorDetails: undefined,
-              requiresSettings: undefined,
-              thinkingStartedAt: Date.now(),
-              thinkingDurationMs: undefined,
-              thinkingSummary: undefined,
-            }
-          : message,
-      );
+      const user = this.messages[userIndex];
+      if (user.type !== 'user') return;
+      const assistantPlaceholder: ChatMessage = {
+        ...previous,
+        text: '',
+        status: undefined,
+        notice: undefined,
+        errorDetails: undefined,
+        requiresSettings: undefined,
+        thinkingStartedAt: Date.now(),
+        thinkingDurationMs: undefined,
+        thinkingSummary: undefined,
+      };
+      const turnVersions = [
+        ...this.getTurnVersions(user, previous),
+        {
+          user: this.snapshotUser(user),
+          assistant: this.snapshotAssistant(assistantPlaceholder),
+        },
+      ];
+      const updatedMessages = [...this.messages];
+      updatedMessages[userIndex] = {
+        ...user,
+        turnVersions,
+        selectedTurnVersion: turnVersions.length - 1,
+      };
+      updatedMessages[assistantIndex] = assistantPlaceholder;
+      this.messages = updatedMessages;
     }
 
     this.error = null;
@@ -178,6 +213,7 @@ class ChatStore {
             }
           : current,
       );
+      this.syncAssistantTurnVersion(request.assistantIndex);
     }
     this.activeRequest = null;
     this.isLoading = false;
@@ -241,6 +277,7 @@ class ChatStore {
             }
           : message,
       );
+      this.syncAssistantTurnVersion(request.assistantIndex);
     } finally {
       if (this.activeRequest?.id === request.id) {
         const message = this.messages[request.assistantIndex];
@@ -251,6 +288,7 @@ class ChatStore {
               : current,
           );
         }
+        this.syncAssistantTurnVersion(request.assistantIndex);
         this.activeRequest = null;
         this.isLoading = false;
         this.isStreaming = false;
@@ -301,6 +339,7 @@ class ChatStore {
           }
         : current,
     );
+    this.syncAssistantTurnVersion(index);
   }
 
   private appendThoughtAt(index: number, chunk: string) {
@@ -313,6 +352,122 @@ class ChatStore {
             thinkingSummary: chunk ? `${current.thinkingSummary ?? ''}${chunk}` : undefined,
           }
         : current,
+    );
+    this.syncAssistantTurnVersion(index);
+  }
+
+  selectTurnVersion(userIndex: number, versionIndex: number) {
+    if (this.isLoading) return;
+    const user = this.messages[userIndex];
+    if (
+      user?.type !== 'user' ||
+      !user.turnVersions ||
+      !Number.isInteger(versionIndex) ||
+      versionIndex < 0 ||
+      versionIndex >= user.turnVersions.length
+    ) {
+      return;
+    }
+
+    let assistantIndex = -1;
+    for (let index = userIndex + 1; index < this.messages.length; index++) {
+      if (this.messages[index].type === 'user') break;
+      if (this.messages[index].type === 'assistant') {
+        assistantIndex = index;
+        break;
+      }
+    }
+    if (assistantIndex < 0) return;
+
+    const version = user.turnVersions[versionIndex];
+    const assistant = this.messages[assistantIndex];
+    if (assistant.type !== 'assistant') return;
+    const updatedMessages = [...this.messages];
+    updatedMessages[userIndex] = {
+      ...user,
+      text: version.user.text,
+      pastes: version.user.pastes,
+      timestamp: version.user.timestamp,
+      selectedTurnVersion: versionIndex,
+    };
+    updatedMessages[assistantIndex] = {
+      ...assistant,
+      text: version.assistant.text,
+      timestamp: version.assistant.timestamp,
+      status: version.assistant.status,
+      notice: version.assistant.notice,
+      errorDetails: version.assistant.errorDetails,
+      requiresSettings: version.assistant.requiresSettings,
+      thinkingStartedAt: version.assistant.thinkingStartedAt,
+      thinkingDurationMs: version.assistant.thinkingDurationMs,
+      thinkingSummary: version.assistant.thinkingSummary,
+    };
+    this.messages = updatedMessages;
+  }
+
+  private snapshotUser(message: ChatMessage): ChatTurnVersion['user'] {
+    return {
+      text: message.text,
+      ...(message.pastes ? { pastes: [...message.pastes] } : {}),
+      ...(message.timestamp !== undefined ? { timestamp: message.timestamp } : {}),
+    };
+  }
+
+  private snapshotAssistant(message: ChatMessage): ChatMessageSnapshot {
+    return {
+      text: message.text,
+      ...(message.timestamp !== undefined ? { timestamp: message.timestamp } : {}),
+      ...(message.status ? { status: message.status } : {}),
+      ...(message.notice ? { notice: message.notice } : {}),
+      ...(message.errorDetails ? { errorDetails: message.errorDetails } : {}),
+      ...(message.requiresSettings ? { requiresSettings: true } : {}),
+      ...(message.thinkingStartedAt !== undefined
+        ? { thinkingStartedAt: message.thinkingStartedAt }
+        : {}),
+      ...(message.thinkingDurationMs !== undefined
+        ? { thinkingDurationMs: message.thinkingDurationMs }
+        : {}),
+      ...(message.thinkingSummary ? { thinkingSummary: message.thinkingSummary } : {}),
+    };
+  }
+
+  private getTurnVersions(user: ChatMessage, assistant: ChatMessage): ChatTurnVersion[] {
+    if (user.turnVersions?.length) {
+      const selectedIndex = Math.min(
+        Math.max(0, user.selectedTurnVersion ?? user.turnVersions.length - 1),
+        user.turnVersions.length - 1,
+      );
+      return user.turnVersions.slice(0, selectedIndex + 1);
+    }
+    return [{ user: this.snapshotUser(user), assistant: this.snapshotAssistant(assistant) }];
+  }
+
+  private syncAssistantTurnVersion(assistantIndex: number) {
+    const userIndex = findLastIndex(
+      this.messages.slice(0, assistantIndex),
+      (message) => message.type === 'user',
+    );
+    if (userIndex < 0) return;
+    const user = this.messages[userIndex];
+    const assistant = this.messages[assistantIndex];
+    const selectedIndex = user.selectedTurnVersion;
+    if (
+      user.type !== 'user' ||
+      !user.turnVersions ||
+      selectedIndex === undefined ||
+      !user.turnVersions[selectedIndex] ||
+      assistant?.type !== 'assistant'
+    ) {
+      return;
+    }
+
+    const turnVersions = [...user.turnVersions];
+    turnVersions[selectedIndex] = {
+      user: this.snapshotUser(user),
+      assistant: this.snapshotAssistant(assistant),
+    };
+    this.messages = this.messages.map((message, index) =>
+      index === userIndex ? { ...message, turnVersions } : message,
     );
   }
 

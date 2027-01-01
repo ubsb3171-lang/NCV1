@@ -161,6 +161,8 @@
     {scrollRequest}
     onOpenPaste={(text) => openPastePreview(text, 'Pasted text.txt', true)}
     onEdit={startEditing}
+    onSelectVersion={(userIndex, versionIndex) =>
+      chatState.selectTurnVersion(userIndex, versionIndex)}
   />
   <ChatInput
     {inputValue}
