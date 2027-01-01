@@ -83,6 +83,37 @@ describe('ChatInput', () => {
     expect(onSend).not.toHaveBeenCalled();
   });
 
+  it('shows a textarea scrollbar only after content exceeds its five-line height', async () => {
+    const props = {
+      inputValue: '',
+      isLoading: false,
+      onSend: vi.fn(),
+      onInputChange: vi.fn(),
+      onStop: vi.fn(),
+      onOpenPaste: vi.fn(),
+    };
+    const { container, rerender } = render(ChatInput, props);
+    const textarea = container.querySelector<HTMLTextAreaElement>(
+      '.composer-controls > textarea:not(.compact-mirror)',
+    );
+    expect(textarea).not.toBeNull();
+    expect(textarea?.classList.contains('scrollable')).toBe(false);
+
+    Object.defineProperty(textarea!, 'scrollHeight', {
+      configurable: true,
+      get: () => 110,
+    });
+    await rerender({ ...props, inputValue: 'one\ntwo\nthree\nfour\nfive' });
+    await waitFor(() => expect(textarea?.classList.contains('scrollable')).toBe(false));
+
+    Object.defineProperty(textarea!, 'scrollHeight', {
+      configurable: true,
+      get: () => 140,
+    });
+    await rerender({ ...props, inputValue: 'one\ntwo\nthree\nfour\nfive\nsix' });
+    await waitFor(() => expect(textarea?.classList.contains('scrollable')).toBe(true));
+  });
+
   it('scrolls overflowing textarea content with pixel and line wheel deltas', () => {
     const { container } = render(ChatInput, {
       inputValue: 'line one\nline two',

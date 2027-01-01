@@ -51,6 +51,7 @@
   let nextPasteId = 0;
   let appliedDraftRevision = 0;
   let isExpanded = $state(false);
+  let textareaScrollable = $state(false);
   let textareaHeight = $state(24);
   let resizeRequestId = 0;
 
@@ -134,6 +135,7 @@
     if (!element) return;
     if (!isExpanded) {
       textareaHeight = SINGLE_LINE_H;
+      textareaScrollable = false;
       element.style.height = `${SINGLE_LINE_H}px`;
       element.style.minHeight = '';
       return;
@@ -143,6 +145,7 @@
     element.style.minHeight = '0';
     const height = Math.min(Math.max(element.scrollHeight, SINGLE_LINE_H), MAX_H);
     textareaHeight = height;
+    textareaScrollable = element.scrollHeight > height;
     element.style.height = `${height}px`;
     element.style.minHeight = '';
   }
@@ -482,6 +485,7 @@
       onpaste={handlePaste}
       onkeydown={handleKeydown}
       onwheel={handleTextareaWheel}
+      class:scrollable={textareaScrollable}
       spellcheck="false"
       autocomplete="off"></textarea>
 
@@ -677,7 +681,7 @@
     line-height: 1.45;
     letter-spacing: 0;
     overflow-x: hidden;
-    overflow-y: auto;
+    overflow-y: hidden;
     white-space: pre-wrap;
     user-select: text;
     -webkit-user-select: text;
@@ -689,8 +693,11 @@
     height: var(--textarea-height);
     min-height: var(--textarea-height);
     padding: 4px;
-    overflow-y: auto;
+    overflow-y: hidden;
     white-space: pre-wrap;
+  }
+  .composer.multiline .composer-controls > textarea.scrollable {
+    overflow-y: auto;
   }
   .composer-controls > textarea.compact-mirror,
   .composer.multiline .composer-controls > textarea.compact-mirror {
