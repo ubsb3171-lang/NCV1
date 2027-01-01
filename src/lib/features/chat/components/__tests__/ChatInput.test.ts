@@ -83,6 +83,44 @@ describe('ChatInput', () => {
     expect(onSend).not.toHaveBeenCalled();
   });
 
+  it('scrolls overflowing textarea content with pixel and line wheel deltas', () => {
+    const { container } = render(ChatInput, {
+      inputValue: 'line one\nline two',
+      isLoading: false,
+      onSend: vi.fn(),
+      onInputChange: vi.fn(),
+      onStop: vi.fn(),
+      onOpenPaste: vi.fn(),
+    });
+    const textarea = container.querySelector<HTMLTextAreaElement>(
+      '.composer-controls > textarea:not(.compact-mirror)',
+    );
+    expect(textarea).not.toBeNull();
+    Object.defineProperty(textarea!, 'clientHeight', { configurable: true, value: 100 });
+    Object.defineProperty(textarea!, 'scrollHeight', { configurable: true, value: 300 });
+    textarea!.scrollTop = 40;
+
+    const trackpadWheel = new WheelEvent('wheel', {
+      bubbles: true,
+      cancelable: true,
+      deltaY: 18,
+      deltaMode: WheelEvent.DOM_DELTA_PIXEL,
+    });
+    textarea!.dispatchEvent(trackpadWheel);
+    expect(trackpadWheel.defaultPrevented).toBe(true);
+    expect(textarea!.scrollTop).toBe(58);
+
+    const mouseWheel = new WheelEvent('wheel', {
+      bubbles: true,
+      cancelable: true,
+      deltaY: 2,
+      deltaMode: WheelEvent.DOM_DELTA_LINE,
+    });
+    textarea!.dispatchEvent(mouseWheel);
+    expect(mouseWheel.defaultPrevented).toBe(true);
+    expect(textarea!.scrollTop).toBe(98);
+  });
+
   it('returns focus to the textarea after clicking Send', async () => {
     const onSend = vi.fn();
     const { container } = render(ChatInput, {

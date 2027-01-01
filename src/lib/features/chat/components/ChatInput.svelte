@@ -196,6 +196,31 @@
     handleSend();
   }
 
+  function handleTextareaWheel(event: WheelEvent) {
+    const element = event.currentTarget;
+    if (
+      !(element instanceof HTMLTextAreaElement) ||
+      !event.deltaY ||
+      element.scrollHeight <= element.clientHeight
+    ) {
+      return;
+    }
+
+    const delta =
+      event.deltaMode === WheelEvent.DOM_DELTA_LINE
+        ? event.deltaY * 20
+        : event.deltaMode === WheelEvent.DOM_DELTA_PAGE
+          ? event.deltaY * Math.max(element.clientHeight, 1)
+          : event.deltaY;
+    const maxScroll = element.scrollHeight - element.clientHeight;
+    const nextScroll = Math.max(0, Math.min(element.scrollTop + delta, maxScroll));
+    if (nextScroll === element.scrollTop) return;
+
+    event.preventDefault();
+    event.stopPropagation();
+    element.scrollTop = nextScroll;
+  }
+
   function movePasteToDraft(index: number, attachment: PasteAttachment) {
     pasteEditUndo = {
       attachment,
@@ -456,6 +481,7 @@
       oninput={(e) => handleInput(e.currentTarget.value)}
       onpaste={handlePaste}
       onkeydown={handleKeydown}
+      onwheel={handleTextareaWheel}
       spellcheck="false"
       autocomplete="off"></textarea>
 

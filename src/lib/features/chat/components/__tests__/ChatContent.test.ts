@@ -58,7 +58,8 @@ describe('ChatContent interaction behavior', () => {
       deltaMode: WheelEvent.DOM_DELTA_PIXEL,
     });
     textarea!.dispatchEvent(textareaWheel);
-    expect(textareaWheel.defaultPrevented).toBe(false);
+    expect(textareaWheel.defaultPrevented).toBe(true);
+    expect(textarea!.scrollTop).toBe(70);
     expect(feed!.scrollTop).toBe(80);
 
     textarea!.scrollTop = 100;
