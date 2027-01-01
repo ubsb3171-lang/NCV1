@@ -177,6 +177,7 @@ export function createSttRouter(deps: SttRouterDependencies): SttRouter {
             latencyMs: Math.round(performance.now() - started),
             fallbackFrom: [...fallbackFrom],
           };
+          fallbackFrom.push(provider);
           continue;
         }
         return {

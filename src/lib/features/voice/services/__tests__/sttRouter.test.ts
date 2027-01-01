@@ -69,6 +69,23 @@ describe('createSttRouter', () => {
     });
   });
 
+  it('records an empty provider in fallbackFrom when the next provider succeeds', async () => {
+    const router = createSttRouter({
+      live: vi.fn(async () => ({ text: '', provider: 'live' as const })),
+      cloud: vi.fn(async () => ({ text: 'cloud', provider: 'cloud' as const, latencyMs: 2 })),
+      local: vi.fn(),
+      getSttMode: () => 'live',
+      getAllowCloudStt: () => true,
+      clock: () => 0,
+    });
+
+    await expect(router.transcribeSegment(new Float32Array(1600), 16000)).resolves.toMatchObject({
+      text: 'cloud',
+      provider: 'cloud',
+      fallbackFrom: ['live'],
+    });
+  });
+
   it('skips providers in cooldown and retries after the window', async () => {
     let now = 0;
     const live = vi
