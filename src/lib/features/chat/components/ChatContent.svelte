@@ -26,16 +26,10 @@
   function handleCardWheel(event: WheelEvent) {
     const target = event.target;
     if (!(target instanceof Element) || target.closest('.terminal-feed')) return;
+    if (target.closest('textarea:not(.compact-mirror)')) return;
 
     const feed = contentEl?.querySelector<HTMLElement>('.terminal-feed');
     if (!feed || !event.deltaY) return;
-
-    const textarea = target.closest<HTMLTextAreaElement>('textarea:not(.compact-mirror)');
-    if (textarea && textarea.scrollHeight > textarea.clientHeight) {
-      const maxScroll = textarea.scrollHeight - textarea.clientHeight;
-      const canScroll = event.deltaY < 0 ? textarea.scrollTop > 0 : textarea.scrollTop < maxScroll;
-      if (canScroll) return;
-    }
 
     const multiplier =
       event.deltaMode === WheelEvent.DOM_DELTA_LINE

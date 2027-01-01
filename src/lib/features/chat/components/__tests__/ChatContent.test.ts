@@ -24,7 +24,7 @@ describe('ChatContent interaction behavior', () => {
     chatState.isLoading = previousLoading;
   });
 
-  it('keeps wheel scrolling in an overflowing textarea and hands off at its boundary', () => {
+  it('keeps textarea wheel scrolling isolated from the conversation at its boundary', () => {
     const { container } = render(ChatContent);
     const feed = container.querySelector<HTMLElement>('.terminal-feed');
     const composer = container.querySelector<HTMLElement>('.composer');
@@ -70,7 +70,8 @@ describe('ChatContent interaction behavior', () => {
     });
     textarea!.dispatchEvent(textareaEdgeWheel);
     expect(textareaEdgeWheel.defaultPrevented).toBe(true);
-    expect(feed!.scrollTop).toBe(120);
+    expect(textarea!.scrollTop).toBe(100);
+    expect(feed!.scrollTop).toBe(80);
   });
 
   it('does not steal focus when the user moved to a message link during generation', async () => {

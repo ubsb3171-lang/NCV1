@@ -201,13 +201,10 @@
 
   function handleTextareaWheel(event: WheelEvent) {
     const element = event.currentTarget;
-    if (
-      !(element instanceof HTMLTextAreaElement) ||
-      !event.deltaY ||
-      element.scrollHeight <= element.clientHeight
-    ) {
-      return;
-    }
+    if (!(element instanceof HTMLTextAreaElement)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!event.deltaY || element.scrollHeight <= element.clientHeight) return;
 
     const delta =
       event.deltaMode === WheelEvent.DOM_DELTA_LINE
@@ -219,8 +216,6 @@
     const nextScroll = Math.max(0, Math.min(element.scrollTop + delta, maxScroll));
     if (nextScroll === element.scrollTop) return;
 
-    event.preventDefault();
-    event.stopPropagation();
     element.scrollTop = nextScroll;
   }
 
@@ -686,6 +681,7 @@
     user-select: text;
     -webkit-user-select: text;
     touch-action: pan-y;
+    overscroll-behavior-y: contain;
   }
   .composer.multiline .composer-controls > textarea {
     grid-column: 1 / -1;
