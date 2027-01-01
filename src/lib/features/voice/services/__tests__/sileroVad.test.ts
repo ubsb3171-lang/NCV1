@@ -92,6 +92,48 @@ describe('SileroVad', () => {
     expect(events.utterance).toHaveBeenCalledTimes(1);
   });
 
+  it('drains delayed inference and zero-pads a partial final frame', async () => {
+    const frameCount: number[] = [];
+    const onFrame = vi.fn();
+    const infer = vi.fn(async (frames: Float32Array) => {
+      await new Promise((resolve) => setTimeout(resolve, 2));
+      const count = frames.length / FRAME_SAMPLES;
+      frameCount.push(count);
+      return Array(count).fill(0.1);
+    });
+    const vad = new SileroVad({ infer, batchFrames: 2, onFrame });
+    vad.push(new Float32Array(FRAME_SAMPLES * 3 + 7).fill(0.01));
+
+    await vad.finishInput();
+
+    expect(frameCount).toEqual([2, 2]);
+    expect(onFrame).toHaveBeenCalledTimes(4);
+  });
+
+  it('closes the final utterance after EOF silence and finishes queued inference', async () => {
+    const utterances: number[] = [];
+    const levels: number[] = [];
+    const infer = async (frames: Float32Array) =>
+      Array.from({ length: frames.length / FRAME_SAMPLES }, (_, index) => {
+        const start = index * FRAME_SAMPLES;
+        const frame = frames.subarray(start, start + FRAME_SAMPLES);
+        return frame[0] > 0.1 ? 0.9 : 0;
+      });
+    const vad = new SileroVad({
+      infer,
+      batchFrames: 2,
+      onUtteranceLevel: (info) => levels.push(info.voicedMs),
+      onUtterance: () => utterances.push(levels.at(-1) ?? -1),
+    });
+    const pcm = new Float32Array(FRAME_SAMPLES * (8 + 20));
+    pcm.fill(0.25, 0, FRAME_SAMPLES * 8);
+    vad.push(pcm);
+
+    await vad.finishInput();
+
+    expect(utterances).toEqual([8 * 32]);
+  });
+
   it('copies pushed samples (the caller may reuse its buffer)', async () => {
     const { vad, events } = make({ batchFrames: 1, maxBacklogBatches: 100 });
     const buf = audio(speech(12));
@@ -260,7 +302,10 @@ describe('SileroVad', () => {
     const level = vi.fn();
     const { vad, events } = make({
       infer: async (frames) =>
-        Array.from({ length: frames.length / FRAME_SAMPLES }, () => frameProbabilities[frameIndex++]),
+        Array.from(
+          { length: frames.length / FRAME_SAMPLES },
+          () => frameProbabilities[frameIndex++],
+        ),
       onUtteranceLevel: level,
       batchFrames: 1,
       maxBacklogBatches: 100,
