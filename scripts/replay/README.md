@@ -14,8 +14,8 @@ If `--speech-dir` is omitted or has no WAV files, the script uses synthetic spee
 
 **WIP / INCOMPLETE:** the production replay has not been run. Although 599 source WAVs were
 identified, 0 files have been processed; no output manifest or runtime measurements exist yet.
-The runner and UI are implemented but still require a successful Tauri launch and full runtime
-verification.
+The runner and UI are implemented, and the Windows Tauri development app has launched with the
+documented local voice-model setup. Full replay runtime verification is still pending.
 
 In the Tauri development app, open **Settings → Phone → STT → Developer → Replay SLR80 through
 production VAD**, choose the `scripts/spk-spike/data/audio` folder, and run the replay. The isolated
