@@ -242,6 +242,35 @@ function createParser(mathParts: Map<string, MathPlaceholder>): Marked {
 
 const purifier = typeof window === 'undefined' ? null : DOMPurify;
 
+function markSelectableText(html: string): string {
+  const template = document.createElement('template');
+  template.innerHTML = html;
+  const walker = document.createTreeWalker(template.content, NodeFilter.SHOW_TEXT);
+  const textNodes: Text[] = [];
+
+  while (walker.nextNode()) {
+    const node = walker.currentNode as Text;
+    if (
+      !node.data.trim() ||
+      node.parentElement?.closest(
+        'a, button, summary, [role="button"], math, svg, textarea, .cursor-blink',
+      )
+    ) {
+      continue;
+    }
+    textNodes.push(node);
+  }
+
+  for (const node of textNodes) {
+    const wrapper = document.createElement('span');
+    wrapper.className = 'markdown-text';
+    node.replaceWith(wrapper);
+    wrapper.append(node);
+  }
+
+  return template.innerHTML;
+}
+
 if (purifier) {
   purifier.addHook('afterSanitizeAttributes', (node) => {
     if (!(node instanceof Element) || node.localName !== 'a') return;
@@ -343,9 +372,10 @@ export function renderMarkdown(content: string, isStreaming = false): string {
     FORBID_ATTR: ['style'],
   });
   if (!mathParts.size) {
-    return isStreaming
+    const rendered = isStreaming
       ? sanitized.replace(cursorToken, '<span class="cursor-blink" aria-hidden="true">▋</span>')
       : sanitized;
+    return markSelectableText(rendered);
   }
 
   const template = document.createElement('template');
@@ -373,9 +403,10 @@ export function renderMarkdown(content: string, isStreaming = false): string {
     placeholder.replaceWith(renderedMath);
   }
   const rendered = template.innerHTML;
-  return isStreaming
+  const withCursor = isStreaming
     ? rendered.replace(cursorToken, '<span class="cursor-blink" aria-hidden="true">▋</span>')
     : rendered;
+  return markSelectableText(withCursor);
 }
 
 export function getAllowedExternalUrl(href: string): string | null {

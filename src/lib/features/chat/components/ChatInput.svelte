@@ -672,7 +672,7 @@
     color: #c8eeff;
     caret-color: #00f3ff;
     font-family: inherit;
-    font-size: 0.9rem;
+    font-size: var(--chat-content-font-size);
     line-height: 1.45;
     letter-spacing: 0;
     overflow-x: hidden;
@@ -716,7 +716,7 @@
     white-space: pre-wrap;
     overflow-wrap: break-word;
     font-family: inherit;
-    font-size: 0.9rem;
+    font-size: var(--chat-content-font-size);
     line-height: 1.45;
   }
   .composer-controls > textarea::placeholder {

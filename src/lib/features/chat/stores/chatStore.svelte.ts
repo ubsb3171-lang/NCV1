@@ -379,12 +379,16 @@ class ChatStore {
     }
     if (assistantIndex < 0) return;
 
-    const version = user.turnVersions[versionIndex];
     const assistant = this.messages[assistantIndex];
     if (assistant.type !== 'assistant') return;
+    const turnVersions = this.snapshotCurrentTurnVersions(user, assistant);
+    if (!turnVersions) return;
+
+    const version = turnVersions[versionIndex];
     const updatedMessages = [...this.messages];
     updatedMessages[userIndex] = {
       ...user,
+      turnVersions,
       text: version.user.text,
       pastes: version.user.pastes,
       timestamp: version.user.timestamp,
@@ -431,13 +435,34 @@ class ChatStore {
     };
   }
 
+  private snapshotCurrentTurnVersions(
+    user: ChatMessage,
+    assistant: ChatMessage,
+  ): ChatTurnVersion[] | undefined {
+    if (user.type !== 'user' || assistant.type !== 'assistant' || !user.turnVersions?.length) {
+      return;
+    }
+
+    const selectedIndex = Math.min(
+      Math.max(0, user.selectedTurnVersion ?? user.turnVersions.length - 1),
+      user.turnVersions.length - 1,
+    );
+    const turnVersions = [...user.turnVersions];
+    turnVersions[selectedIndex] = {
+      user: this.snapshotUser(user),
+      assistant: this.snapshotAssistant(assistant),
+    };
+    return turnVersions;
+  }
+
   private getTurnVersions(user: ChatMessage, assistant: ChatMessage): ChatTurnVersion[] {
-    if (user.turnVersions?.length) {
+    const turnVersions = this.snapshotCurrentTurnVersions(user, assistant);
+    if (turnVersions) {
       const selectedIndex = Math.min(
-        Math.max(0, user.selectedTurnVersion ?? user.turnVersions.length - 1),
-        user.turnVersions.length - 1,
+        Math.max(0, user.selectedTurnVersion ?? turnVersions.length - 1),
+        turnVersions.length - 1,
       );
-      return user.turnVersions.slice(0, selectedIndex + 1);
+      return turnVersions.slice(0, selectedIndex + 1);
     }
     return [{ user: this.snapshotUser(user), assistant: this.snapshotAssistant(assistant) }];
   }

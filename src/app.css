@@ -16,6 +16,7 @@
   --text-muted: #a0c0d0;
   --font-ui: 'Noto Sans Myanmar', 'Segoe UI', sans-serif;
   --font-mono: 'SF Mono', 'Consolas', 'Courier New', Courier, monospace;
+  --chat-content-font-size: 0.9rem;
   --transition-bounce: cubic-bezier(0.16, 1, 0.3, 1);
 
   /* SubMenu အတွက် alias များ */

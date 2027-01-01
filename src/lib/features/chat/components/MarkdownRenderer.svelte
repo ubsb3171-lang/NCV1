@@ -85,7 +85,7 @@
     font-family: var(--font-ui);
     line-height: 1.7;
     word-break: break-word;
-    font-size: 0.9rem;
+    font-size: var(--chat-content-font-size);
     letter-spacing: 0;
     user-select: text;
     -webkit-user-select: text;
@@ -94,15 +94,13 @@
     user-select: text;
     -webkit-user-select: text;
   }
-  :global(html[data-pointer-source='mouse']) .markdown-body {
+  :global(html[data-pointer-source='mouse']) .markdown-body :global(.markdown-text),
+  :global(html[data-pointer-source='mouse']) .markdown-body :global(.markdown-text *) {
     cursor: text !important;
   }
-  :global(html[data-pointer-source='mouse'])
-    .markdown-body
-    :global(
-      :not(button, button *, a, a *, summary, summary *, [role='button'], [role='button'] *)
-    ) {
-    cursor: text !important;
+  :global(html[data-pointer-source='mouse']) .markdown-body :global(a .markdown-text),
+  :global(html[data-pointer-source='mouse']) .markdown-body :global(a .markdown-text *) {
+    cursor: inherit !important;
   }
 
   /* Paragraphs */
@@ -124,24 +122,7 @@
     margin-block: 10px 6px;
     font-weight: 600;
     text-shadow: 0 0 8px rgba(0, 243, 255, 0.5);
-  }
-  .markdown-body :global(h1) {
-    font-size: 1rem;
-  }
-  .markdown-body :global(h2) {
-    font-size: 0.95rem;
-  }
-  .markdown-body :global(h3) {
-    font-size: 0.9rem;
-  }
-  .markdown-body :global(h4) {
-    font-size: 0.86rem;
-  }
-  .markdown-body :global(h5) {
-    font-size: 0.82rem;
-  }
-  .markdown-body :global(h6) {
-    font-size: 0.78rem;
+    font-size: var(--chat-content-font-size);
   }
 
   /* Inline code */
@@ -151,7 +132,7 @@
     border-radius: 3px;
     padding: 1px 5px;
     font-family: 'SF Mono', 'Consolas', 'Courier New', monospace;
-    font-size: 0.78rem;
+    font-size: var(--chat-content-font-size);
     color: #7df9ff;
   }
 
@@ -218,7 +199,7 @@
     border: none;
     padding: 0;
     color: #a8e6cf;
-    font-size: 0.76rem;
+    font-size: var(--chat-content-font-size);
     line-height: 1.5;
     font-family: 'SF Mono', 'Consolas', 'Courier New', monospace;
   }
@@ -259,7 +240,7 @@
     min-width: 100%;
     border-collapse: collapse;
     color: #e6f4f8;
-    font-size: 0.82rem;
+    font-size: var(--chat-content-font-size);
   }
   .markdown-body :global(th),
   .markdown-body :global(td) {

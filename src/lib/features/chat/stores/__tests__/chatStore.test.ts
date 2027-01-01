@@ -369,6 +369,42 @@ describe('ChatStore', () => {
       expect(chatState.messages[1]).toMatchObject({ type: 'assistant', text: 'retried answer' });
     });
 
+    it('preserves the active version thought summary when navigating between versions', async () => {
+      vi.mocked(chatService.sendMessageStream)
+        .mockImplementationOnce(async (_input, onChunk, _history, options) => {
+          options?.onThought?.('first version thought');
+          onChunk('first answer');
+        })
+        .mockImplementationOnce(async (_input, onChunk, _history, options) => {
+          options?.onThought?.('second version thought');
+          onChunk('second answer');
+        });
+
+      await chatState.sendMessage('Question');
+      await chatState.retryLastAnswer();
+
+      const user = chatState.messages[0];
+      if (user.type !== 'user' || !user.turnVersions) throw new Error('Expected versioned turn');
+      const staleVersions = [...user.turnVersions];
+      staleVersions[1] = {
+        ...staleVersions[1],
+        assistant: { ...staleVersions[1].assistant, thinkingSummary: undefined },
+      };
+      chatState.messages = [
+        { ...user, turnVersions: staleVersions },
+        ...chatState.messages.slice(1),
+      ];
+
+      chatState.selectTurnVersion(0, 0);
+      chatState.selectTurnVersion(0, 1);
+
+      expect(chatState.messages[1]).toMatchObject({
+        type: 'assistant',
+        text: 'second answer',
+        thinkingSummary: 'second version thought',
+      });
+    });
+
     it('replaces only the latest user turn and regenerates it with its pastes', async () => {
       vi.mocked(chatService.sendMessageStream)
         .mockImplementationOnce(async (_input, onChunk) => onChunk('first answer'))

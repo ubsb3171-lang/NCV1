@@ -89,6 +89,13 @@ export function draggable(
     if (e.button !== 0) return;
     if (activePointerId !== null) return;
     const target = e.target;
+    if (
+      e.pointerType === 'mouse' &&
+      target instanceof Element &&
+      window.getComputedStyle(target).cursor === 'text'
+    ) {
+      return;
+    }
     const resizeHandle = target instanceof Element ? target.closest('[data-resize-handle]') : null;
     if (
       e.pointerType !== 'gesture' &&

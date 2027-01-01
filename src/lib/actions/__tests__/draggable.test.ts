@@ -299,6 +299,32 @@ describe('draggable – titlebar clamp', () => {
     el.remove();
   });
 
+  it('keeps mouse text selection separate from card dragging without changing gesture drag', () => {
+    const el = document.createElement('div');
+    el.style.transform = 'translate3d(0px, 100px, 0)';
+    document.body.appendChild(el);
+    const text = document.createElement('span');
+    text.style.cursor = 'text';
+    el.appendChild(text);
+    const onStart = vi.fn();
+
+    const action = draggable(el, { onStart });
+
+    pointerdown(text, 50, 100, 1, 'mouse');
+    pointermove(70, 100, 1);
+    expect(onStart).not.toHaveBeenCalled();
+    expect(getTranslate(el)?.x).toBe(0);
+
+    pointerdown(text, 50, 100, 2, 'gesture');
+    pointermove(70, 100, 2);
+    expect(onStart).toHaveBeenCalledOnce();
+    expect(getTranslate(el)?.x).toBe(20);
+
+    pointerup(70, 100, 2);
+    action.destroy();
+    el.remove();
+  });
+
   it('does not start dragging from a resize handle', () => {
     const el = document.createElement('div');
     el.style.transform = 'translate3d(0px, 100px, 0)';

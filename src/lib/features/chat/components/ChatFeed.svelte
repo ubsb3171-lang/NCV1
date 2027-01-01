@@ -382,7 +382,7 @@
           {#if msg.text.trim()}
             <div class="user-msg" dir="auto">
               <span class="sr-only">Your message</span>
-              <span class="user-text">{msg.text}</span>
+              <span class="user-text"><span class="user-text-content">{msg.text}</span></span>
             </div>
           {/if}
           <div class="msg-actions user-actions" class:loading={isLoading} aria-hidden={isLoading}>
@@ -419,11 +419,9 @@
                 title="Edit"
                 aria-label="Edit"
               >
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
-                  ><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7" /><path
-                    d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"
-                  /></svg
-                >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                  <path d="m3 21 3.75-1 13.2-13.2a2.12 2.12 0 0 0-3-3L3.75 17 3 21Z" />
+                </svg>
               </button>
               {#if msg.turnVersions && msg.turnVersions.length > 1}
                 {@const selectedVersion = getSelectedTurnVersion(msg)}
@@ -656,16 +654,6 @@
     user-select: text;
     -webkit-user-select: text;
   }
-  :global(html[data-pointer-source='mouse']) .terminal-feed .assistant-msg,
-  :global(html[data-pointer-source='mouse'])
-    .terminal-feed
-    .assistant-msg
-    :not(button, button *, a, a *, summary, summary *, [role='button'], [role='button'] *),
-  :global(html[data-pointer-source='mouse']) .terminal-feed .user-msg,
-  :global(html[data-pointer-source='mouse']) .terminal-feed .user-msg * {
-    cursor: text !important;
-  }
-
   .response-notice {
     margin: 6px 0 0;
   }
@@ -793,6 +781,10 @@
     text-align: left;
     white-space: pre-wrap;
     word-break: break-word;
+  }
+
+  :global(html[data-pointer-source='mouse']) .user-text-content {
+    cursor: text !important;
   }
 
   .sent-paste-list {

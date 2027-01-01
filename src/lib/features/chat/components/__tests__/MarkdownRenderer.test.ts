@@ -305,6 +305,19 @@ describe('MarkdownRenderer', () => {
     expect(container.querySelectorAll('ol li')).toHaveLength(3);
   });
 
+  it('marks message text for precise selection cursors without overriding link cursors', () => {
+    const container = render(
+      ['Plain **bold** text and [a link](https://example.com).', '', '```text', 'code', '```'].join(
+        '\n',
+      ),
+    );
+
+    expect(container.querySelector('.markdown-text')?.textContent).toContain('Plain ');
+    expect(container.querySelector('a .markdown-text')).toBeNull();
+    expect(container.querySelector('pre code .markdown-text')?.textContent).toBe('code');
+    expect(container.textContent).toContain('Plain bold text and a link.');
+  });
+
   it('sanitizes hostile HTML after aligned-table normalization', () => {
     const container = render(
       [

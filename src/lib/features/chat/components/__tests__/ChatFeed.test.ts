@@ -89,6 +89,7 @@ describe('ChatFeed error actions', () => {
     ]);
     expect(buttons.every((button) => button.classList.contains('icon-action'))).toBe(true);
     expect(buttons.every((button) => button.textContent?.trim() === '')).toBe(true);
+    expect(buttons[1].querySelectorAll('path')).toHaveLength(1);
   });
 
   it('shows version navigation for the latest user turn and selects another version', async () => {
