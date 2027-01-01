@@ -6,12 +6,15 @@ pub const SAMPLE_RATE: usize = 16_000;
 #[derive(Clone, Debug)]
 pub struct ProfileConfig {
     pub owner_match: f32,
+    pub owner_match_short: Option<f32>,
+    pub owner_match_long: f32,
     pub other_match: f32,
     pub candidate_match: f32,
     pub refine_match: f32,
     pub grey_zone_floor: f32,
     pub owner_grey_zone_floor: f32,
     pub min_classify_voiced_ms: u32,
+    pub long_classify_voiced_ms: u32,
     pub min_candidate_voiced_ms: u32,
     pub min_owner_voiced_ms: u32,
     pub min_owner_clips: usize,
@@ -36,12 +39,15 @@ impl Default for ProfileConfig {
     fn default() -> Self {
         Self {
             owner_match: 0.80,
+            owner_match_short: Some(0.80),
+            owner_match_long: 0.80,
             other_match: 0.80,
             candidate_match: 0.84,
             refine_match: 0.86,
             grey_zone_floor: 0.65,
             owner_grey_zone_floor: 0.60,
             min_classify_voiced_ms: 500,
+            long_classify_voiced_ms: 4_000,
             min_candidate_voiced_ms: 2_000,
             min_owner_voiced_ms: 15_000,
             min_owner_clips: 3,
@@ -61,6 +67,103 @@ impl Default for ProfileConfig {
             pitch_low_max_hz: 130.0,
             pitch_high_min_hz: 210.0,
         }
+    }
+}
+
+impl ProfileConfig {
+    /// Returns per-model thresholds keyed by model SHA-256 (like the fbank table).
+    /// Unknown models fall back to `ProfileConfig::default()`.
+    ///
+    /// UNVALIDATED: Model A values below were calibrated on clean, female-only,
+    /// single-session SLR80 read speech. Household members and children score
+    /// higher against the owner than unrelated adult SLR80 speakers.
+    pub fn for_model(sha256: &str) -> Self {
+        if sha256 == crate::fbank::MODEL_A_SHA256 {
+            return Self {
+                // UNVALIDATED: 2-fold SLR80 first_4s lowest threshold with FAR<=1% & accept>=95%.
+                owner_match: 0.5728,
+                // UNVALIDATED: 2-fold SLR80 first_2s lowest threshold with FAR<=1% & accept>=95%.
+                owner_match_short: Some(0.5391),
+                // UNVALIDATED: 2-fold SLR80 first_4s lowest threshold with FAR<=1% & accept>=95%.
+                owner_match_long: 0.5728,
+                // UNVALIDATED: SLR80 4s different-speaker pairwise p99 (1.0% false match at 4s).
+                other_match: 0.5460,
+                // UNVALIDATED: SLR80 4s different-speaker pairwise p99.5 (0.5% false promote at 4s).
+                candidate_match: 0.5686,
+                // UNVALIDATED: SLR80 4s same-speaker centroid-vs-test p25 (above impostor max).
+                refine_match: 0.8131,
+                // UNVALIDATED: SLR80 4s different-speaker pairwise p95.
+                grey_zone_floor: 0.4718,
+                // UNVALIDATED: SLR80 2s impostor centroid-vs-test p95.
+                owner_grey_zone_floor: 0.4803,
+                // UNVALIDATED: minimum voiced duration for classification (below -> Unknown(TooShort)).
+                min_classify_voiced_ms: 2_000,
+                long_classify_voiced_ms: 4_000,
+                ..Self::default()
+            };
+        }
+        Self::default()
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        let mut unit_fields = vec![
+            ("owner_match", self.owner_match),
+            ("owner_match_long", self.owner_match_long),
+            ("other_match", self.other_match),
+            ("candidate_match", self.candidate_match),
+            ("refine_match", self.refine_match),
+            ("grey_zone_floor", self.grey_zone_floor),
+            ("owner_grey_zone_floor", self.owner_grey_zone_floor),
+            ("min_pairwise_cosine", self.min_pairwise_cosine),
+            ("min_original_owner_cosine", self.min_original_owner_cosine),
+            ("max_clipping_fraction", self.max_clipping_fraction),
+            ("clipping_amplitude", self.clipping_amplitude),
+            ("pitch_min_correlation", self.pitch_min_correlation),
+        ];
+        if let Some(short) = self.owner_match_short {
+            unit_fields.push(("owner_match_short", short));
+        }
+        for (name, value) in unit_fields {
+            if !value.is_finite() || value <= 0.0 || value >= 1.0 {
+                return Err(format!(
+                    "ProfileConfig.{name} must be strictly in (0, 1); got {value}"
+                ));
+            }
+        }
+        if self.owner_grey_zone_floor >= self.owner_match {
+            return Err("ProfileConfig requires owner_grey_zone_floor < owner_match".into());
+        }
+        if self.owner_grey_zone_floor >= self.owner_match_long {
+            return Err("ProfileConfig requires owner_grey_zone_floor < owner_match_long".into());
+        }
+        if let Some(short) = self.owner_match_short {
+            if self.owner_grey_zone_floor >= short {
+                return Err(
+                    "ProfileConfig requires owner_grey_zone_floor < owner_match_short".into(),
+                );
+            }
+            if short > self.refine_match {
+                return Err("ProfileConfig requires owner_match_short <= refine_match".into());
+            }
+        }
+        if self.grey_zone_floor >= self.other_match {
+            return Err("ProfileConfig requires grey_zone_floor < other_match".into());
+        }
+        if self.other_match > self.candidate_match {
+            return Err("ProfileConfig requires other_match <= candidate_match".into());
+        }
+        if self.owner_match > self.refine_match {
+            return Err("ProfileConfig requires owner_match <= refine_match".into());
+        }
+        if self.owner_match_long > self.refine_match {
+            return Err("ProfileConfig requires owner_match_long <= refine_match".into());
+        }
+        if self.min_classify_voiced_ms > self.long_classify_voiced_ms {
+            return Err(
+                "ProfileConfig requires min_classify_voiced_ms <= long_classify_voiced_ms".into(),
+            );
+        }
+        Ok(())
     }
 }
 
@@ -223,18 +326,33 @@ pub struct Profiles {
 }
 
 impl Profiles {
-    pub fn new(config: ProfileConfig) -> Self {
-        Self {
+    pub fn try_new(config: ProfileConfig) -> Result<Self, String> {
+        config.validate()?;
+        Ok(Self {
             config,
             owner: None,
             others: Vec::new(),
             candidates: Vec::new(),
             next_other: 1,
-        }
+        })
+    }
+
+    pub fn new(config: ProfileConfig) -> Self {
+        Self::try_new(config).unwrap_or_else(|error| panic!("invalid ProfileConfig: {error}"))
+    }
+
+    pub fn for_model(sha256: &str) -> Result<Self, String> {
+        Self::try_new(ProfileConfig::for_model(sha256))
     }
 
     pub fn with_defaults() -> Self {
         Self::new(ProfileConfig::default())
+    }
+
+    pub fn set_config(&mut self, config: ProfileConfig) -> Result<(), String> {
+        config.validate()?;
+        self.config = config;
+        Ok(())
     }
 
     pub fn config(&self) -> &ProfileConfig {
@@ -428,8 +546,18 @@ impl Profiles {
                     reason: UnknownReason::LowQuality,
                 };
             }
+            let owner_threshold = if voiced_ms >= self.config.long_classify_voiced_ms {
+                Some(self.config.owner_match_long)
+            } else {
+                self.config.owner_match_short
+            };
+            let Some(owner_threshold) = owner_threshold else {
+                return ProfileLabel::Unknown {
+                    reason: UnknownReason::TooShort,
+                };
+            };
             let similarity = cosine(&owner.centroid, &normalized);
-            if similarity >= self.config.owner_match {
+            if similarity >= owner_threshold {
                 return ProfileLabel::Owner { similarity };
             }
             if similarity >= self.config.owner_grey_zone_floor {
@@ -1151,5 +1279,106 @@ mod tests {
             })
             .collect();
         assert!(pitch_band_with_config(&noise, &config).is_none());
+    }
+
+    #[test]
+    fn profile_config_for_model_uses_calibrated_model_a_and_defaults_for_unknown() {
+        let model_a = ProfileConfig::for_model(crate::fbank::MODEL_A_SHA256);
+        assert!(model_a.validate().is_ok());
+        assert_eq!(model_a.min_classify_voiced_ms, 2_000);
+        assert!(model_a.owner_match_short.is_some());
+        assert!(model_a.owner_match_long < 0.80);
+
+        let unknown = ProfileConfig::for_model("unknown-sha");
+        assert_eq!(unknown.owner_match, ProfileConfig::default().owner_match);
+        assert_eq!(
+            unknown.min_classify_voiced_ms,
+            ProfileConfig::default().min_classify_voiced_ms
+        );
+    }
+
+    #[test]
+    fn profile_config_validate_rejects_out_of_bounds_and_misordered_thresholds() {
+        let bad_bounds = ProfileConfig {
+            owner_match: 1.0,
+            ..ProfileConfig::default()
+        };
+        assert!(bad_bounds.validate().is_err());
+        assert!(Profiles::try_new(bad_bounds).is_err());
+
+        let bad_owner_floor = ProfileConfig {
+            owner_grey_zone_floor: 0.85,
+            ..ProfileConfig::default()
+        };
+        assert!(bad_owner_floor.validate().is_err());
+
+        let bad_other_order = ProfileConfig {
+            other_match: 0.85,
+            candidate_match: 0.84,
+            ..ProfileConfig::default()
+        };
+        assert!(bad_other_order.validate().is_err());
+
+        let bad_refine = ProfileConfig {
+            owner_match: 0.87,
+            owner_match_long: 0.87,
+            refine_match: 0.86,
+            ..ProfileConfig::default()
+        };
+        assert!(bad_refine.validate().is_err());
+    }
+
+    #[test]
+    fn length_dependent_owner_thresholds_and_disabled_short_bucket() {
+        let config = ProfileConfig {
+            min_classify_voiced_ms: 2_000,
+            long_classify_voiced_ms: 4_000,
+            owner_match_short: Some(0.54),
+            owner_match_long: 0.58,
+            owner_match: 0.58,
+            owner_grey_zone_floor: 0.48,
+            ..ProfileConfig::default()
+        };
+        let mut profiles = enrolled(config);
+        // 0.56 passes short (2-4s) but is GreyZone for long (>=4s).
+        let vec = [0.56f32, (1.0f32 - 0.56 * 0.56).sqrt()];
+        assert_eq!(
+            profiles.classify(&vec, 1_500, -20.0),
+            ProfileLabel::Unknown {
+                reason: UnknownReason::TooShort
+            }
+        );
+        assert!(matches!(
+            profiles.classify(&vec, 2_500, -20.0),
+            ProfileLabel::Owner { .. }
+        ));
+        assert_eq!(
+            profiles.classify(&vec, 4_000, -20.0),
+            ProfileLabel::Unknown {
+                reason: UnknownReason::GreyZone
+            }
+        );
+
+        // If short bucket cannot meet criteria (None), 2-4s stays Unknown.
+        let disabled_short = ProfileConfig {
+            min_classify_voiced_ms: 2_000,
+            long_classify_voiced_ms: 4_000,
+            owner_match_short: None,
+            owner_match_long: 0.58,
+            owner_match: 0.58,
+            owner_grey_zone_floor: 0.48,
+            ..ProfileConfig::default()
+        };
+        let mut profiles = enrolled(disabled_short);
+        assert_eq!(
+            profiles.classify(&[1.0, 0.0], 2_500, -20.0),
+            ProfileLabel::Unknown {
+                reason: UnknownReason::TooShort
+            }
+        );
+        assert!(matches!(
+            profiles.classify(&[1.0, 0.0], 4_000, -20.0),
+            ProfileLabel::Owner { .. }
+        ));
     }
 }

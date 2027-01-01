@@ -179,6 +179,25 @@ export class SileroVad {
       this.dispatch(this.ready.splice(0, this.o.batchFrames));
   }
 
+  /** Flush partial input, wait for queued inference, and close any remaining utterance. */
+  async finishInput(): Promise<void> {
+    if (this.failed) {
+      await this.chain;
+      return;
+    }
+    if (this.carry.length > 0) {
+      const finalFrame = new Float32Array(FRAME_SAMPLES);
+      finalFrame.set(this.carry);
+      this.ready.push(finalFrame);
+      this.carry = new Float32Array(0);
+    }
+    while (!this.failed && this.ready.length > 0) {
+      this.dispatch(this.ready.splice(0, this.o.batchFrames));
+    }
+    await this.chain;
+    if (!this.failed && this.speaking) this.finish();
+  }
+
   /** Ends the current utterance early (if enough voiced audio was captured). Returns true if flushed. */
   flushEarly(): boolean {
     if (this.failed || !this.speaking || this.voicedFrames * FRAME_MS < this.o.minUtteranceMs) {

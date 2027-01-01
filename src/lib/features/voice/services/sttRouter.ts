@@ -155,7 +155,6 @@ export function createSttRouter(deps: SttRouterDependencies): SttRouter {
     const fallbackFrom: SttProvider[] = [];
     let lastError: unknown;
     let lastEmpty: SttSegmentResult | undefined;
-    let thrownCount = 0;
     for (const provider of chain()) {
       if (exclude.includes(provider)) continue;
       if (health.isBlocked(provider)) continue;
@@ -171,7 +170,6 @@ export function createSttRouter(deps: SttRouterDependencies): SttRouter {
         );
         const text = raw.text.trim();
         if (!text) {
-          fallbackFrom.push(provider);
           count('stt_fallback');
           lastEmpty = {
             text: '',
@@ -190,7 +188,6 @@ export function createSttRouter(deps: SttRouterDependencies): SttRouter {
       } catch (error) {
         if (signal?.aborted || (error instanceof Error && error.name === 'AbortError')) throw error;
         lastError = error;
-        thrownCount += 1;
         fallbackFrom.push(provider);
         count('stt_fallback');
         const kind =
@@ -202,7 +199,7 @@ export function createSttRouter(deps: SttRouterDependencies): SttRouter {
         health.block(provider, retryAt);
       }
     }
-    if (lastEmpty && thrownCount === 0) return lastEmpty;
+    if (lastEmpty) return lastEmpty;
     const error = new Error('stt_all_failed');
     count('stt_all_failed');
     (error as Error & { cause?: unknown }).cause = lastError;

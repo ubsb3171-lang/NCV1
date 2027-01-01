@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, onMount } from 'svelte';
+  import { onDestroy } from 'svelte';
   import { voiceSettings } from '../stores/voiceSettingsStore.svelte';
   import {
     computeVadVoicedMs,
@@ -9,6 +9,7 @@
     type SpeakerStatus,
   } from '$lib/features/voice/services/speakerIdService';
   import { vadAvailable, vadProcess, vadReset } from '$lib/features/voice/services/vadService';
+  import { startPcmCapture, type PcmCaptureSession } from '$lib/features/voice/services/pcmCapture';
 
   const SENTENCES = [
     'မင်္ဂလာပါ၊ my name is Nova.',
@@ -34,7 +35,7 @@
   let recording = $state(false);
   let busy = $state(false);
   let takeError = $state('');
-  let recorder: MediaRecorder | null = null;
+  let captureSession: PcmCaptureSession | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let destroyed = false;
 
@@ -49,11 +50,13 @@
       totalAudioMs <= MAX_TOTAL_AUDIO_MS,
   );
 
-  onMount(() => void refreshStatus());
+  $effect(() => {
+    void refreshStatus(voiceSettings.autoGainControl);
+  });
 
-  async function refreshStatus() {
+  async function refreshStatus(autoGainControl: boolean = voiceSettings.autoGainControl) {
     try {
-      status = await speakerIdService.status();
+      status = await speakerIdService.status(autoGainControl);
       statusError = '';
     } catch (error) {
       statusError = error instanceof Error ? error.message : String(error);
@@ -66,91 +69,74 @@
 
   async function toggleRecording() {
     if (recording) {
-      stopRecording();
+      await stopRecording();
       return;
     }
     if (busy || clips.length >= SENTENCES.length || !status?.modelInstalled) return;
     busy = true;
     takeError = '';
-    let stream: MediaStream | null = null;
     try {
-      stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-          sampleRate: SAMPLE_RATE,
-        },
+      const session = await startPcmCapture({
+        deviceId: voiceSettings.microphoneDeviceId,
+        autoGainControl: voiceSettings.autoGainControl,
       });
       if (destroyed) {
-        stream.getTracks().forEach((track) => track.stop());
+        await session.stop();
         return;
       }
-      const chunks: Blob[] = [];
-      const current = new MediaRecorder(stream);
-      current.ondataavailable = (event) => chunks.push(event.data);
-      current.onstop = () => {
-        stream?.getTracks().forEach((track) => track.stop());
-        void processTake(new Blob(chunks, { type: current.mimeType }));
-      };
-      current.start();
-      recorder = current;
+      captureSession = session;
       recording = true;
-      timer = setTimeout(stopRecording, MAX_RECORD_MS);
+      timer = setTimeout(() => void stopRecording(), MAX_RECORD_MS);
     } catch (error) {
       takeError = `Microphone error: ${error instanceof Error ? error.message : String(error)}`;
-      stream?.getTracks().forEach((track) => track.stop());
     } finally {
       busy = false;
     }
   }
 
-  function stopRecording() {
+  async function stopRecording() {
     if (timer !== undefined) clearTimeout(timer);
     timer = undefined;
+    const active = captureSession;
+    captureSession = null;
     recording = false;
-    if (recorder?.state === 'recording') recorder.stop();
+    if (!active) return;
+    const pcm = await active.stop();
+    await processTake(pcm);
   }
 
-  async function processTake(blob: Blob) {
+  async function processTake(rawPcm: Float32Array) {
     if (destroyed) return;
     busy = true;
     try {
-      const context = new AudioContext({ sampleRate: SAMPLE_RATE });
-      try {
-        const audio = await context.decodeAudioData(await blob.arrayBuffer());
-        const source = audio.getChannelData(0).slice();
-        const trimmed = trimSilence(source, audio.sampleRate);
-        if (trimmed.pcm.length === 0) {
-          takeError = 'No speech was detected. Please retry this take.';
-          return;
-        }
-        if (!vadAvailable()) {
-          takeError =
-            'Silero VAD is unavailable in this setup view. Use a setup-screen VAD worker as the smallest alternative.';
-          return;
-        }
-        await vadReset();
-        const voicedMs = await computeVadVoicedMs(trimmed.pcm, vadProcess);
-        const durationMs = Math.round((trimmed.pcm.length / SAMPLE_RATE) * 1000);
-        if (totalAudioMs + durationMs > MAX_TOTAL_AUDIO_MS) {
-          takeError =
-            'This take would exceed the 20-second audio limit. Please retry with less audio.';
-          return;
-        }
-        clips = [
-          ...clips,
-          {
-            pcm: trimmed.pcm,
-            voicedMs,
-            durationMs,
-            sentence: currentSentence,
-          },
-        ];
-        takeError = '';
-      } finally {
-        await context.close();
+      const trimmed = trimSilence(rawPcm, SAMPLE_RATE);
+      if (trimmed.pcm.length === 0) {
+        takeError = 'No speech was detected. Please retry this take.';
+        return;
       }
+      if (!vadAvailable()) {
+        takeError =
+          'Silero VAD is unavailable in this setup view. Use a setup-screen VAD worker as the smallest alternative.';
+        return;
+      }
+      await vadReset();
+      const voicedMs = await computeVadVoicedMs(trimmed.pcm, vadProcess);
+      const durationMs = Math.round((trimmed.pcm.length / SAMPLE_RATE) * 1000);
+      if (totalAudioMs + durationMs > MAX_TOTAL_AUDIO_MS) {
+        takeError =
+          'This take would exceed the 20-second audio limit. Please retry with less audio.';
+        return;
+      }
+      clips = [
+        ...clips,
+        {
+          pcm: trimmed.pcm,
+          voicedMs,
+          durationMs,
+          sentence: currentSentence,
+        },
+      ];
+      takeError = '';
     } catch (error) {
       takeError = `Could not process this take: ${error instanceof Error ? error.message : String(error)}`;
     } finally {
@@ -163,7 +149,11 @@
     busy = true;
     takeError = '';
     try {
-      const result = await speakerIdService.enroll(name.trim(), clips);
+      const result = await speakerIdService.enroll(
+        name.trim(),
+        clips,
+        voiceSettings.autoGainControl,
+      );
       if (result.ok) {
         clips = [];
         name = '';
@@ -200,7 +190,7 @@
 
   onDestroy(() => {
     destroyed = true;
-    stopRecording();
+    void stopRecording();
   });
 </script>
 
@@ -240,6 +230,9 @@
     <p class="owner-status">Owner voice: {status.ownerName ?? 'enrolled'}</p>
     {#if status.needsReenroll}
       <p class="error">This voice profile needs to be enrolled again for the installed model.</p>
+    {/if}
+    {#if status.captureMismatch}
+      <p class="error">Call AGC setting differs from enrollment; re-enroll if recognition drops.</p>
     {/if}
     <button class="delete-button" type="button" disabled={busy} onclick={deleteOwner}>
       Delete my voice

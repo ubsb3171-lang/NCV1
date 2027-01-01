@@ -4,10 +4,11 @@ use std::{
     path::PathBuf,
 };
 
-use moe_spk::evaluation::{evaluate_rows_at_threshold, EvaluationRow};
+use moe_spk::evaluation::{evaluate_rows_at_threshold, EvaluationRow, UNVALIDATED_CAVEAT};
 use serde_json::Value;
 
 fn main() {
+    eprintln!("{UNVALIDATED_CAVEAT}");
     if let Err(error) = run() {
         eprintln!("{error}");
         std::process::exit(1);

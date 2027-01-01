@@ -434,6 +434,48 @@ describe('VoiceCall with Silero VAD', () => {
     expect(saveUtterance.mock.calls.at(-1)?.[1].ttsOverlap).toBe(false);
   });
 
+  it('marks speakerReliable false during Nova speech while keeping label and similarity', async () => {
+    setDevRecorderEnabled(true);
+    voiceSettings.setSpeakerIdEnabled(true);
+    callSettings.setBargeIn(true);
+    vi.spyOn(DevRecorder.prototype, 'beginCall').mockReturnValue(true);
+    const saveUtterance = vi.spyOn(DevRecorder.prototype, 'saveUtterance').mockResolvedValue(null);
+    h.speakerClassify.mockResolvedValue({
+      label: 'Owner',
+      id: 'owner-parker',
+      sim: 0.72,
+      ownerSimilarity: 0.72,
+      bestOtherSimilarity: 0.21,
+      unknownReason: null,
+      pitchBand: 'Mid',
+      f0Hz: 150,
+      latencyMs: 12,
+    });
+    await startCall();
+
+    // First utterance while Nova is speaking -> speakerReliable: false, label & similarity kept.
+    h.ttsMock.isSpeaking = true;
+    await feedFull([...speech(12), ...quiet(30)]);
+    await settle();
+
+    expect(saveUtterance).toHaveBeenCalled();
+    const firstMeta = saveUtterance.mock.calls.at(-1)?.[1];
+    expect(firstMeta?.ttsOverlap).toBe(true);
+    expect(firstMeta?.speakerLabel).toBe('Owner');
+    expect(firstMeta?.ownerSimilarity).toBe(0.72);
+    expect(firstMeta?.speakerReliable).toBe(false);
+
+    // Second utterance while Nova is quiet -> speakerReliable: true.
+    h.ttsMock.isSpeaking = false;
+    await feedFull([...speech(12), ...quiet(30)]);
+    await settle();
+
+    const secondMeta = saveUtterance.mock.calls.at(-1)?.[1];
+    expect(secondMeta?.ttsOverlap).toBe(false);
+    expect(secondMeta?.speakerLabel).toBe('Owner');
+    expect(secondMeta?.speakerReliable).toBe(true);
+  });
+
   it('closes recorder and call state when the microphone track ends', async () => {
     setDevRecorderEnabled(true);
     vi.spyOn(DevRecorder.prototype, 'beginCall').mockReturnValue(true);

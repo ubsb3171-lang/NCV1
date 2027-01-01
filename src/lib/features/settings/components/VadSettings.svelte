@@ -524,10 +524,11 @@
   {#if devToolsEnabled}
     <div class="section-header">
       <span class="section-title">Developer</span>
-      <p class="section-hint">
-        Opt-in local-only microphone recordings for debugging and speaker-ID spikes.
-      </p>
+      <p class="section-hint">Local-only VAD replay and microphone recordings for debugging.</p>
     </div>
+    <a class="toggle-btn offline-replay-link" href="/d1-vad-replay">
+      Replay SLR80 through production VAD
+    </a>
     <label class="agc-control">
       <span>Dev recorder</span>
       <input type="checkbox" checked={devRecorderEnabled} onchange={toggleDevRecorder} />
@@ -670,6 +671,13 @@
     font-weight: bold;
     letter-spacing: 1px;
     transition: all 0.2s;
+  }
+
+  .offline-replay-link {
+    flex: none;
+    width: fit-content;
+    color: #00f3ff;
+    text-decoration: none;
   }
 
   :global(html:not([data-pointer-source='gesture'])) .toggle-btn:hover:not(.active),

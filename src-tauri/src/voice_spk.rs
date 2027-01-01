@@ -11,7 +11,10 @@ use std::{
 
 use moe_spk::{
     embedder::{model_sha256, selected_model_path, SpeakerEmbedder, MAX_INPUT_SAMPLES},
-    profiles::{EnrollmentClip, PitchBand, ProfileLabel, Profiles, UnknownReason, SAMPLE_RATE},
+    profiles::{
+        EnrollmentClip, PitchBand, ProfileConfig, ProfileLabel, Profiles, UnknownReason,
+        SAMPLE_RATE,
+    },
 };
 use serde::{Deserialize, Serialize};
 use tauri::ipc::{InvokeBody, Request};
@@ -27,6 +30,7 @@ const MAX_CLASSIFICATION_SECONDS: usize = 4;
 const MAX_CLASSIFICATION_SAMPLES: usize = SAMPLE_RATE * MAX_CLASSIFICATION_SECONDS;
 const MINIMUM_ENROLLMENT_LEVEL_DBFS: f32 = -55.0;
 const OWNER_SCHEMA_VERSION: u32 = 1;
+const CAPTURE_PROFILE_SCHEMA_VERSION: u32 = 1;
 static NEXT_TEMP_FILE: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone)]
@@ -54,6 +58,13 @@ struct SpeakerInner {
     owner_record: Option<OwnerProfileRecord>,
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct CaptureProfile {
+    schema_version: u32,
+    agc: bool,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct OwnerProfileRecord {
@@ -62,6 +73,8 @@ struct OwnerProfileRecord {
     centroid: Vec<f32>,
     model_sha256: String,
     created_at_unix_ms: u128,
+    #[serde(default)]
+    capture_profile: Option<CaptureProfile>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -79,6 +92,7 @@ pub struct SpeakerStatus {
     owner_enrolled: bool,
     owner_name: Option<String>,
     needs_reenroll: bool,
+    capture_mismatch: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -113,13 +127,21 @@ pub fn init<R: Runtime>(app: &tauri::App<R>) -> Result<(), Box<dyn std::error::E
         }
     };
     let owner_record = match owner_record {
-        Some(record) => match profiles.restore_owner(&record.name, record.centroid.clone()) {
-            Ok(()) => Some(record),
-            Err(error) => {
-                log::error!("Ignoring invalid speaker owner profile: {error}");
+        Some(record) => {
+            if let Err(error) = profiles.set_config(ProfileConfig::for_model(&record.model_sha256))
+            {
+                log::error!("Ignoring invalid speaker profile configuration: {error}");
                 None
+            } else {
+                match profiles.restore_owner(&record.name, record.centroid.clone()) {
+                    Ok(()) => Some(record),
+                    Err(error) => {
+                        log::error!("Ignoring invalid speaker owner profile: {error}");
+                        None
+                    }
+                }
             }
-        },
+        }
         None => None,
     };
 
@@ -183,7 +205,7 @@ impl SpeakerState {
             .ok_or_else(|| "speaker model could not be loaded".to_owned())
     }
 
-    fn status_sync(&self) -> Result<SpeakerStatus, String> {
+    fn status_sync(&self, current_agc: Option<bool>) -> Result<SpeakerStatus, String> {
         let model_path = match self.resolve_model_path() {
             Ok(path) => path,
             Err(error) => {
@@ -210,12 +232,16 @@ impl SpeakerState {
         let owner_record = inner.owner_record.as_ref();
         let needs_reenroll =
             owner_record.is_some_and(|owner| owner_needs_reenroll(owner, hash.as_deref()));
+        let capture_mismatch = owner_record
+            .and_then(|owner| owner.capture_profile.as_ref())
+            .is_some_and(|profile| capture_profile_mismatch(profile, current_agc));
         Ok(SpeakerStatus {
             model_installed,
             model_sha256: hash,
             owner_enrolled: owner_record.is_some(),
             owner_name: owner_record.map(|owner| owner.name.clone()),
             needs_reenroll,
+            capture_mismatch,
         })
     }
 
@@ -291,6 +317,7 @@ impl SpeakerState {
         name: &str,
         metadata: &[EnrollmentClipMetadata],
         bytes: &[u8],
+        capture_agc: Option<bool>,
     ) -> Result<EnrollmentResponse, String> {
         let samples = decode_pcm(bytes)?;
         validate_enrollment_metadata(metadata, samples.len())?;
@@ -329,6 +356,7 @@ impl SpeakerState {
             });
         }
         let mut profiles = inner.profiles.clone();
+        profiles.set_config(ProfileConfig::for_model(&model_hash))?;
         let total_voiced_ms = enrollment_clips
             .iter()
             .map(|clip| u64::from(clip.voiced_ms))
@@ -359,6 +387,7 @@ impl SpeakerState {
                 .duration_since(UNIX_EPOCH)
                 .map_err(|error| error.to_string())?
                 .as_millis(),
+            capture_profile: capture_profile_for(capture_agc),
         };
         write_owner_record(&self.owner_path, &record)?;
         inner.profiles = profiles;
@@ -388,6 +417,9 @@ impl SpeakerState {
         if let Some(record) = inner.owner_record.as_ref() {
             require_owner_model_match(record, &model_hash)?;
         }
+        inner
+            .profiles
+            .set_config(ProfileConfig::for_model(&model_hash))?;
         let embedding = self
             .ensure_embedder(&mut inner, model_path.as_deref())?
             .embed(samples)?;
@@ -448,9 +480,12 @@ pub struct EnrollmentResponse {
 }
 
 #[tauri::command]
-pub async fn spk_status(state: State<'_, SpeakerState>) -> Result<SpeakerStatus, String> {
+pub async fn spk_status(
+    agc: Option<bool>,
+    state: State<'_, SpeakerState>,
+) -> Result<SpeakerStatus, String> {
     let state = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || state.status_sync())
+    tauri::async_runtime::spawn_blocking(move || state.status_sync(agc))
         .await
         .map_err(|error| error.to_string())?
 }
@@ -470,11 +505,19 @@ pub async fn spk_enroll(
     let name = percent_decode_header(name)?;
     let metadata_text = required_header(&request, "x-spk-clips")?;
     let metadata: Vec<EnrollmentClipMetadata> = parse_header_json(metadata_text)?;
+    let capture_agc = parse_capture_agc_header(
+        request
+            .headers()
+            .get("x-spk-capture-agc")
+            .map(|value| value.to_str().unwrap_or("")),
+    )?;
     let body = bytes.to_vec();
     let state = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || state.enroll_sync(&name, &metadata, &body))
-        .await
-        .map_err(|error| error.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        state.enroll_sync(&name, &metadata, &body, capture_agc)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -671,6 +714,28 @@ fn pitch_band_name(band: PitchBand) -> &'static str {
     }
 }
 
+fn capture_profile_for(capture_agc: Option<bool>) -> Option<CaptureProfile> {
+    capture_agc.map(|agc| CaptureProfile {
+        schema_version: CAPTURE_PROFILE_SCHEMA_VERSION,
+        agc,
+    })
+}
+
+/// A mismatch is only reported when both the enrolment settings and the current call
+/// setting are known; an old `owner.json` without `captureProfile` is treated as unknown.
+fn capture_profile_mismatch(profile: &CaptureProfile, current_agc: Option<bool>) -> bool {
+    current_agc.is_some_and(|agc| profile.agc != agc)
+}
+
+fn parse_capture_agc_header(value: Option<&str>) -> Result<Option<bool>, String> {
+    match value {
+        None => Ok(None),
+        Some("true") => Ok(Some(true)),
+        Some("false") => Ok(Some(false)),
+        Some(_) => Err("x-spk-capture-agc must be true or false".into()),
+    }
+}
+
 fn load_owner_record(path: &Path) -> Result<Option<OwnerProfileRecord>, String> {
     let contents = match fs::read(path) {
         Ok(contents) => contents,
@@ -847,6 +912,7 @@ mod tests {
             centroid: vec![0.6, 0.8],
             model_sha256: model_sha256.into(),
             created_at_unix_ms: 123,
+            capture_profile: None,
         }
     }
 
@@ -962,7 +1028,7 @@ mod tests {
         let model_path = directory.join("model.onnx");
         fs::write(&model_path, b"test file; status checks path and gate only").unwrap();
         let state = test_state(&directory, Some(model_path.clone()));
-        let status = state.status_sync().unwrap();
+        let status = state.status_sync(None).unwrap();
         let hash = moe_spk::embedder::model_sha256(&model_path).unwrap();
         let expected_installed = moe_spk::embedder::check_model_ship_gate(
             &hash,
@@ -982,7 +1048,7 @@ mod tests {
     fn status_keeps_owner_details_without_a_model_and_does_not_load() {
         let directory = temporary_directory();
         let state = test_state(&directory, None);
-        let status = state.status_sync().unwrap();
+        let status = state.status_sync(None).unwrap();
         assert!(!status.model_installed);
         assert!(status.model_sha256.is_none());
         assert!(status.owner_enrolled);
@@ -1100,7 +1166,7 @@ mod tests {
             })),
             model_hash_cache: Arc::default(),
         };
-        let status = state.status_sync().unwrap();
+        let status = state.status_sync(None).unwrap();
         assert!(!status.model_installed);
         assert!(status.model_sha256.is_none());
         assert!(!status.owner_enrolled);
@@ -1135,7 +1201,7 @@ mod tests {
 
         let resolved = state.resolve_model_path().unwrap();
         assert_eq!(resolved, Some(bundled_model.clone()));
-        let status = state.status_sync().unwrap();
+        let status = state.status_sync(None).unwrap();
         let hash = moe_spk::embedder::model_sha256(&bundled_model).unwrap();
         assert_eq!(status.model_sha256.as_deref(), Some(hash.as_str()));
         fs::remove_dir_all(directory).unwrap();
@@ -1255,5 +1321,73 @@ mod tests {
                 "latencyMs": 0.0
             })
         );
+    }
+
+    #[test]
+    fn owner_record_without_capture_profile_loads_as_unknown() {
+        let directory = temporary_directory();
+        let path = directory.join(OWNER_FILE);
+        let json = format!(
+            r#"{{"schemaVersion":1,"name":"owner-parker","centroid":[0.6,0.8],"modelSha256":"{}","createdAtUnixMs":123}}"#,
+            "a".repeat(64)
+        );
+        fs::write(&path, json).unwrap();
+        let loaded = load_owner_record(&path).unwrap().unwrap();
+        assert!(loaded.capture_profile.is_none());
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn capture_profile_serialises_in_camel_case_and_round_trips() {
+        let directory = temporary_directory();
+        let path = directory.join(OWNER_FILE);
+        let mut record = test_record(&"a".repeat(64));
+        record.capture_profile = capture_profile_for(Some(false));
+        write_owner_record(&path, &record).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains(r#""captureProfile""#));
+        assert!(text.contains(r#""schemaVersion""#));
+        assert!(text.contains(r#""agc""#));
+        let loaded = load_owner_record(&path).unwrap().unwrap();
+        assert_eq!(
+            loaded.capture_profile,
+            Some(CaptureProfile {
+                schema_version: CAPTURE_PROFILE_SCHEMA_VERSION,
+                agc: false,
+            })
+        );
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn status_reports_capture_mismatch_only_when_both_settings_are_known() {
+        let directory = temporary_directory();
+        let state = test_state(&directory, None);
+        assert!(!state.status_sync(Some(true)).unwrap().capture_mismatch);
+        state
+            .inner
+            .lock()
+            .unwrap()
+            .owner_record
+            .as_mut()
+            .unwrap()
+            .capture_profile = capture_profile_for(Some(false));
+        assert!(state.status_sync(Some(true)).unwrap().capture_mismatch);
+        assert!(!state.status_sync(Some(false)).unwrap().capture_mismatch);
+        assert!(!state.status_sync(None).unwrap().capture_mismatch);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn capture_agc_header_accepts_true_false_absent_and_rejects_the_rest() {
+        assert_eq!(parse_capture_agc_header(None).unwrap(), None);
+        assert_eq!(parse_capture_agc_header(Some("true")).unwrap(), Some(true));
+        assert_eq!(
+            parse_capture_agc_header(Some("false")).unwrap(),
+            Some(false)
+        );
+        assert!(parse_capture_agc_header(Some("1")).is_err());
+        assert!(parse_capture_agc_header(Some("")).is_err());
+        assert!(parse_capture_agc_header(Some("TRUE")).is_err());
     }
 }

@@ -379,7 +379,10 @@ SHA-256. Other hashes are rejected by release builds.
 
 The real Model A SLR80 profile_eval run used the current owner threshold
 `0.80`. Scores below are mean / p50 / p95; FRR and FAR are at the current
-threshold. Proposed thresholds are based on a 1% FAR target and are not applied.
+threshold. Speaker-disjoint proposed thresholds are now applied by
+`ProfileConfig::for_model` for **shadow labels only**. They remain
+UNVALIDATED. Moving any value into advice or decisions requires the owner's GO
+and the R5 verdict.
 
 | Clip | Same-speaker score       | Different-speaker score  | Current FRR / FAR | Proposed threshold | Proposed FRR / FAR |
 | ---- | ------------------------ | ------------------------ | ----------------- | ------------------ | ------------------ |
@@ -387,8 +390,103 @@ threshold. Proposed thresholds are based on a 1% FAR target and are not applied.
 | 4 s  | 0.8302 / 0.8362 / 0.8930 | 0.3307 / 0.3250 / 0.4898 | 0.24215 / 0.00000 | 0.54451            | 0.00000 / 0.00997  |
 | Full | 0.8566 / 0.8649 / 0.9144 | 0.3454 / 0.3400 / 0.5020 | 0.10039 / 0.00000 | 0.55324            | 0.00000 / 0.00987  |
 
-The 2 s proposal is only a measured candidate; no threshold change is made
-until the owner approves it.
+The 2 s proposal is a measured candidate; the `owner_match_short` value is
+applied only to shadow classification, not to advice or decisions.
+
+## Q3 calibration (R1 & R3, UNVALIDATED)
+
+> **UNVALIDATED:** All calibrated Model A values below come from OpenSLR SLR80
+> (`my_mm_female`), which is clean, female-only read speech with one session per
+> speaker. Household members and children score higher against the owner than
+> unrelated adult SLR80 speakers. Every threshold below is **UNVALIDATED** until
+> measured against real owner, household, and noisy call recordings.
+
+### R1 channel-mismatch experiment
+
+Standalone `ffmpeg` CLI was unavailable on `PATH`, so `scripts/spk-spike/channel_mismatch.py`
+used PyAV (`av 15.1.0`, `libopus` in `webm` at 48 kHz mono, 128 kbps — Chromium/WebView2
+`MediaRecorder` default) plus alternating `±10 dB` gain (clipped to `[-1.0, 1.0]`) to
+imitate AGC across all 20 SLR80 speakers (5 enrollment clips, 24–25 test clips per speaker).
+
+| Clip mode | Condition      | Same-speaker mean | Same-speaker p5 | FRR at clean 1% FAR | Observed FAR |
+| --------- | -------------- | ----------------: | --------------: | ------------------: | -----------: |
+| 4 s cap   | clean/clean    |            0.8356 |          0.7569 |             0.0000% |      0.9915% |
+| 4 s cap   | degraded/clean |            0.8270 |          0.7446 |             0.0000% |      0.8543% |
+| 4 s cap   | clean/degraded |            0.8249 |          0.7271 |             0.0000% |      0.9176% |
+| full      | clean/clean    |            0.8622 |          0.7808 |             0.0000% |      0.9915% |
+| full      | degraded/clean |            0.8543 |          0.7698 |             0.0000% |      1.0231% |
+| full      | clean/degraded |            0.8516 |          0.7522 |             0.0000% |      0.9704% |
+
+Clean 1% FAR thresholds: `0.58112` (4 s cap) and `0.59044` (full). Opus-only (`0 dB`) lost
+`< 0.001` mean score; adding `±10 dB` reduced mean by `~0.008–0.011` and p5 by `~0.011–0.030`
+(`+10 dB` clipping accounted for most of the drop, raising 4 s FRR to `0.2004%`). Channel
+mismatch alone did not explain owner clips failing `0.80`, though keeping R2 PCM parity
+removes this variable.
+
+### R3 Model A `ProfileConfig::for_model` thresholds (UNVALIDATED)
+
+For Model A, `ProfileConfig::owner_match` equals `owner_match_long`.
+`owner_match` remains in the API for compatibility/default code; duration-aware
+classification reads `owner_match_short` and `owner_match_long` directly.
+No outside `profiles.rs` consumer reads `owner_match` today.
+
+Selected via speaker-disjoint 2-fold evaluation (`profile_eval`) using the lowest
+threshold per bucket with held-out `FAR <= 1%` and `owner accept >= 95%` in both folds,
+plus data-derived percentiles for `other-*` / grey-zone rules:
+
+| Parameter                | Value (UNVALIDATED) | Data justification & trade-off                                                                                                             |
+| ------------------------ | ------------------: | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `min_classify_voiced_ms` |            2,000 ms | Below 2 s returns `Unknown(TooShort)` while still logging similarities.                                                                    |
+| `owner_match_short`      |              0.5391 | 2–4 s (`first_2s`): Fold 0 accept 99.20% [0.971, 0.998] / FAR 0.76%; Fold 1 accept 98.40% [0.960, 0.994] / FAR 0.98%.                      |
+| `owner_match_long`       |              0.5728 | >=4 s (`first_4s`, runtime cap 4 s): Fold 0 accept 100.0% [0.982, 1.000] / FAR 0.99%; Fold 1 accept 100.0% [0.983, 1.000] / FAR 0.77%.     |
+| `owner_grey_zone_floor`  |              0.4803 | 2 s impostor centroid-vs-test p95: 5.06% of 2 s (8.44% of 4 s) unrelated voices cannot become `other-N`; 0.00% of 4 s owner clips < floor. |
+| `grey_zone_floor`        |              0.4718 | 4 s different-speaker pairwise p95: 95.0% of 4 s (98.0% of 2 s) unrelated pairs pass to `Candidate` instead of stalling in `GreyZone`.     |
+| `other_match`            |              0.5460 | 4 s different-speaker pairwise p99 (1.0% false match at 4 s, ~0.3% at 2 s; below 4 s same-speaker p1 = 0.5756).                            |
+| `candidate_match`        |              0.5686 | 4 s different-speaker pairwise p99.5 (0.5% false promotion at 4 s; accepts ~99% of 4 s and ~63% of 2 s same-speaker pairs).                |
+| `refine_match`           |              0.8131 | 4 s same-speaker centroid-vs-test p25 (above 4 s impostor max 0.6648; updates owner centroid only on cleanest 75% of 4 s owner speech).    |
+
+Re-runnable corrected recount (Model A, real trial clip lengths and RMS level):
+`cd src-tauri && cargo run --manifest-path crates/moe-spk/Cargo.toml --locked --features dev-models --bin calibrate_slr80 -- resources/models/spk/3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx ../scripts/spk-spike/data/audio ../scripts/spk-spike/data/slr80_calibration.json 1729`
+with the 599-clip deterministic SLR80 subset at `scripts/spk-spike/data`.
+
+| Bucket   | Owner trials | Candidate | Other | Phantom-other | Unknown reasons | Level p10/p50/p90 dBFS   |
+| -------- | -----------: | --------: | ----: | ------------: | --------------- | ------------------------ |
+| first_2s |          480 |         0 |     0 |             0 | TooShort 480    | -31.93 / -27.87 / -19.42 |
+| first_4s |          480 |         0 |     0 |             0 | TooShort 17     | -30.63 / -26.73 / -18.73 |
+| full     |          480 |         0 |     0 |             0 | TooShort 17     | -30.63 / -26.73 / -18.73 |
+
+This corrected recount replaces the earlier ad-hoc `3/499` and `0/429`
+numbers, which were not committed or reproducible. `evaluate_calls` now passes
+the trial's measured `voiced_ms` and level instead of constants
+`4_000 ms` / `-20 dBFS`. The new result found no remaining Candidate/Other
+case, so no `min_classify_level_dbfs` change or owner-match threshold move is
+justified. The 2 s bucket remains UNVALIDATED; the 2 s threshold is retained
+only in shadow classification until real owner hardware trials verify it.
+
+## R5 natural-use verdict
+
+The replay command is:
+`python scripts/replay/compare_spk_sidecars.py --recording-dir <dir> [--truth-json <truth.json>] [--output <report.json>]`.
+Rows with `speakerReliable: false` are excluded from acceptance numbers and
+printed separately. Sidecars without `speakerReliable` are treated as
+reliable-unknown and counted separately; they do not crash old recordings.
+
+The GO thresholds are proposals for the owner to confirm:
+owner accept >= 90%, Other-to-Owner <= 2%, p95 speaker latency <= 150 ms,
+with at least 100 reliable owner utterances voiced >= 4 s and 40 other
+utterances. Below those counts the verdict is INCONCLUSIVE; otherwise failure
+of any threshold is NO-GO.
+
+## C3 Cargo.lock report
+
+CI builds the app from `src-tauri` and runs
+`cargo test --locked`, `cargo test -p moe-spk --locked`, and app clippy from
+that directory. A normal standalone `--manifest-path crates/moe-spk/Cargo.toml`
+build creates `src-tauri/crates/moe-spk/Cargo.lock`; the workspace app build
+uses `src-tauri/Cargo.lock`. There is no CI need for the crate-local lock
+because CI resolves and locks through the app workspace. Recommendation: do not
+commit `src-tauri/crates/moe-spk/Cargo.lock` unless the package is later
+promoted to a standalone build.
 
 ## M5 verification record
 

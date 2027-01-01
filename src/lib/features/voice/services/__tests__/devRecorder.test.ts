@@ -257,6 +257,7 @@ describe('DevRecorder', () => {
       bestOtherSimilarity: 0.9,
       unknownReason: null,
       speakerLatencyMs: 3,
+      speakerReliable: false,
     });
     const header = invoke.mock.calls[0][2].headers['x-dev-rec-metadata'];
     expect(header).not.toContain('"transcript"');
@@ -269,6 +270,7 @@ describe('DevRecorder', () => {
       bestOtherSimilarity: 0.9,
       unknownReason: null,
       speakerLatencyMs: 3,
+      speakerReliable: false,
     });
   });
 

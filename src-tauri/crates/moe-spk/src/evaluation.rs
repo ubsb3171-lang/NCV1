@@ -2,6 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Value};
 
+pub const UNVALIDATED_CAVEAT: &str = "UNVALIDATED: calibrated on clean, female-only, single-session SLR80 read speech; household members and children score higher against the owner than unrelated adult SLR80 speakers; not validated on owner recordings.";
+
 #[derive(Clone, Debug)]
 pub struct EvaluationRow {
     pub speaker: String,
@@ -35,6 +37,8 @@ pub struct FoldReport {
 #[derive(Clone, Debug)]
 pub struct BucketReport {
     pub threshold: f64,
+    pub calibrated_threshold: Option<f64>,
+    pub held_out_folds: Vec<FoldReport>,
     pub eer: f64,
     pub genuine_count: usize,
     pub impostor_count: usize,
@@ -83,24 +87,7 @@ pub struct EvaluationReport {
 
 impl EvaluationReport {
     pub fn to_json(&self) -> Value {
-        let folds = self
-            .folds
-            .iter()
-            .map(|fold| {
-                json!({
-                    "calibrationFold": fold.calibration_fold,
-                    "reportedFold": fold.reported_fold,
-                    "threshold": fold.threshold,
-                    "eer": fold.eer,
-                    "genuineCount": fold.genuine_count,
-                    "impostorCount": fold.impostor_count,
-                    "ownerAcceptRate": fold.owner_accept_rate,
-                    "falseAcceptRate": fold.false_accept_rate,
-                    "ownerAcceptInterval": interval_json(&fold.owner_accept_interval),
-                    "falseAcceptInterval": interval_json(&fold.false_accept_interval),
-                })
-            })
-            .collect::<Vec<_>>();
+        let folds = self.folds.iter().map(fold_json).collect::<Vec<_>>();
         let buckets = self
             .length_buckets
             .iter()
@@ -109,6 +96,8 @@ impl EvaluationReport {
                     name.clone(),
                     json!({
                         "threshold": bucket.threshold,
+                        "calibratedThreshold": bucket.calibrated_threshold,
+                        "heldOutFolds": bucket.held_out_folds.iter().map(fold_json).collect::<Vec<_>>(),
                         "eer": bucket.eer,
                         "genuineCount": bucket.genuine_count,
                         "impostorCount": bucket.impostor_count,
@@ -132,11 +121,27 @@ impl EvaluationReport {
             })
         });
         json!({
+            "caveat": UNVALIDATED_CAVEAT,
             "folds": folds,
             "lengthBuckets": buckets,
             "ownerRecorderRow": owner,
         })
     }
+}
+
+fn fold_json(fold: &FoldReport) -> Value {
+    json!({
+        "calibrationFold": fold.calibration_fold,
+        "reportedFold": fold.reported_fold,
+        "threshold": fold.threshold,
+        "eer": fold.eer,
+        "genuineCount": fold.genuine_count,
+        "impostorCount": fold.impostor_count,
+        "ownerAcceptRate": fold.owner_accept_rate,
+        "falseAcceptRate": fold.false_accept_rate,
+        "ownerAcceptInterval": interval_json(&fold.owner_accept_interval),
+        "falseAcceptInterval": interval_json(&fold.false_accept_interval),
+    })
 }
 
 fn interval_json(interval: &WilsonInterval) -> Value {
@@ -255,13 +260,50 @@ pub fn evaluate_rows_at_threshold(
         }
         let threshold = calibration_threshold(&bucket_rows, &bucket_folds[0])?;
         let report = fold_report(&bucket_rows, &bucket_folds[1], threshold)?;
-        let (genuine, impostor) = score_pairs(&bucket_rows, &bucket_folds[1])?;
-        let current_metrics = threshold_metrics(current_threshold, &genuine, &impostor);
-        let proposed_metrics = threshold_metrics_for_far(&genuine, &impostor, 0.01)?;
+        let (genuine0, impostor0) = score_pairs(&bucket_rows, &bucket_folds[0])?;
+        let (genuine1, impostor1) = score_pairs(&bucket_rows, &bucket_folds[1])?;
+        let calibrated_threshold =
+            lowest_two_fold_threshold(&genuine0, &impostor0, &genuine1, &impostor1, 0.01, 0.95);
+        let held_out_folds = if let Some(calibrated) = calibrated_threshold {
+            let fold0 = fold_report(&bucket_rows, &bucket_folds[0], calibrated)?;
+            let fold1 = fold_report(&bucket_rows, &bucket_folds[1], calibrated)?;
+            vec![
+                FoldReport {
+                    calibration_fold: 1,
+                    reported_fold: 0,
+                    threshold: calibrated,
+                    eer: fold0.eer,
+                    genuine_count: fold0.genuine_count,
+                    impostor_count: fold0.impostor_count,
+                    owner_accept_rate: fold0.owner_accept_rate,
+                    false_accept_rate: fold0.false_accept_rate,
+                    owner_accept_interval: fold0.owner_accept_interval,
+                    false_accept_interval: fold0.false_accept_interval,
+                },
+                FoldReport {
+                    calibration_fold: 0,
+                    reported_fold: 1,
+                    threshold: calibrated,
+                    eer: fold1.eer,
+                    genuine_count: fold1.genuine_count,
+                    impostor_count: fold1.impostor_count,
+                    owner_accept_rate: fold1.owner_accept_rate,
+                    false_accept_rate: fold1.false_accept_rate,
+                    owner_accept_interval: fold1.owner_accept_interval,
+                    false_accept_interval: fold1.false_accept_interval,
+                },
+            ]
+        } else {
+            Vec::new()
+        };
+        let current_metrics = threshold_metrics(current_threshold, &genuine1, &impostor1);
+        let proposed_metrics = threshold_metrics_for_far(&genuine1, &impostor1, 0.01)?;
         length_buckets.insert(
             bucket.to_owned(),
             BucketReport {
                 threshold,
+                calibrated_threshold,
+                held_out_folds,
                 eer: report.eer,
                 genuine_count: report.genuine_count,
                 impostor_count: report.impostor_count,
@@ -392,6 +434,36 @@ fn threshold_metrics_for_far(
         }
     }
     proposed.ok_or_else(|| format!("no threshold reaches FAR <= {far_target:.4}"))
+}
+
+fn lowest_two_fold_threshold(
+    genuine0: &[f64],
+    impostor0: &[f64],
+    genuine1: &[f64],
+    impostor1: &[f64],
+    max_far: f64,
+    min_owner_accept: f64,
+) -> Option<f64> {
+    let mut candidates = genuine0
+        .iter()
+        .chain(impostor0)
+        .chain(genuine1)
+        .chain(impostor1)
+        .copied()
+        .collect::<Vec<_>>();
+    candidates.sort_by(f64::total_cmp);
+    candidates.dedup_by(|left, right| (*left - *right).abs() <= f64::EPSILON);
+    candidates.into_iter().find(|&threshold| {
+        let acc0 =
+            genuine0.iter().filter(|s| **s >= threshold).count() as f64 / genuine0.len() as f64;
+        let far0 =
+            impostor0.iter().filter(|s| **s >= threshold).count() as f64 / impostor0.len() as f64;
+        let acc1 =
+            genuine1.iter().filter(|s| **s >= threshold).count() as f64 / genuine1.len() as f64;
+        let far1 =
+            impostor1.iter().filter(|s| **s >= threshold).count() as f64 / impostor1.len() as f64;
+        far0 <= max_far && acc0 >= min_owner_accept && far1 <= max_far && acc1 >= min_owner_accept
+    })
 }
 
 fn score_summary(scores: &[f64]) -> ScoreSummary {
@@ -646,5 +718,31 @@ mod tests {
         let interval = wilson_interval(50, 100);
         assert!(interval.lower > 0.40 && interval.lower < 0.41);
         assert!(interval.upper > 0.59 && interval.upper < 0.60);
+    }
+
+    #[test]
+    fn calibrated_bucket_threshold_requires_both_folds_and_reports_caveat() {
+        let report = evaluate_rows(&rows()).unwrap();
+        let json = report.to_json();
+        assert!(json["caveat"].as_str().unwrap().contains("UNVALIDATED"));
+        let bucket = &report.length_buckets["first_2s"];
+        assert!(bucket.calibrated_threshold.is_some());
+        assert_eq!(bucket.held_out_folds.len(), 2);
+
+        // When one fold's impostors score higher than its genuine samples, no threshold passes both.
+        let impossible = vec![
+            row("a", "enroll", "slr80", 20.0, vec![1.0, 0.0]),
+            row("a", "test", "slr80", 2.0, vec![0.0, 1.0]),
+            row("c", "enroll", "slr80", 20.0, vec![0.0, 1.0]),
+            row("c", "test", "slr80", 2.0, vec![1.0, 0.0]),
+            row("b", "enroll", "slr80", 20.0, vec![1.0, 0.0]),
+            row("b", "test", "slr80", 2.0, vec![1.0, 0.0]),
+            row("d", "enroll", "slr80", 20.0, vec![0.0, 1.0]),
+            row("d", "test", "slr80", 2.0, vec![0.0, 1.0]),
+        ];
+        let impossible_report = evaluate_rows(&impossible).unwrap();
+        assert!(impossible_report.length_buckets["first_2s"]
+            .calibrated_threshold
+            .is_none());
     }
 }

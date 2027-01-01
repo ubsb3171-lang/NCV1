@@ -6,13 +6,11 @@ use std::{
 
 use moe_spk::{
     embedder::{model_sha256, selected_model_path, SpeakerEmbedder},
-    profiles::{EnrollmentClip, ProfileConfig, ProfileLabel, Profiles},
+    profiles::{EnrollmentClip, ProfileConfig, ProfileLabel, Profiles, UnknownReason},
 };
 use serde_json::{json, Value};
 
 const SAMPLE_RATE: usize = 16_000;
-const CLIP_SECONDS: usize = 4;
-const CLIP_SAMPLES: usize = SAMPLE_RATE * CLIP_SECONDS;
 const ENROLLMENT_CLIPS: usize = 5;
 const TEST_CLIPS_PER_SPEAKER: usize = 8;
 const TEST_CLIPS_PER_CALL: usize = 24;
@@ -108,6 +106,16 @@ fn run() -> Result<(), String> {
         .as_ref()
         .map(|config| evaluate_calls(&report_calls, &speakers, config));
     let default_report = evaluate_calls(&report_calls, &speakers, &ProfileConfig::default());
+    let mut phantom_config = selected_config
+        .as_ref()
+        .cloned()
+        .unwrap_or_else(|| ProfileConfig::for_model(&model_hash));
+    phantom_config.min_owner_voiced_ms = 0;
+    phantom_config.min_owner_clips = 1;
+    phantom_config.min_pairwise_cosine = 0.01;
+    phantom_config.min_original_owner_cosine = 0.01;
+    let phantom_owner_report =
+        phantom_owner_report(&speakers, &mut embedder, &phantom_config)?;
     let all_pass = selected_report
         .as_ref()
         .is_some_and(|metrics| metrics.passes());
@@ -131,6 +139,7 @@ fn run() -> Result<(), String> {
         "train_metrics": metrics_json(&train_metrics),
         "selected_report_metrics": selected_report.as_ref().map(metrics_json),
         "default_report_metrics": metrics_json(&default_report),
+        "phantom_owner_report": phantom_owner_report,
         "all_pass": all_pass,
         "keep_defaults": keep_defaults,
         "commit_ready": all_pass,
@@ -183,6 +192,7 @@ struct ClipData {
     embedding: Vec<f32>,
     samples: Option<Vec<f32>>,
     voiced_ms: u32,
+    level_dbfs: f32,
 }
 
 struct SpeakerData {
@@ -237,32 +247,83 @@ fn load_speakers(
         );
         rng.shuffle(&mut paths);
         let mut enrollment = Vec::with_capacity(ENROLLMENT_CLIPS);
-        for path in paths.iter().take(ENROLLMENT_CLIPS) {
-            let samples = read_wav(path)?;
-            let embedding = embedder.embed(&samples)?;
+        for path in &paths {
+            if enrollment.len() >= ENROLLMENT_CLIPS {
+                break;
+            }
+            let Ok(samples) = read_wav(path) else {
+                continue;
+            };
+            let Ok(embedding) = embedder.embed(&samples) else {
+                continue;
+            };
             enrollment.push(ClipData {
                 embedding,
-                samples: Some(samples),
-                voiced_ms: (CLIP_SAMPLES * 1000 / SAMPLE_RATE) as u32,
+                samples: Some(samples.clone()),
+                voiced_ms: measure_voiced_ms(&samples),
+                level_dbfs: rms_dbfs(&samples),
             });
         }
+        if enrollment.len() < ENROLLMENT_CLIPS {
+            return Err(format!(
+                "speaker {speaker} has only {} usable enrollment clips",
+                enrollment.len()
+            ));
+        }
         let mut test = Vec::with_capacity(TEST_CLIPS_PER_CALL);
-        for path in paths
-            .iter()
-            .skip(ENROLLMENT_CLIPS)
-            .take(TEST_CLIPS_PER_CALL)
-        {
-            let samples = read_wav(path)?;
-            let embedding = embedder.embed(&samples)?;
+        for path in paths.iter().skip(ENROLLMENT_CLIPS) {
+            if test.len() >= TEST_CLIPS_PER_CALL {
+                break;
+            }
+            let Ok(samples) = read_wav(path) else {
+                continue;
+            };
+            let Ok(embedding) = embedder.embed(&samples) else {
+                continue;
+            };
+            let voiced_ms = measure_voiced_ms(&samples);
+            let level_dbfs = rms_dbfs(&samples);
             test.push(ClipData {
                 embedding,
-                samples: None,
-                voiced_ms: (CLIP_SAMPLES * 1000 / SAMPLE_RATE) as u32,
+                samples: Some(samples),
+                voiced_ms,
+                level_dbfs,
             });
+        }
+        if test.len() < TEST_CLIPS_PER_CALL {
+            return Err(format!(
+                "speaker {speaker} has only {} usable test clips",
+                test.len()
+            ));
         }
         speakers.insert(speaker, SpeakerData { enrollment, test });
     }
     Ok(speakers)
+}
+
+fn rms_dbfs(samples: &[f32]) -> f32 {
+    if samples.is_empty() {
+        return -120.0;
+    }
+    let mean_square =
+        samples.iter().map(|sample| sample * sample).sum::<f32>() / samples.len() as f32;
+    if mean_square <= f32::EPSILON {
+        -120.0
+    } else {
+        20.0 * mean_square.sqrt().log10()
+    }
+}
+
+fn measure_voiced_ms(samples: &[f32]) -> u32 {
+    const FRAME_SAMPLES: usize = 512;
+    const VOICE_FLOOR_DBFS: f32 = -50.0;
+    let mut voiced_frames = 0usize;
+    for frame in samples.chunks(FRAME_SAMPLES) {
+        if rms_dbfs(frame) >= VOICE_FLOOR_DBFS {
+            voiced_frames += 1;
+        }
+    }
+    (voiced_frames as u32 * FRAME_SAMPLES as u32 * 1000 / SAMPLE_RATE as u32).min(4_000)
 }
 
 fn read_wav(path: &Path) -> Result<Vec<f32>, String> {
@@ -306,11 +367,10 @@ fn read_wav(path: &Path) -> Result<Vec<f32>, String> {
     for pair in data.chunks_exact(2) {
         samples.push(f32::from(read_i16(pair)?) / 32_768.0);
     }
-    let mut samples = resample(&samples, format.sample_rate)?;
-    if samples.len() < CLIP_SAMPLES {
-        return Err(format!("WAV is shorter than 4 seconds: {}", path.display()));
+    let samples = resample(&samples, format.sample_rate)?;
+    if samples.is_empty() {
+        return Err(format!("WAV is empty: {}", path.display()));
     }
-    samples.truncate(CLIP_SAMPLES);
     Ok(samples)
 }
 
@@ -408,6 +468,8 @@ impl XorShift {
 struct Utterance {
     speaker: String,
     embedding: Vec<f32>,
+    voiced_ms: u32,
+    level_dbfs: f32,
 }
 
 struct CallSpec {
@@ -436,13 +498,127 @@ fn make_calls(speakers: &HashMap<String, SpeakerData>, ids: &[String], seed: u64
                 };
                 utterances.push(Utterance {
                     embedding: speakers[&speaker].test[round].embedding.clone(),
-                    speaker,
+                    speaker: speaker.clone(),
+                    voiced_ms: speakers[&speaker].test[round].voiced_ms,
+                    level_dbfs: speakers[&speaker].test[round].level_dbfs,
                 });
             }
         }
         calls.push(CallSpec { owner, utterances });
     }
     calls
+}
+
+fn unknown_reason_name(reason: &UnknownReason) -> &'static str {
+    match reason {
+        UnknownReason::TooShort => "too_short",
+        UnknownReason::LowQuality => "low_quality",
+        UnknownReason::GreyZone => "grey_zone",
+        UnknownReason::CapReached => "cap_reached",
+        UnknownReason::Candidate => "candidate",
+    }
+}
+
+fn percentile(values: &mut [f32], percentile: f32) -> f32 {
+    if values.is_empty() {
+        return -120.0;
+    }
+    values.sort_by(|left, right| left.partial_cmp(right).unwrap_or(std::cmp::Ordering::Equal));
+    let rank = ((percentile.clamp(0.0, 1.0) * (values.len() - 1) as f32).round()) as usize;
+    values[rank.min(values.len() - 1)]
+}
+
+fn phantom_owner_report(
+    speakers: &HashMap<String, SpeakerData>,
+    embedder: &mut SpeakerEmbedder,
+    config: &ProfileConfig,
+) -> Result<Value, String> {
+    let mut buckets = serde_json::Map::new();
+    for (bucket_name, seconds) in [
+        ("first_2s", 2usize),
+        ("first_4s", 4usize),
+        ("full", 4usize),
+    ] {
+        let mut owner_total = 0usize;
+        let mut candidate = 0usize;
+        let mut other = 0usize;
+        let mut unknown = HashMap::<String, usize>::new();
+        let mut cases = Vec::new();
+        let mut levels = Vec::new();
+        for (speaker, data) in speakers {
+            let enrollment = data
+                .enrollment
+                .iter()
+                .map(|clip| EnrollmentClip {
+                    samples: clip.samples.clone().unwrap_or_default(),
+                    voiced_ms: clip.voiced_ms,
+                    embedding: clip.embedding.clone(),
+                })
+                .collect::<Vec<_>>();
+            let mut profiles = Profiles::new(config.clone());
+            profiles.reset_call();
+            profiles
+                .enroll_owner(speaker, &enrollment, -60.0)
+                .map_err(|error| format!("could not enroll owner {speaker}: {error:?}"))?;
+            for (index, clip) in data.test.iter().enumerate() {
+                let samples = clip.samples.as_ref().ok_or_else(|| {
+                    format!("missing samples for owner trial {speaker}/{index}")
+                })?;
+                let limit = (seconds * SAMPLE_RATE).min(samples.len());
+                let trial = &samples[..limit];
+                let embedding = embedder.embed(trial)?;
+                let voiced_ms = measure_voiced_ms(trial);
+                let level_dbfs = rms_dbfs(trial);
+                levels.push(level_dbfs);
+                owner_total += 1;
+                match profiles.classify(&embedding, voiced_ms, level_dbfs) {
+                    ProfileLabel::Other { similarity, .. } => {
+                        other += 1;
+                        cases.push(json!({
+                            "speaker": speaker,
+                            "clip": index,
+                            "label": "Other",
+                            "similarity": similarity,
+                            "levelDbfs": level_dbfs,
+                            "voicedMs": voiced_ms
+                        }));
+                    }
+                    ProfileLabel::Unknown { reason } => {
+                        let reason_name = unknown_reason_name(&reason);
+                        if reason_name == "candidate" {
+                            candidate += 1;
+                            cases.push(json!({
+                                "speaker": speaker,
+                                "clip": index,
+                                "label": "Candidate",
+                                "levelDbfs": level_dbfs,
+                                "voicedMs": voiced_ms
+                            }));
+                        }
+                        *unknown.entry(reason_name.to_owned()).or_insert(0) += 1;
+                    }
+                    ProfileLabel::Owner { .. } => {}
+                }
+            }
+        }
+        let mut level_sorted = levels.clone();
+        let p10 = percentile(&mut level_sorted, 0.10);
+        let p50 = percentile(&mut level_sorted, 0.50);
+        let p90 = percentile(&mut level_sorted, 0.90);
+        buckets.insert(
+            bucket_name.to_owned(),
+            json!({
+                "ownerTrials": owner_total,
+                "candidate": candidate,
+                "other": other,
+                "phantomOther": candidate + other,
+                "unknown": unknown,
+                "levelDbfs": {"p10": p10, "p50": p50, "p90": p90},
+                "remainingCases": cases
+            }),
+        );
+    }
+    Ok(Value::Object(buckets))
 }
 
 #[derive(Clone)]
@@ -538,7 +714,11 @@ fn evaluate_calls(
 
         let mut labels_by_speaker: HashMap<String, Vec<ProfileLabel>> = HashMap::new();
         for utterance in &call.utterances {
-            let label = profiles.classify(&utterance.embedding, 4_000, -20.0);
+            let label = profiles.classify(
+                &utterance.embedding,
+                utterance.voiced_ms,
+                utterance.level_dbfs,
+            );
             if utterance.speaker == call.owner {
                 metrics.owner_total += 1;
                 if matches!(label, ProfileLabel::Owner { .. }) {
@@ -608,8 +788,13 @@ fn threshold_configs() -> Vec<ProfileConfig> {
                             continue;
                         }
                         for min_pairwise_cosine in pairwise {
+                            if other_match > candidate_match {
+                                continue;
+                            }
                             let config = ProfileConfig {
                                 owner_match,
+                                owner_match_short: Some(owner_match),
+                                owner_match_long: owner_match,
                                 owner_grey_zone_floor: owner_floor,
                                 other_match,
                                 candidate_match,
@@ -617,7 +802,9 @@ fn threshold_configs() -> Vec<ProfileConfig> {
                                 min_pairwise_cosine,
                                 ..ProfileConfig::default()
                             };
-                            configs.push(config);
+                            if config.validate().is_ok() {
+                                configs.push(config);
+                            }
                         }
                     }
                 }

@@ -76,6 +76,7 @@
     speakerIdService,
     type SpeakerClassificationResponse,
   } from '../services/speakerIdService';
+  import { buildCaptureConstraints } from '../services/pcmCapture';
   import ChatWindow from '$lib/features/chat/components/ChatWindow.svelte';
   import { uiState } from '$lib/stores/uiStore.svelte';
 
@@ -245,6 +246,7 @@
     recording.bestOtherSimilarity = result.bestOtherSimilarity;
     recording.unknownReason = result.unknownReason;
     recording.speakerLatencyMs = result.latencyMs;
+    recording.speakerReliable = !recording.ttsOverlap;
     devRecorder.recordEvent('speaker.shadow', {
       utteranceId: recording.utteranceId ?? null,
       label: result.label,
@@ -470,17 +472,11 @@
     try {
       const context = new AudioContext({ sampleRate: SAMPLE_RATE });
       audioContext = context;
-      const microphoneConstraints: MediaTrackConstraints = {
-        echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: voiceSettings.autoGainControl,
-        sampleRate: SAMPLE_RATE,
-      };
-      if (voiceSettings.microphoneDeviceId) {
-        microphoneConstraints.deviceId = { exact: voiceSettings.microphoneDeviceId };
-      }
       const stream = await navigator.mediaDevices.getUserMedia({
-        audio: microphoneConstraints,
+        audio: buildCaptureConstraints({
+          autoGainControl: voiceSettings.autoGainControl,
+          deviceId: voiceSettings.microphoneDeviceId || undefined,
+        }),
       });
       if (!isCurrentCall(generation)) {
         stream.getTracks().forEach((track) => track.stop());
@@ -2112,13 +2108,7 @@
     let stream: MediaStream | null = null;
     try {
       stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: agcEnabled,
-          sampleRate: SAMPLE_RATE,
-          deviceId: { exact: deviceId },
-        },
+        audio: buildCaptureConstraints({ autoGainControl: agcEnabled, deviceId }),
       });
       const target = workletNode ?? processor;
       if (!isCurrentCall(generation) || context !== audioContext || !target || !source) {
