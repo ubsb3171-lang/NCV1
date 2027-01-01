@@ -283,17 +283,14 @@
   .markdown-body :global(th),
   .markdown-body :global(td) {
     padding: 8px 12px;
-    border-block-end: 1px solid rgba(200, 238, 255, 0.16);
+    border: 1px solid rgba(200, 238, 255, 0.16);
     text-align: start;
     vertical-align: top;
   }
   .markdown-body :global(th) {
     color: #ffffff;
     font-weight: 600;
-    border-block-end-color: rgba(200, 238, 255, 0.28);
-  }
-  .markdown-body :global(tbody tr:last-child td) {
-    border-block-end: 0;
+    border-color: rgba(200, 238, 255, 0.28);
   }
   .markdown-body :global(.math-display) {
     display: block;
