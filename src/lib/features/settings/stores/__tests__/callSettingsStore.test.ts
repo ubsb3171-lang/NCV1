@@ -11,7 +11,7 @@ describe('CallSettingsStore', () => {
     const s = new CallSettingsStore();
     expect(s.bargeIn).toBe(true);
     expect(s.vadMode).toBe('auto');
-    expect(s.earMode).toBe('off');
+    expect(s.earMode).toBe('on');
   });
 
   it('persists and restores both settings', () => {
@@ -19,12 +19,12 @@ describe('CallSettingsStore', () => {
     s.setBargeIn(true);
     s.setVadMode('rms');
     expect(JSON.parse(localStorage.getItem(CALL_SETTINGS_STORAGE_KEY) ?? '{}')).toEqual({
-      schema: 2,
+      schema: 3,
       bargeIn: true,
       vadMode: 'rms',
       bargeInMode: 'smart',
       smartBargeInDryRun: false,
-      earMode: 'off',
+      earMode: 'on',
     });
     const again = new CallSettingsStore();
     expect(again.bargeIn).toBe(true);
@@ -69,18 +69,31 @@ describe('CallSettingsStore', () => {
     expect(new CallSettingsStore().bargeInMode).toBe('classic');
   });
 
-  it('defaults Ear Mode to off and persists valid choices', () => {
+  it('defaults Ear Mode to on and persists valid choices', () => {
     const s = new CallSettingsStore();
-    expect(s.earMode).toBe('off');
+    expect(s.earMode).toBe('on');
     s.setEarMode('shadow');
     expect(new CallSettingsStore().earMode).toBe('shadow');
     s.setEarMode('on');
     expect(new CallSettingsStore().earMode).toBe('on');
   });
 
-  it('defaults invalid stored Ear Mode values to off', () => {
-    localStorage.setItem(CALL_SETTINGS_STORAGE_KEY, JSON.stringify({ earMode: 'answer' }));
+  it('migrates a legacy stored Ear Mode off default to on, but preserves new-schema off', () => {
+    localStorage.setItem(CALL_SETTINGS_STORAGE_KEY, JSON.stringify({ schema: 2, earMode: 'off' }));
+    expect(new CallSettingsStore().earMode).toBe('on');
+
+    localStorage.setItem(CALL_SETTINGS_STORAGE_KEY, JSON.stringify({ schema: 3, earMode: 'off' }));
     expect(new CallSettingsStore().earMode).toBe('off');
+  });
+
+  it('defaults invalid or corrupt stored Ear Mode values to on', () => {
+    localStorage.setItem(
+      CALL_SETTINGS_STORAGE_KEY,
+      JSON.stringify({ schema: 3, earMode: 'answer' }),
+    );
+    expect(new CallSettingsStore().earMode).toBe('on');
+    localStorage.setItem(CALL_SETTINGS_STORAGE_KEY, '{nope');
+    expect(new CallSettingsStore().earMode).toBe('on');
   });
 
   it('keeps Ear Mode, barge-in mode, and dry-run independent', () => {

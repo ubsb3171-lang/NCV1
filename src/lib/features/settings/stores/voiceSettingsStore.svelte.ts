@@ -3,6 +3,7 @@ export type SttMode = 'live' | 'cloud' | 'local';
 export const VOICE_SETTINGS_STORAGE_KEY = 'nova-voice-settings';
 const DEFAULT_STT_MODE: SttMode = 'live';
 export const DEFAULT_CAPTURE_FLOOR_DB = -50;
+const CAPTURE_FLOOR_SCHEMA = 1;
 
 export interface MicrophoneSettings {
   deviceId: string;
@@ -56,7 +57,7 @@ function readStoredMicrophoneSettings(): MicrophoneSettings {
   const fallback: MicrophoneSettings = {
     deviceId: '',
     autoGainControl: true,
-    captureFloorEnabled: false,
+    captureFloorEnabled: true,
     captureFloorDb: DEFAULT_CAPTURE_FLOOR_DB,
     captureFloorAuto: true,
     calibratedDb: null,
@@ -65,7 +66,14 @@ function readStoredMicrophoneSettings(): MicrophoneSettings {
   try {
     const raw = localStorage.getItem(VOICE_SETTINGS_STORAGE_KEY);
     if (!raw) return fallback;
-    const parsed = JSON.parse(raw) as Partial<MicrophoneSettings> | null;
+    const parsed = JSON.parse(raw) as
+      (Partial<MicrophoneSettings> & { captureFloorSchema?: unknown }) | null;
+    const currentSchema = parsed?.captureFloorSchema === CAPTURE_FLOOR_SCHEMA;
+    const storedEnabled =
+      typeof parsed?.captureFloorEnabled === 'boolean'
+        ? parsed.captureFloorEnabled
+        : fallback.captureFloorEnabled;
+    const captureFloorEnabled = currentSchema ? storedEnabled : true;
     const threshold =
       typeof parsed?.captureFloorDb === 'number' && Number.isFinite(parsed.captureFloorDb)
         ? Math.min(-10, Math.max(-70, parsed.captureFloorDb))
@@ -76,10 +84,7 @@ function readStoredMicrophoneSettings(): MicrophoneSettings {
         typeof parsed?.autoGainControl === 'boolean'
           ? parsed.autoGainControl
           : fallback.autoGainControl,
-      captureFloorEnabled:
-        typeof parsed?.captureFloorEnabled === 'boolean'
-          ? parsed.captureFloorEnabled
-          : fallback.captureFloorEnabled,
+      captureFloorEnabled,
       captureFloorDb: threshold,
       captureFloorAuto:
         typeof parsed?.captureFloorAuto === 'boolean'
@@ -169,11 +174,7 @@ export class VoiceSettingsStore {
       const existing = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
       localStorage.setItem(
         VOICE_SETTINGS_STORAGE_KEY,
-        JSON.stringify({
-          ...existing,
-          sttMode: this.sttMode,
-          speakerIdEnabled: enabled,
-        }),
+        JSON.stringify({ ...existing, sttMode: this.sttMode, speakerIdEnabled: enabled }),
       );
     } catch {
       // Storage can be unavailable; the choice then lasts for this session only.
@@ -261,6 +262,7 @@ export class VoiceSettingsStore {
         VOICE_SETTINGS_STORAGE_KEY,
         JSON.stringify({
           ...existing,
+          captureFloorSchema: CAPTURE_FLOOR_SCHEMA,
           sttMode: this.sttMode,
           speakerIdEnabled: this.speakerIdEnabled,
           ...this.microphone,

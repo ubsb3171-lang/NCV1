@@ -13,8 +13,8 @@ interface Stored {
   schema?: unknown;
 }
 
-/** v2: Smart barge-in became the default; stored v1 'classic' (the old default) is migrated once. */
-const SETTINGS_SCHEMA = 2;
+/** v2 changed the barge-in default; v3 changes Ear mode from off to on. */
+const SETTINGS_SCHEMA = 3;
 
 function read(): {
   bargeIn: boolean;
@@ -28,7 +28,7 @@ function read(): {
     vadMode: 'auto' as VadMode,
     bargeInMode: 'smart' as BargeInMode,
     smartBargeInDryRun: false,
-    earMode: 'off' as EarMode,
+    earMode: 'on' as EarMode,
   };
   try {
     const raw = localStorage.getItem(CALL_SETTINGS_STORAGE_KEY);
@@ -47,7 +47,14 @@ function read(): {
         typeof parsed?.smartBargeInDryRun === 'boolean'
           ? parsed.smartBargeInDryRun
           : fallback.smartBargeInDryRun,
-      earMode: parsed?.earMode === 'shadow' || parsed?.earMode === 'on' ? parsed.earMode : 'off',
+      earMode:
+        parsed?.schema === SETTINGS_SCHEMA
+          ? parsed.earMode === 'off' || parsed.earMode === 'shadow' || parsed.earMode === 'on'
+            ? parsed.earMode
+            : fallback.earMode
+          : parsed?.earMode === 'shadow' || parsed?.earMode === 'on'
+            ? parsed.earMode
+            : fallback.earMode,
     };
   } catch {
     return fallback;
