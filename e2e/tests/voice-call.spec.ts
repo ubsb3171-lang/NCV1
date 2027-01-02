@@ -37,6 +37,37 @@ test('phone call can be retried after a microphone error and closed separately',
   await expect(callDialog).toHaveCount(0);
 });
 
+test('phone back face shows Memory and flipping does not end the call', async ({ page }) => {
+  await mockTauriBridge(page);
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: {
+        getUserMedia: async () => {
+          throw new Error('Microphone access denied in test');
+        },
+      },
+    });
+  });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Phone' }).click();
+  const phoneWindow = page.locator('.chat-window-wrapper');
+  const callDialog = page.getByRole('region', { name: 'အသံဖြင့် စကားပြောမည်' });
+  await expect(callDialog).toBeVisible();
+  const front = phoneWindow.locator('.front-face');
+  const back = phoneWindow.locator('.back-face');
+
+  await front.getByRole('button', { name: 'Toggle view' }).click();
+  await expect(front).toHaveAttribute('inert', '');
+  await expect(back).not.toHaveAttribute('inert', '');
+  await expect(back.getByRole('button', { name: 'Memory' })).toBeVisible();
+  await expect(back.locator('.back-face-content svg')).toHaveCount(0);
+  await back.getByRole('button', { name: 'Toggle view' }).click();
+  await expect(front).not.toHaveAttribute('inert', '');
+  await expect(phoneWindow).toBeVisible();
+  await expect(callDialog).toBeVisible();
+});
+
 test('phone call is a draggable card the same size as the chat card, not a full-window overlay', async ({
   page,
 }) => {

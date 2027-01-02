@@ -130,6 +130,26 @@ test.describe('Chat Feature', () => {
     await expect(chatWindow).not.toBeVisible();
   });
 
+  test('chat back face shows Memory and the visible flip button returns to the front', async ({
+    page,
+  }) => {
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Chat' }).click();
+    const chatWindow = page.locator('.chat-window-wrapper');
+    const front = chatWindow.locator('.front-face');
+    const back = chatWindow.locator('.back-face');
+
+    await front.getByRole('button', { name: 'Toggle view' }).click();
+    await expect(front).toHaveAttribute('inert', '');
+    await expect(back).not.toHaveAttribute('inert', '');
+    await expect(back.getByRole('button', { name: 'Memory' })).toBeVisible();
+    await expect(back.locator('.back-face-content svg')).toHaveCount(0);
+    await back.getByRole('button', { name: 'Toggle view' }).click();
+    await expect(front).not.toHaveAttribute('inert', '');
+    await expect(back).toHaveAttribute('inert', '');
+    await expect(front.getByRole('button', { name: 'Toggle view' })).toBeVisible();
+  });
+
   test('long pasted text can be edited or removed from the composer', async ({ page }) => {
     await page.goto('/');
     await page.getByRole('button', { name: 'Chat' }).click();

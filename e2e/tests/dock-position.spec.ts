@@ -248,6 +248,79 @@ test('hidden hub can reach both side edges and recenters when the dock is shown'
   ).toBeLessThanOrEqual(1);
 });
 
+test('hub return to home forces visible items above the hub from every edge and corner', async ({
+  page,
+}) => {
+  await mockTauriBridge(page);
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.goto('/');
+
+  const hubButton = page.getByRole('button', { name: 'AETHER Control Hub' });
+  const hub = page.locator('.outer-ring');
+  const dockBand = page.locator('.dock-band');
+  const submenu = page.locator('.sub-menu');
+  const viewport = page.viewportSize();
+  expect(viewport).not.toBeNull();
+  const inset = 45;
+  const positions = [
+    { name: 'top edge', x: viewport!.width / 2, y: inset },
+    { name: 'right edge', x: viewport!.width - inset, y: viewport!.height / 2 },
+    { name: 'bottom edge', x: viewport!.width / 2, y: viewport!.height - inset },
+    { name: 'left edge', x: inset, y: viewport!.height / 2 },
+    { name: 'top-left corner', x: inset, y: inset },
+    { name: 'top-right corner', x: viewport!.width - inset, y: inset },
+    {
+      name: 'bottom-right corner',
+      x: viewport!.width - inset,
+      y: viewport!.height - inset,
+    },
+    { name: 'bottom-left corner', x: inset, y: viewport!.height - inset },
+  ];
+
+  await hubButton.click();
+  await expect(dockBand).toHaveClass(/bar-hidden/);
+
+  for (const position of positions) {
+    const box = await hub.boundingBox();
+    expect(box, position.name).not.toBeNull();
+    const startX = box!.x + box!.width / 2;
+    const startY = box!.y + box!.height / 2;
+    await page.mouse.move(startX, startY);
+    await page.mouse.down();
+    await page.mouse.move(position.x, position.y, { steps: 16 });
+    await page.mouse.up();
+
+    const movedBox = await hub.boundingBox();
+    expect(movedBox, position.name).not.toBeNull();
+    await page.mouse.move(movedBox!.x + movedBox!.width / 2, movedBox!.y + movedBox!.height / 2);
+    await expect(submenu).toHaveClass(/visible/);
+    await expect(page.locator('.circle-btn')).toHaveCount(4);
+
+    await hubButton.click();
+    await expect(dockBand).not.toHaveClass(/bar-hidden/);
+    await page.waitForTimeout(700);
+    await expect(submenu).toHaveAttribute('data-placement', 'bottom');
+
+    const homeBox = await hub.boundingBox();
+    expect(homeBox, position.name).not.toBeNull();
+    const hubCenterY = homeBox!.y + homeBox!.height / 2;
+    const itemCenters = await page.locator('.circle-btn').evaluateAll((buttons) =>
+      buttons.map((button) => {
+        const rect = button.getBoundingClientRect();
+        return rect.top + rect.height / 2;
+      }),
+    );
+    expect(itemCenters, position.name).toHaveLength(4);
+    expect(
+      itemCenters.every((centerY) => centerY < hubCenterY),
+      position.name,
+    ).toBe(true);
+
+    await hubButton.click();
+    await expect(dockBand).toHaveClass(/bar-hidden/);
+  }
+});
+
 test('submenu opens into the viewport in all four corners', async ({ page }) => {
   await mockTauriBridge(page);
   await page.setViewportSize({ width: 1280, height: 720 });

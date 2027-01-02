@@ -2276,7 +2276,16 @@
   });
 </script>
 
-<ChatWindow title="PHONE" isVisible={uiState.isVoiceCallOpen} onClose={closeCall}>
+{#snippet backContent()}
+  <button class="memory-button gesture-hoverable" type="button">Memory</button>
+{/snippet}
+
+<ChatWindow
+  title="PHONE"
+  isVisible={uiState.isVoiceCallOpen}
+  onClose={closeCall}
+  back={backContent}
+>
   <section class="call-panel" aria-label="အသံဖြင့် စကားပြောမည်">
     {#if devRecorder.enabled}
       <span class="dev-rec-badge" role="status" aria-label="Recording every microphone utterance"

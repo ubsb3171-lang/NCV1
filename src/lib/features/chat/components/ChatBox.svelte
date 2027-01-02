@@ -4,6 +4,15 @@
   import { uiState } from '$lib/stores/uiStore.svelte';
 </script>
 
-<ChatWindow title="CHAT" isVisible={uiState.isChatOpen} onClose={() => uiState.toggleChat()}>
+{#snippet backContent()}
+  <button class="memory-button gesture-hoverable" type="button">Memory</button>
+{/snippet}
+
+<ChatWindow
+  title="CHAT"
+  isVisible={uiState.isChatOpen}
+  onClose={() => uiState.toggleChat()}
+  back={backContent}
+>
   <ChatContent />
 </ChatWindow>

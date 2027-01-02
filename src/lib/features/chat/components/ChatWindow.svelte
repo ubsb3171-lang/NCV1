@@ -14,11 +14,13 @@
     onClose,
     title = 'NOVA',
     children,
+    back,
   } = $props<{
     isVisible: boolean;
     onClose: () => void;
     title?: string;
     children: Snippet;
+    back?: Snippet;
   }>();
 
   const DEFAULT_Y = 200;
@@ -320,7 +322,7 @@
     }}
   >
     <div class="chat-window-inner {isDocked ? 'docked' : ''} {isFlipped ? 'flipped' : ''}">
-      <div class="front-face">
+      <div class="front-face" inert={isFlipped} aria-hidden={isFlipped}>
         <ChatWindowHeader
           {title}
           isMaximized={false}
@@ -335,16 +337,12 @@
           {@render children()}
         </div>
       </div>
-      <div class="back-face">
+      <div class="back-face" inert={!isFlipped} aria-hidden={!isFlipped}>
         <ChatWindowHeader onToggleFlip={toggleFlip} mode="back-face" />
         <div class="back-face-content" data-no-drag>
-          <!-- Subtle empty state indicator -->
-          <svg width="32" height="32" viewBox="0 0 24 24" style="opacity: 0.15;">
-            <path
-              fill="rgba(0,243,255,1)"
-              d="M11 18v-2h2v2zm2-4v-2h2v2zm-2-4V8h2v2zm-2-2V6h2v2zm-2 4H5v2h2zm0 4H5v2h2zm-2-8H5v2h2zm8-4h-2V2h2zm-2 14v-2h2v2zM9 4V2h2v2zm10 10h-2v2h2zm-6 4v-2h2v2zM9 18v-2h2v2zm-4-4h2v2H5zm2-4h2v2H7z"
-            />
-          </svg>
+          {#if back}
+            {@render back()}
+          {/if}
         </div>
       </div>
     </div>
@@ -420,7 +418,7 @@
   }
 
   .chat-window-inner.flipped {
-    transform: rotateY(180deg);
+    transform: none;
   }
 
   .chat-window-inner.docked {
@@ -436,9 +434,14 @@
     display: flex;
     flex-direction: column;
   }
+  .chat-window-inner.flipped .front-face {
+    display: none;
+  }
 
   .back-face {
-    transform: rotateY(180deg);
+    z-index: 21;
+    display: none;
+    transform: none;
     background: rgba(
       2,
       8,
@@ -446,6 +449,10 @@
       0.95
     ); /* Solid background — prevents front-face from bleeding through */
     border: 1px solid rgba(0, 243, 255, 0.15);
+  }
+  .chat-window-inner.flipped .back-face {
+    display: flex;
+    transform: none;
   }
 
   .back-face-content {
@@ -462,6 +469,37 @@
     font-size: 0.75rem;
     letter-spacing: 2px;
     text-transform: uppercase;
+  }
+  :global(.memory-button) {
+    min-width: 110px;
+    padding: 8px 14px;
+    border: 1px solid rgba(0, 243, 255, 0.45);
+    border-radius: 6px;
+    background: rgba(0, 243, 255, 0.08);
+    color: #00f3ff;
+    font: inherit;
+    font-size: 0.78rem;
+    cursor: pointer;
+  }
+  :global(.memory-button:hover),
+  :global(.memory-button:focus-visible),
+  :global(.memory-button[data-gesture-hover]) {
+    border-color: #00f3ff;
+    background: rgba(0, 243, 255, 0.16);
+    box-shadow: 0 0 12px rgba(0, 243, 255, 0.35);
+    outline: none;
+  }
+  :global(.settings-back-placeholder) {
+    max-width: 75%;
+    margin: 0;
+    color: rgba(200, 238, 255, 0.82);
+    font-size: 0.82rem;
+    line-height: 1.7;
+    letter-spacing: 0;
+    text-align: center;
+    text-transform: none;
+    user-select: text;
+    -webkit-user-select: text;
   }
 
   .resize-content {
@@ -507,6 +545,9 @@
     border: 0;
     background: transparent;
     touch-action: none;
+  }
+  .chat-window-inner.flipped ~ .resize-handle {
+    pointer-events: none;
   }
 
   .resize-n,

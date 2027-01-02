@@ -45,3 +45,23 @@ test('settings opens to Keys / Phone and navigates with a back arrow', async ({ 
   await card.getByRole('button', { name: 'Back' }).click();
   await expect(card.getByRole('button', { name: 'Keys' })).toBeVisible();
 });
+
+test('settings back face shows the placeholder and flip returns to the front', async ({ page }) => {
+  await mockTauriBridge(page);
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Settings' }).click();
+  const settingsWindow = page.locator('.chat-window-wrapper');
+  const front = settingsWindow.locator('.front-face');
+  const back = settingsWindow.locator('.back-face');
+
+  await front.getByRole('button', { name: 'Toggle view' }).click();
+  await expect(front).toHaveAttribute('inert', '');
+  await expect(back).not.toHaveAttribute('inert', '');
+  await expect(
+    back.getByText(/Nova သည် စာနဲ့ အသံနဲ့ ပြောဆိုနိုင်သော desktop assistant/),
+  ).toBeVisible();
+  await back.getByRole('button', { name: 'Toggle view' }).click();
+  await expect(front).not.toHaveAttribute('inert', '');
+  await expect(back).toHaveAttribute('inert', '');
+  await expect(front.getByRole('button', { name: 'Toggle view' })).toBeVisible();
+});

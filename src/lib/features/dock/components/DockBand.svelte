@@ -27,11 +27,18 @@
   }>();
   let submenuPlacement = $state<RadialMenuPlacement>('up');
   let placementFrameId: number | null = null;
+  let homeArrivalTimer: number | null = null;
+  let returningHome = false;
 
   function updateSubmenuPlacement() {
+    if (returningHome) return;
     const band = dockBandEl;
     const hub = band?.querySelector<HTMLElement>('.outer-ring');
     if (!hub) return;
+    if (uiState.dockPosition.x === 0 && uiState.dockPosition.y === 0 && uiState.isSubMenuVisible) {
+      if (submenuPlacement !== 'bottom') submenuPlacement = 'bottom';
+      return;
+    }
 
     const rect = hub.getBoundingClientRect();
     const leftSpace = rect.left;
@@ -73,11 +80,29 @@
   }
 
   function scheduleSubmenuPlacement() {
+    if (returningHome) return;
     if (placementFrameId !== null) return;
     placementFrameId = requestAnimationFrame(() => {
       placementFrameId = null;
       updateSubmenuPlacement();
     });
+  }
+
+  function cancelHomeArrival() {
+    if (homeArrivalTimer !== null) window.clearTimeout(homeArrivalTimer);
+    homeArrivalTimer = null;
+    returningHome = false;
+  }
+
+  function startHomeArrival() {
+    if (homeArrivalTimer !== null) window.clearTimeout(homeArrivalTimer);
+    returningHome = true;
+    submenuPlacement = 'bottom';
+    homeArrivalTimer = window.setTimeout(() => {
+      homeArrivalTimer = null;
+      returningHome = false;
+      updateSubmenuPlacement();
+    }, 650);
   }
 
   $effect(() => {
@@ -88,13 +113,17 @@
     void dockPosition.y;
     void isSubMenuVisible;
 
-    updateSubmenuPlacement();
+    const atHome = dockPosition.x === 0 && dockPosition.y === 0;
+    if (atHome && isSubMenuVisible) startHomeArrival();
+    else if (!atHome) cancelHomeArrival();
+    if (!returningHome) updateSubmenuPlacement();
     window.addEventListener('resize', updateSubmenuPlacement);
     return () => window.removeEventListener('resize', updateSubmenuPlacement);
   });
 
   $effect(() => () => {
     if (placementFrameId !== null) cancelAnimationFrame(placementFrameId);
+    if (homeArrivalTimer !== null) window.clearTimeout(homeArrivalTimer);
   });
 
   // Helper to toggle gesture on/off
@@ -129,6 +158,12 @@
       submenuDelay.handleMouseLeave();
     }
   }
+
+  function handleToggleBar() {
+    const wasVisible = uiState.isSubMenuVisible;
+    uiState.toggleBar();
+    if (wasVisible) uiState.setSubMenuVisible(true);
+  }
 </script>
 
 <div
@@ -161,6 +196,7 @@
     class="submenu-hover-region"
     class:visible={uiState.isSubMenuVisible}
     role="presentation"
+    onpointerdown={cancelHomeArrival}
     onpointermove={scheduleSubmenuPlacement}
     onmouseover={handleSubmenuMouseOver}
     onmouseout={handleSubmenuMouseOut}
@@ -180,7 +216,7 @@
       <StarDragHandle
         isBarHidden={uiState.isBarHidden}
         isSubMenuVisible={uiState.isSubMenuVisible}
-        onToggleBar={() => uiState.toggleBar()}
+        onToggleBar={handleToggleBar}
         {dockElement}
         dragSurface={dockBandEl}
       />
