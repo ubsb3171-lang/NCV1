@@ -92,6 +92,59 @@ fn normalize_model_id(model: &str) -> Result<&str, String> {
 
 fn extract_api_error_message(status: u16, body: &str) -> String {
     if let Ok(json) = serde_json::from_str::<serde_json::Value>(body) {
+        if let Some(error) = json.get("error") {
+            if let Some(message) = error
+                .get("message")
+                .and_then(|msg| msg.as_str())
+            {
+                let mut metadata = Vec::new();
+                if let Some(quota_id) = error
+                    .get("details")
+                    .and_then(|d| d.as_array())
+                    .and_then(|details| {
+                        details.iter().find_map(|detail| {
+                            if detail.get("@type").and_then(|t| t.as_str())
+                                != Some("type.googleapis.com/google.rpc.QuotaFailure")
+                            {
+                                return None;
+                            }
+                            detail
+                                .get("violations")
+                                .and_then(|v| v.as_array())
+                                .and_then(|violations| {
+                                    violations.iter().find_map(|violation| {
+                                        violation.get("quotaId").and_then(|id| id.as_str())
+                                    })
+                                })
+                        })
+                    })
+                {
+                    metadata.push(format!("nova_quota_id={quota_id}"));
+                }
+                if let Some(retry_delay) = error
+                    .get("details")
+                    .and_then(|d| d.as_array())
+                    .and_then(|details| {
+                        details.iter().find_map(|detail| {
+                            if detail.get("@type").and_then(|t| t.as_str())
+                                != Some("type.googleapis.com/google.rpc.RetryInfo")
+                            {
+                                return None;
+                            }
+                            detail.get("retryDelay").and_then(|d| d.as_str())
+                        })
+                    })
+                {
+                    metadata.push(format!("nova_retry_delay={retry_delay}"));
+                }
+                let suffix = if metadata.is_empty() {
+                    String::new()
+                } else {
+                    format!("\n{}", metadata.join("\n"))
+                };
+                return format!("HTTP {status}: {message}{suffix}");
+            }
+        }
         if let Some(message) = json
             .get("error")
             .and_then(|err| err.get("message"))
@@ -160,7 +213,9 @@ fn read_sse_stream<R: BufRead>(
                 .get("message")
                 .and_then(|m| m.as_str())
                 .unwrap_or("Unknown Gemini stream error");
-            return Err(format!("HTTP {code}: {message}"));
+            let body = serde_json::to_string(&json)
+                .unwrap_or_else(|_| format!("{{\"error\":{{\"code\":{code},\"message\":\"{message}\"}}}}"));
+            return Err(extract_api_error_message(code, &body));
         }
         let Some(parts) = json
             .get("candidates")
@@ -530,5 +585,15 @@ mod tests {
         let sse = "data: {\"error\":{\"code\":404,\"message\":\"Model not found\"}}\n\n";
         let err = read_sse_stream(Cursor::new(sse.as_bytes()), |_| Ok(()), |_| Ok(())).unwrap_err();
         assert_eq!(err, "HTTP 404: Model not found");
+    }
+
+    #[test]
+    fn preserves_quota_metadata_in_api_error_string() {
+        let body = r#"{"error":{"code":429,"message":"Quota exceeded","details":[{"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[{"quotaId":"GenerateContentRequestsPerDayPerProject"}]},{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"12s"}]}}"#;
+        let err = extract_api_error_message(429, body);
+        assert_eq!(
+            err,
+            "HTTP 429: Quota exceeded\nnova_quota_id=GenerateContentRequestsPerDayPerProject\nnova_retry_delay=12s"
+        );
     }
 }

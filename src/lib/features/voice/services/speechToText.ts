@@ -5,6 +5,7 @@ import { voiceSettings } from '$lib/features/settings/stores/voiceSettingsStore.
 import { count } from './callMetrics';
 import { createCloudStt } from './cloudStt';
 import { transcribePcm } from './sttService';
+import { sharedModelCooldown } from '$lib/features/chat/services/modelCooldown';
 
 const cloud = createCloudStt({
   models: STT_MODELS,
@@ -14,6 +15,7 @@ const cloud = createCloudStt({
     count('stt_gemini_request'); // every Gemini call: retries and model rotation included
     const apiKey = await getApiKey();
     if (!apiKey) throw Object.assign(new Error('API Key is missing'), { status: 401 });
+    sharedModelCooldown.activateApiKey(apiKey);
     const ai = new GoogleGenAI({ apiKey });
     return ai.models.generateContent(request as Parameters<typeof ai.models.generateContent>[0]);
   },
@@ -29,6 +31,7 @@ const cloudOnly = createCloudStt({
     count('stt_gemini_request');
     const apiKey = await getApiKey();
     if (!apiKey) throw Object.assign(new Error('API Key is missing'), { status: 401 });
+    sharedModelCooldown.activateApiKey(apiKey);
     const ai = new GoogleGenAI({ apiKey });
     return ai.models.generateContent(request as Parameters<typeof ai.models.generateContent>[0]);
   },

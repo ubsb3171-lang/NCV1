@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { LiveCallbacks, LiveServerMessage, Session } from '@google/genai';
 import { buildLiveSttConfig, createLiveStt, LIVE_MODELS, liveStt, resamplePcm } from '../liveStt';
+import { createModelCooldown } from '$lib/features/chat/services/modelCooldown';
 import { resetMetrics } from '../callMetrics';
 
 function message(value: Partial<LiveServerMessage>): LiveServerMessage {
@@ -37,6 +38,7 @@ function liveHarness(responseText = 'recognized speech', autoFinal = true) {
     },
   );
   const service = createLiveStt({
+    cooldown: createModelCooldown(),
     getApiKey: async () => 'test-key',
     connect,
     timeoutMs: 100,
@@ -145,6 +147,7 @@ describe('liveStt', () => {
       },
     );
     const service = createLiveStt({
+      cooldown: createModelCooldown(),
       getApiKey: async () => 'test-key',
       connect,
       timeoutMs: 100,
@@ -186,6 +189,7 @@ describe('liveStt', () => {
       },
     );
     const service = createLiveStt({
+      cooldown: createModelCooldown(),
       getApiKey: async () => 'test-key',
       connect,
       timeoutMs: 100,
@@ -202,6 +206,7 @@ describe('liveStt', () => {
   it('does not retry a missing API key and does not expose credentials in errors', async () => {
     const connect = vi.fn();
     const service = createLiveStt({
+      cooldown: createModelCooldown(),
       getApiKey: async () => '',
       connect,
       timeoutMs: 100,
@@ -284,6 +289,7 @@ function scriptedHarness(
     },
   );
   const service = createLiveStt({
+    cooldown: createModelCooldown(),
     getApiKey: async () => 'test-key',
     connect,
     models: options.models ?? ['model-a', 'model-b'],
@@ -436,6 +442,7 @@ describe('liveStt rotation, deadline and warm-up', () => {
       throw new Error('network down');
     });
     const service = createLiveStt({
+      cooldown: createModelCooldown(),
       getApiKey: async () => 'test-key',
       connect,
       models: ['model-a'],
@@ -479,6 +486,7 @@ describe('liveStt rotation, deadline and warm-up', () => {
       },
     );
     const service = createLiveStt({
+      cooldown: createModelCooldown(),
       getApiKey: async () => 'test-key',
       connect,
       models: ['model-a'],
@@ -538,6 +546,7 @@ describe('liveStt rotation, deadline and warm-up', () => {
       },
     );
     const service = createLiveStt({
+      cooldown: createModelCooldown(),
       getApiKey: async () => 'test-key',
       connect,
       models: ['model-a'],

@@ -289,7 +289,7 @@ describe('geminiService', () => {
 
     const chunks: string[] = [];
     await expect(generateContentStream('Hello', (chunk) => chunks.push(chunk))).rejects.toThrow(
-      'quota exceeded',
+      'Gemini is temporarily over quota',
     );
     expect(generateContentStreamMock).toHaveBeenCalledTimes(1);
     expect(chunks).toEqual(['Partial']);
@@ -364,6 +364,44 @@ describe('geminiService', () => {
     expect(generateContentMock.mock.calls.at(-1)?.[0].model).toBe(GEMINI_MODELS[0]);
   });
 
+  it('preserves REST fallback quota details so the next model is used and the blocked model is skipped', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-17T10:00:00Z'));
+    generateContentMock
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockResolvedValueOnce({ text: 'REST fallback answer' })
+      .mockResolvedValueOnce({ text: 'Blocked skip' });
+    globalThis.fetch = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          error: {
+            code: 429,
+            message: 'Quota exceeded',
+            details: [
+              {
+                '@type': 'type.googleapis.com/google.rpc.QuotaFailure',
+                violations: [{ quotaId: 'GenerateContentRequestsPerMinutePerProject' }],
+              },
+              {
+                '@type': 'type.googleapis.com/google.rpc.RetryInfo',
+                retryDelay: '60s',
+              },
+            ],
+          },
+        }),
+        { status: 429, headers: { 'Content-Type': 'application/json' } },
+      ),
+    ) as unknown as typeof fetch;
+
+    await expect(generateContent('first')).resolves.toBe('REST fallback answer');
+    await expect(generateContent('second')).resolves.toBe('Blocked skip');
+    expect(generateContentMock.mock.calls.map(([request]) => request.model)).toEqual([
+      GEMINI_MODELS[0],
+      GEMINI_MODELS[1],
+      GEMINI_MODELS[1],
+    ]);
+  });
+
   it('reports a clear error without the API key when every chat model is blocked', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date('2026-12-17T10:00:00Z'));
@@ -379,7 +417,9 @@ describe('geminiService', () => {
       }),
     );
 
-    await expect(generateContent('block every model')).rejects.toThrow('RESOURCE_EXHAUSTED');
+    await expect(generateContent('block every model')).rejects.toThrow(
+      'Gemini is temporarily over quota',
+    );
     const callsAfterFirst = generateContentMock.mock.calls.length;
     const error = await generateContent('already blocked').catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(Error);

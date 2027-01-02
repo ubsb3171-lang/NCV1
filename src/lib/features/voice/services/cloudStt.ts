@@ -1,4 +1,11 @@
 import { classifyGeminiError, type ClassifiedError } from './geminiError';
+import {
+  cooldownUntilForError,
+  sharedModelCooldown,
+  type ModelCooldown,
+  type ModelCooldownKind,
+} from '$lib/features/chat/services/modelCooldown';
+import { count } from './callMetrics';
 
 const RATE = 16000;
 const PROMPT =
@@ -45,8 +52,10 @@ export function createCloudStt(deps: {
   models: readonly string[];
   local: (pcm: Float32Array, rate: number) => Promise<string>;
   timeoutMs?: number;
+  cooldown?: ModelCooldown;
 }) {
   let blocked: ClassifiedError | undefined;
+  const cooldown = deps.cooldown ?? sharedModelCooldown;
 
   // Timeout signal, optionally linked to a caller (user) abort signal. Without `userSignal` this is
   // exactly AbortSignal.timeout(ms). Manual linking (not AbortSignal.any) for older WebViews.
@@ -96,6 +105,10 @@ export function createCloudStt(deps: {
     ];
     let last: ClassifiedError | undefined;
     for (const model of deps.models) {
+      if (cooldown.isBlocked(model)) {
+        count('stt_model_skip');
+        continue;
+      }
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
           const signal = requestSignal(deps.timeoutMs ?? 8000, userSignal);
@@ -109,6 +122,16 @@ export function createCloudStt(deps: {
           last = classifyGeminiError(e);
           if (last.disableForSession) blocked = last;
           if (!last.tryNextModel) return useLocal(last);
+          const kind: ModelCooldownKind =
+            last.kind === 'quota'
+              ? 'quota'
+              : last.kind === 'model_missing'
+                ? 'model_missing'
+                : last.kind === 'bad_request'
+                  ? 'rejected'
+                  : 'server';
+          cooldown.block(model, cooldownUntilForError(e, kind));
+          count('stt_model_block');
           if (last.kind !== 'server') break; // server error ပဲ တစ်ခါ ထပ်စမ်း
         }
       }

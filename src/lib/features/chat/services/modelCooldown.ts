@@ -8,6 +8,16 @@ export interface ModelCooldown {
   reset(): void;
 }
 
+export interface StorageLike {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+  removeItem(key: string): void;
+}
+
+export interface PersistedModelCooldown extends ModelCooldown {
+  activateApiKey(apiKey: string): void;
+}
+
 type Clock = () => number;
 
 export function createModelCooldown(clock: Clock = () => Date.now()): ModelCooldown {
@@ -29,6 +39,104 @@ export function createModelCooldown(clock: Clock = () => Date.now()): ModelCoold
     },
   };
 }
+
+const STORAGE_PREFIX = 'nova-gemini-model-cooldowns.v1';
+
+function hashApiKey(apiKey: string): string {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < apiKey.length; index += 1) {
+    hash ^= apiKey.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0');
+}
+
+interface PersistedCooldownData {
+  blocks: Record<string, number>;
+}
+
+export function createPersistedModelCooldown(options: {
+  storage: StorageLike;
+  clock?: Clock;
+}): PersistedModelCooldown {
+  const clock = options.clock ?? (() => Date.now());
+  const blockedUntil = new Map<string, number>();
+  let currentKeyHash = '';
+
+  const persist = () => {
+    if (!currentKeyHash) return;
+    const data: PersistedCooldownData = {
+      blocks: Object.fromEntries(blockedUntil),
+    };
+    try {
+      options.storage.setItem(`${STORAGE_PREFIX}:${currentKeyHash}`, JSON.stringify(data));
+    } catch {
+      // Storage can be unavailable; the in-memory cooldown still works.
+    }
+  };
+
+  const load = () => {
+    blockedUntil.clear();
+    try {
+      const raw = options.storage.getItem(`${STORAGE_PREFIX}:${currentKeyHash}`);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as Partial<PersistedCooldownData> | null;
+      if (!parsed?.blocks) return;
+      for (const [model, untilMs] of Object.entries(parsed.blocks)) {
+        if (typeof untilMs === 'number' && Number.isFinite(untilMs)) {
+          blockedUntil.set(model, untilMs);
+        }
+      }
+    } catch {
+      // Corrupt storage falls back to an empty in-memory store.
+    }
+  };
+
+  const isBlocked = (model: string) => (blockedUntil.get(model) ?? 0) > clock();
+  return {
+    isBlocked,
+    block(model, untilMs) {
+      blockedUntil.set(model, untilMs);
+      persist();
+    },
+    blockFor(model, durationMs) {
+      blockedUntil.set(model, clock() + durationMs);
+      persist();
+    },
+    available(models) {
+      return models.filter((model) => !isBlocked(model));
+    },
+    reset() {
+      blockedUntil.clear();
+      persist();
+    },
+    activateApiKey(apiKey) {
+      const nextHash = hashApiKey(apiKey);
+      if (nextHash === currentKeyHash) return;
+      currentKeyHash = nextHash;
+      load();
+    },
+  };
+}
+
+const defaultStorage: StorageLike | undefined =
+  typeof localStorage !== 'undefined'
+    ? {
+        getItem: (key) => localStorage.getItem(key),
+        setItem: (key, value) => localStorage.setItem(key, value),
+        removeItem: (key) => localStorage.removeItem(key),
+      }
+    : undefined;
+
+export const sharedModelCooldown = createPersistedModelCooldown({
+  storage:
+    defaultStorage ??
+    ({
+      getItem: () => null,
+      setItem: () => {},
+      removeItem: () => {},
+    } satisfies StorageLike),
+});
 
 const PACIFIC_FORMATTER = new Intl.DateTimeFormat('en-US', {
   timeZone: 'America/Los_Angeles',
@@ -87,16 +195,39 @@ export function nextPacificMidnight(nowMs: number): number {
 }
 
 function detailsOf(error: unknown): unknown[] {
-  if (!error || typeof error !== 'object') return [];
-  const record = error as { details?: unknown; message?: unknown };
+  if (!error) return [];
+  const record =
+    typeof error === 'object'
+      ? (error as { details?: unknown; message?: unknown })
+      : { message: String(error) };
   if (Array.isArray(record.details)) return record.details;
   if (typeof record.message === 'string') {
     try {
-      const parsed = JSON.parse(record.message) as { details?: unknown };
+      const parsed = JSON.parse(record.message) as {
+        details?: unknown;
+        error?: { details?: unknown };
+      };
       if (Array.isArray(parsed.details)) return parsed.details;
+      if (Array.isArray(parsed.error?.details)) return parsed.error.details;
     } catch {
       // Unknown error shape: use the defensive quota fallback.
     }
+    const quotaId = /nova_quota_id=([^\s]+)/u.exec(record.message)?.[1];
+    const retryDelay = /nova_retry_delay=([^\s]+)/u.exec(record.message)?.[1];
+    const metadata: unknown[] = [];
+    if (quotaId) {
+      metadata.push({
+        '@type': 'type.googleapis.com/google.rpc.QuotaFailure',
+        violations: [{ quotaId }],
+      });
+    }
+    if (retryDelay) {
+      metadata.push({
+        '@type': 'type.googleapis.com/google.rpc.RetryInfo',
+        retryDelay,
+      });
+    }
+    if (metadata.length) return metadata;
   }
   return [];
 }

@@ -14,7 +14,7 @@ import { classifyGeminiError } from '$lib/features/voice/services/geminiError';
 import { GEMINI_MODELS } from './geminiModels';
 import {
   cooldownUntilForError,
-  createModelCooldown,
+  sharedModelCooldown,
   type ModelCooldownKind,
 } from './modelCooldown';
 import { count as countMetric } from '$lib/features/voice/services/callMetrics';
@@ -65,6 +65,7 @@ export async function saveApiKey(key: string): Promise<void> {
   } else {
     localStorage.setItem('nova-gemini-api-key', trimmed);
   }
+  sharedModelCooldown.activateApiKey(trimmed);
 }
 
 /**
@@ -80,12 +81,13 @@ export async function deleteApiKey(): Promise<void> {
   } else {
     localStorage.removeItem('nova-gemini-api-key');
   }
+  sharedModelCooldown.activateApiKey('');
 }
 
 // ─── Gemini API ────────────────────────────────────────────────────────────
 
 export const GEMINI_MODEL = GEMINI_MODELS[0];
-const modelCooldown = createModelCooldown();
+const modelCooldown = sharedModelCooldown;
 const ALL_MODELS_BLOCKED_ERROR =
   'All configured Gemini models are temporarily unavailable. Please try again later.';
 
@@ -119,6 +121,7 @@ interface GeminiRestResponsePayload {
   error?: {
     code?: number;
     message?: string;
+    details?: unknown[];
   };
 }
 
@@ -246,6 +249,9 @@ function isFetchNetworkError(err: unknown): boolean {
 
 function toFriendlyError(err: unknown): Error {
   const message = errorMessageOf(err);
+  if (classifyGeminiError(err).kind === 'quota') {
+    return new Error('Gemini is temporarily over quota. Please try again later.');
+  }
   if (isModelNotFoundError(message)) {
     return new Error(
       'This AI model is no longer available. Please update the application or change the model in the settings.',
@@ -335,15 +341,19 @@ async function listModels(apiKey: string): Promise<void> {
 
 async function parseRestError(res: Response): Promise<Error> {
   let errMsg = `HTTP ${res.status}`;
+  let details: unknown[] | undefined;
   try {
     const body = (await res.json()) as GeminiRestResponsePayload;
     if (body?.error?.message) {
       errMsg = `HTTP ${res.status}: ${body.error.message}`;
     }
+    details = body?.error?.details;
   } catch {
     // ignore parse errors
   }
-  return new Error(errMsg);
+  const error = new Error(errMsg);
+  if (details) (error as Error & { details?: unknown[] }).details = details;
+  return error;
 }
 
 async function generateContentRestFallback(
@@ -464,6 +474,7 @@ export async function generateContent(userMessage: string, systemPrompt?: string
   if (!apiKey) {
     throw new Error('API Key is missing. Please set your Gemini API Key in Settings.');
   }
+  sharedModelCooldown.activateApiKey(apiKey);
 
   const ai = getGenAI(apiKey);
   let lastError: unknown;
@@ -544,6 +555,7 @@ export async function generateContentStream(
   if (!apiKey) {
     throw new Error('API Key is missing. Please set your Gemini API Key in Settings.');
   }
+  sharedModelCooldown.activateApiKey(apiKey);
 
   const ai = getGenAI(apiKey);
   let lastError: unknown;

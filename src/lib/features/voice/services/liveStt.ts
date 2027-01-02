@@ -5,7 +5,8 @@ import { count } from './callMetrics';
 import { classifyGeminiError } from './geminiError';
 import {
   cooldownUntilForError,
-  createModelCooldown,
+  sharedModelCooldown,
+  type ModelCooldown,
   type ModelCooldownKind,
 } from '$lib/features/chat/services/modelCooldown';
 import { resamplePcm } from './audioResampler';
@@ -119,6 +120,7 @@ interface LiveSttDependencies {
   deadlineMs?: number;
   /** Models in priority order (tests). */
   models?: readonly string[];
+  cooldown?: ModelCooldown;
 }
 
 /**
@@ -260,7 +262,7 @@ export function createLiveStt(deps: LiveSttDependencies) {
   /** Bumped by reset() so a connect that was still starting when the call ended never opens a socket. */
   let epoch = 0;
   let backgroundTimer: ReturnType<typeof setTimeout> | null = null;
-  const modelCooldown = createModelCooldown();
+  const modelCooldown = deps.cooldown ?? sharedModelCooldown;
   const modelStrikes = new Map<string, number>();
 
   function clearPending(request: PendingTranscription) {
@@ -1000,6 +1002,7 @@ export function createLiveStt(deps: LiveSttDependencies) {
 export const liveStt = createLiveStt({
   getApiKey,
   connect: async (apiKey, handle, callbacks, model) => {
+    sharedModelCooldown.activateApiKey(apiKey);
     const ai = new GoogleGenAI({ apiKey, httpOptions: { apiVersion: 'v1beta' } });
     return ai.live.connect({
       model,

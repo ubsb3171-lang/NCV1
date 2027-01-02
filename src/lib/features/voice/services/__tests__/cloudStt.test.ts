@@ -1,4 +1,6 @@
-import { describe, it, expect, vi } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
+import { createModelCooldown } from '$lib/features/chat/services/modelCooldown';
+import { sharedModelCooldown } from '$lib/features/chat/services/modelCooldown';
 import { createCloudStt, pcmToWavBase64, type Generate } from '../cloudStt';
 
 const pcm = new Float32Array(16000).fill(0.2);
@@ -7,6 +9,7 @@ const make = (generate: Generate) =>
 const fail = (status: number, msg = 'x') => Object.assign(new Error(msg), { status });
 
 describe('cloudStt', () => {
+  afterEach(() => sharedModelCooldown.reset());
   it('writes a WAV header', () => expect(atob(pcmToWavBase64(pcm)).slice(0, 4)).toBe('RIFF'));
   it('sends the default model an inline WAV audio part', async () => {
     const g = vi.fn().mockResolvedValue({ text: 'ok' });
@@ -39,6 +42,19 @@ describe('cloudStt', () => {
     const g = vi.fn().mockRejectedValueOnce(fail(429)).mockResolvedValue({ text: 'မင်္ဂလာပါ' });
     expect(await make(g).transcribe(pcm)).toMatchObject({ source: 'cloud', text: 'မင်္ဂလာပါ' });
     expect(g.mock.calls[1][0].model).toBe('b');
+  });
+  it('skips shared blocked models and records the block', async () => {
+    const cooldown = createModelCooldown(() => 1_000);
+    cooldown.block('a', 2_000);
+    const g = vi.fn().mockResolvedValue({ text: 'ok' });
+    const s = createCloudStt({
+      generate: g,
+      models: ['a', 'b'],
+      local: async () => 'local',
+      cooldown,
+    });
+    await s.transcribe(pcm);
+    expect(g.mock.calls[0][0].model).toBe('b');
   });
   it('creates a new timeout signal for each request', async () => {
     const g = vi.fn().mockRejectedValueOnce(fail(429)).mockResolvedValue({ text: 'ok' });

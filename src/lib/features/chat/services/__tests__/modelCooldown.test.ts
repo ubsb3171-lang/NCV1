@@ -1,7 +1,18 @@
-import { describe, expect, it } from 'vitest';
-import { createModelCooldown, cooldownUntilForError, nextPacificMidnight } from '../modelCooldown';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { GoogleGenAI } from '@google/genai';
+import {
+  createModelCooldown,
+  createPersistedModelCooldown,
+  cooldownUntilForError,
+  nextPacificMidnight,
+} from '../modelCooldown';
 
 describe('modelCooldown', () => {
+  const originalFetch = globalThis.fetch;
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+  });
+
   it('skips a blocked model and unblocks after the window', () => {
     let now = 1_000;
     const cooldown = createModelCooldown(() => now);
@@ -70,5 +81,121 @@ describe('modelCooldown', () => {
     const now = Date.parse('2026-07-01T12:00:00Z');
     expect(cooldownUntilForError({ status: 503 }, 'server', now)).toBe(now + 30_000);
     expect(cooldownUntilForError({ status: 429 }, 'quota', now)).toBe(now + 60_000);
+  });
+
+  it('reads Rust command quota metadata suffixes', () => {
+    const now = Date.parse('2026-03-08T12:00:00Z');
+    expect(
+      cooldownUntilForError(
+        'HTTP 429: Quota exceeded\nnova_quota_id=GenerateContentRequestsPerDayPerProject',
+        'quota',
+        now,
+      ),
+    ).toBe(nextPacificMidnight(now));
+    expect(
+      cooldownUntilForError('HTTP 429: Quota exceeded\nnova_retry_delay=12s', 'quota', now),
+    ).toBe(now + 12_000);
+  });
+
+  it('reads nested ApiError.message details from the real SDK generateContent', async () => {
+    const now = Date.parse('2026-03-08T12:00:00Z');
+    globalThis.fetch = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            error: {
+              code: 429,
+              message: 'Quota exceeded',
+              status: 'RESOURCE_EXHAUSTED',
+              details: [
+                {
+                  '@type': 'type.googleapis.com/google.rpc.QuotaFailure',
+                  violations: [{ quotaId: 'GenerateContentRequestsPerDayPerProject' }],
+                },
+              ],
+            },
+          }),
+          { status: 429, headers: { 'Content-Type': 'application/json' } },
+        ),
+    );
+    const ai = new GoogleGenAI({ apiKey: 'test-key', httpOptions: { apiVersion: 'v1beta' } });
+    let error: unknown;
+    try {
+      await ai.models.generateContent({ model: 'gemini-test', contents: 'hello' });
+    } catch (caught) {
+      error = caught;
+    }
+    expect(error).toBeInstanceOf(Error);
+    expect(cooldownUntilForError(error, 'quota', now)).toBe(nextPacificMidnight(now));
+  });
+
+  it('reads nested ApiError.message details from the real SDK generateContentStream', async () => {
+    const now = Date.parse('2026-07-01T12:00:00Z');
+    globalThis.fetch = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            error: {
+              code: 429,
+              message: 'Quota exceeded',
+              status: 'RESOURCE_EXHAUSTED',
+              details: [
+                {
+                  '@type': 'type.googleapis.com/google.rpc.QuotaFailure',
+                  violations: [{ quotaId: 'GenerateContentRequestsPerMinutePerProject' }],
+                },
+                {
+                  '@type': 'type.googleapis.com/google.rpc.RetryInfo',
+                  retryDelay: '12s',
+                },
+              ],
+            },
+          }),
+          { status: 429, headers: { 'Content-Type': 'application/json' } },
+        ),
+    );
+    const ai = new GoogleGenAI({ apiKey: 'test-key', httpOptions: { apiVersion: 'v1beta' } });
+    let error: unknown;
+    try {
+      await ai.models.generateContentStream({ model: 'gemini-test', contents: 'hello' });
+    } catch (caught) {
+      error = caught;
+    }
+    expect(error).toBeInstanceOf(Error);
+    expect(cooldownUntilForError(error, 'quota', now)).toBe(now + 12_000);
+  });
+
+  it('persists blocks by API-key hash and loads them after a new store', () => {
+    const storage = new Map<string, string>();
+    const local = {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => storage.set(key, value),
+      removeItem: (key: string) => storage.delete(key),
+    };
+    let now = 1_000;
+    const first = createPersistedModelCooldown({ storage: local, clock: () => now });
+    first.activateApiKey('key-a');
+    first.block('model-a', now + 60_000);
+    expect(first.isBlocked('model-a')).toBe(true);
+
+    const restarted = createPersistedModelCooldown({ storage: local, clock: () => now });
+    restarted.activateApiKey('key-a');
+    expect(restarted.isBlocked('model-a')).toBe(true);
+    restarted.activateApiKey('key-b');
+    expect(restarted.isBlocked('model-a')).toBe(false);
+    restarted.activateApiKey('key-a');
+    expect(restarted.isBlocked('model-a')).toBe(true);
+    expect([...storage.values()].join()).not.toContain('key-a');
+  });
+
+  it('survives corrupt persisted storage', () => {
+    const storage = {
+      getItem: () => '{bad json',
+      setItem: vi.fn(),
+      removeItem: vi.fn(),
+    };
+    const cooldown = createPersistedModelCooldown({ storage, clock: () => 1_000 });
+    expect(() => cooldown.activateApiKey('key-a')).not.toThrow();
+    expect(cooldown.available(['model-a'])).toEqual(['model-a']);
   });
 });
