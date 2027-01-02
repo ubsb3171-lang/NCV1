@@ -1,5 +1,6 @@
 import { Marked, type Tokens } from 'marked';
 import { tts } from '$lib/features/voice/services/ttsService';
+import { logger } from '$lib/utils/logger';
 import { uiState } from '$lib/stores/uiStore.svelte';
 
 type ReadAloudStatus = 'idle' | 'loading' | 'playing';
@@ -263,7 +264,7 @@ class ReadAloudService {
       }
       this.stop();
       this.notice = 'error';
-      console.error('Chat Read aloud failed', error);
+      logger.error('Chat Read aloud failed', error);
     };
     tts.push(text);
     this.startPlaybackPoll();

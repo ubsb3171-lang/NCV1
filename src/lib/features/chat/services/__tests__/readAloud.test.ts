@@ -114,6 +114,19 @@ describe('readAloud', () => {
     await Promise.all([firstPromise, secondPromise]);
   });
 
+  it('logs a playback failure through the policy logger without the error message', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const first = deferred<void>();
+    mocks.tts.flush.mockReturnValueOnce(first.promise);
+    const promise = readAloud.play(0, 'Answer');
+    mocks.tts.onError(new Error('sensitive provider message'));
+    expect(errorSpy).toHaveBeenCalledWith('[ERROR] Application error');
+    expect(JSON.stringify(errorSpy.mock.calls)).not.toContain('sensitive provider message');
+    first.resolve();
+    await promise;
+    errorSpy.mockRestore();
+  });
+
   it('current errors stop and show an error notice; ended errors are ignored', async () => {
     const first = deferred<void>();
     mocks.tts.flush.mockReturnValueOnce(first.promise);
