@@ -96,13 +96,12 @@ button *,
 
 ::selection {
   color: #ffffff;
-  background: rgba(0, 243, 255, 0.4);
-  text-shadow: 0 0 8px rgba(0, 243, 255, 0.7);
+  background: #006870;
 }
 
 ::-moz-selection {
   color: #ffffff;
-  background: rgba(0, 243, 255, 0.4);
+  background: #006870;
 }
 
 input[type='text'],
