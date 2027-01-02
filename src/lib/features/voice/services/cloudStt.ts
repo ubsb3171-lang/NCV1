@@ -127,9 +127,7 @@ export function createCloudStt(deps: {
               ? 'quota'
               : last.kind === 'model_missing'
                 ? 'model_missing'
-                : last.kind === 'bad_request'
-                  ? 'rejected'
-                  : 'server';
+                : 'server';
           cooldown.block(model, cooldownUntilForError(e, kind));
           count('stt_model_block');
           if (last.kind !== 'server') break; // server error ပဲ တစ်ခါ ထပ်စမ်း

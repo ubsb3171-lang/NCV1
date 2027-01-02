@@ -90,7 +90,11 @@ fn normalize_model_id(model: &str) -> Result<&str, String> {
     Ok(id)
 }
 
-fn extract_api_error_message(status: u16, body: &str) -> String {
+fn extract_api_error_message_with_metadata(
+    status: u16,
+    body: &str,
+    include_metadata: bool,
+) -> String {
     if let Ok(json) = serde_json::from_str::<serde_json::Value>(body) {
         if let Some(error) = json.get("error") {
             if let Some(message) = error
@@ -98,30 +102,43 @@ fn extract_api_error_message(status: u16, body: &str) -> String {
                 .and_then(|msg| msg.as_str())
             {
                 let mut metadata = Vec::new();
-                if let Some(quota_id) = error
-                    .get("details")
-                    .and_then(|d| d.as_array())
-                    .and_then(|details| {
-                        details.iter().find_map(|detail| {
+                if include_metadata {
+                    let mut quota_ids = Vec::new();
+                    if let Some(details) = error.get("details").and_then(|d| d.as_array()) {
+                        for detail in details {
                             if detail.get("@type").and_then(|t| t.as_str())
                                 != Some("type.googleapis.com/google.rpc.QuotaFailure")
                             {
-                                return None;
+                                continue;
                             }
-                            detail
-                                .get("violations")
-                                .and_then(|v| v.as_array())
-                                .and_then(|violations| {
-                                    violations.iter().find_map(|violation| {
+                            if let Some(violations) =
+                                detail.get("violations").and_then(|v| v.as_array())
+                            {
+                                for violation in violations {
+                                    if let Some(id) =
                                         violation.get("quotaId").and_then(|id| id.as_str())
-                                    })
-                                })
+                                    {
+                                        quota_ids.push(id);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    let quota_id = quota_ids
+                        .iter()
+                        .find(|id| {
+                            id.contains("PerDay")
+                                || id.to_lowercase().contains("perday")
+                                || id.to_lowercase().contains("daily")
                         })
-                    })
-                {
-                    metadata.push(format!("nova_quota_id={quota_id}"));
+                        .copied()
+                        .or_else(|| quota_ids.first().copied());
+                    if let Some(quota_id) = quota_id {
+                        metadata.push(format!("nova_quota_id={quota_id}"));
+                    }
                 }
-                if let Some(retry_delay) = error
+                if include_metadata {
+                    if let Some(retry_delay) = error
                     .get("details")
                     .and_then(|d| d.as_array())
                     .and_then(|details| {
@@ -134,9 +151,11 @@ fn extract_api_error_message(status: u16, body: &str) -> String {
                             detail.get("retryDelay").and_then(|d| d.as_str())
                         })
                     })
-                {
-                    metadata.push(format!("nova_retry_delay={retry_delay}"));
+                    {
+                        metadata.push(format!("nova_retry_delay={retry_delay}"));
+                    }
                 }
+
                 let suffix = if metadata.is_empty() {
                     String::new()
                 } else {
@@ -144,6 +163,7 @@ fn extract_api_error_message(status: u16, body: &str) -> String {
                 };
                 return format!("HTTP {status}: {message}{suffix}");
             }
+
         }
         if let Some(message) = json
             .get("error")
@@ -158,6 +178,10 @@ fn extract_api_error_message(status: u16, body: &str) -> String {
         "" => format!("HTTP {status}"),
         snippet => format!("HTTP {status}: {snippet}"),
     }
+}
+
+fn extract_api_error_message(status: u16, body: &str) -> String {
+    extract_api_error_message_with_metadata(status, body, true)
 }
 
 fn extract_text_from_response(json: &serde_json::Value) -> String {
@@ -336,7 +360,7 @@ pub async fn gemini_test_api_key(api_key: String) -> Result<TestApiKeyResult, St
                     let body = res.body_mut().read_to_string().unwrap_or_default();
                     TestApiKeyResult {
                         valid: false,
-                        error: Some(extract_api_error_message(status, &body)),
+                        error: Some(extract_api_error_message_with_metadata(status, &body, false)),
                     }
                 }
             }
@@ -594,6 +618,25 @@ mod tests {
         assert_eq!(
             err,
             "HTTP 429: Quota exceeded\nnova_quota_id=GenerateContentRequestsPerDayPerProject\nnova_retry_delay=12s"
+        );
+    }
+
+    #[test]
+    fn per_day_wins_when_any_violation_is_per_day() {
+        let body = r#"{"error":{"code":429,"message":"Quota exceeded","details":[{"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[{"quotaId":"GenerateContentRequestsPerMinutePerProject"},{"quotaId":"GenerateContentRequestsPerDayPerProject"}]}]}}"#;
+        let err = extract_api_error_message(429, body);
+        assert_eq!(
+            err,
+            "HTTP 429: Quota exceeded\nnova_quota_id=GenerateContentRequestsPerDayPerProject"
+        );
+    }
+
+    #[test]
+    fn key_validation_hides_quota_metadata() {
+        let body = r#"{"error":{"code":429,"message":"Quota exceeded","details":[{"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[{"quotaId":"GenerateContentRequestsPerDayPerProject"}]},{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"12s"}]}}"#;
+        assert_eq!(
+            extract_api_error_message_with_metadata(429, body, false),
+            "HTTP 429: Quota exceeded"
         );
     }
 }

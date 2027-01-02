@@ -41,6 +41,7 @@ export function createModelCooldown(clock: Clock = () => Date.now()): ModelCoold
 }
 
 const STORAGE_PREFIX = 'nova-gemini-model-cooldowns.v1';
+const ACTIVE_KEY_STORAGE_KEY = 'nova-gemini-active-key-hash.v1';
 
 function hashApiKey(apiKey: string): string {
   let hash = 0x811c9dc5;
@@ -92,6 +93,16 @@ export function createPersistedModelCooldown(options: {
     }
   };
 
+  try {
+    const activeHash = options.storage.getItem(ACTIVE_KEY_STORAGE_KEY);
+    if (activeHash && /^[0-9a-f]{8}$/u.test(activeHash)) {
+      currentKeyHash = activeHash;
+      load();
+    }
+  } catch {
+    // Corrupt or unavailable active-key storage starts with an empty in-memory store.
+  }
+
   const isBlocked = (model: string) => (blockedUntil.get(model) ?? 0) > clock();
   return {
     isBlocked,
@@ -114,6 +125,11 @@ export function createPersistedModelCooldown(options: {
       const nextHash = hashApiKey(apiKey);
       if (nextHash === currentKeyHash) return;
       currentKeyHash = nextHash;
+      try {
+        options.storage.setItem(ACTIVE_KEY_STORAGE_KEY, nextHash);
+      } catch {
+        // Storage can be unavailable; the in-memory key switch still works.
+      }
       load();
     },
   };
@@ -244,21 +260,29 @@ function retryDelayMs(details: unknown[]): number | undefined {
   return match ? Number(match[1]) * 1_000 : undefined;
 }
 
-function quotaId(details: unknown[]): string {
-  const failure = details.find(
-    (detail) =>
-      detail &&
-      typeof detail === 'object' &&
-      (detail as { '@type'?: unknown })['@type'] === 'type.googleapis.com/google.rpc.QuotaFailure',
-  ) as { violations?: unknown } | undefined;
-  const violations = Array.isArray(failure?.violations) ? failure.violations : [];
-  const first = violations.find(
-    (violation) =>
-      violation &&
-      typeof violation === 'object' &&
-      typeof (violation as { quotaId?: unknown }).quotaId === 'string',
-  ) as { quotaId: string } | undefined;
-  return first?.quotaId ?? '';
+function quotaIds(details: unknown[]): string[] {
+  const ids: string[] = [];
+  for (const detail of details) {
+    if (
+      !detail ||
+      typeof detail !== 'object' ||
+      (detail as { '@type'?: unknown })['@type'] !== 'type.googleapis.com/google.rpc.QuotaFailure'
+    ) {
+      continue;
+    }
+    const violations = (detail as { violations?: unknown }).violations;
+    if (!Array.isArray(violations)) continue;
+    for (const violation of violations) {
+      if (
+        violation &&
+        typeof violation === 'object' &&
+        typeof (violation as { quotaId?: unknown }).quotaId === 'string'
+      ) {
+        ids.push((violation as { quotaId: string }).quotaId);
+      }
+    }
+  }
+  return ids;
 }
 
 /** Convert a Gemini error into a model-specific blocked-until timestamp. */
@@ -271,7 +295,7 @@ export function cooldownUntilForError(
   if (kind === 'model_missing') return nowMs + 600_000;
   if (kind === 'rejected') return nowMs + 60_000;
   const details = detailsOf(error);
-  const id = quotaId(details);
-  if (/PerDay|per.?day|daily/iu.test(id)) return nextPacificMidnight(nowMs);
+  const ids = quotaIds(details);
+  if (ids.some((id) => /PerDay|per.?day|daily/iu.test(id))) return nextPacificMidnight(nowMs);
   return nowMs + (retryDelayMs(details) ?? 60_000);
 }

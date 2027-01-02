@@ -1,5 +1,8 @@
 import { afterEach, describe, it, expect, vi } from 'vitest';
-import { createModelCooldown } from '$lib/features/chat/services/modelCooldown';
+import {
+  createModelCooldown,
+  createPersistedModelCooldown,
+} from '$lib/features/chat/services/modelCooldown';
 import { sharedModelCooldown } from '$lib/features/chat/services/modelCooldown';
 import { createCloudStt, pcmToWavBase64, type Generate } from '../cloudStt';
 
@@ -56,6 +59,27 @@ describe('cloudStt', () => {
     await s.transcribe(pcm);
     expect(g.mock.calls[0][0].model).toBe('b');
   });
+  it('fresh store skips a persisted blocked model on the very first cloud call', async () => {
+    const storage = new Map<string, string>();
+    const local = {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => storage.set(key, value),
+      removeItem: (key: string) => storage.delete(key),
+    };
+    const first = createPersistedModelCooldown({ storage: local, clock: () => 1_000 });
+    first.activateApiKey('key-a');
+    first.block('a', 2_000);
+    const restarted = createPersistedModelCooldown({ storage: local, clock: () => 1_000 });
+    const g = vi.fn().mockResolvedValue({ text: 'ok' });
+    const s = createCloudStt({
+      generate: g,
+      models: ['a', 'b'],
+      local: async () => 'local',
+      cooldown: restarted,
+    });
+    await s.transcribe(pcm);
+    expect(g.mock.calls[0][0].model).toBe('b');
+  });
   it('creates a new timeout signal for each request', async () => {
     const g = vi.fn().mockRejectedValueOnce(fail(429)).mockResolvedValue({ text: 'ok' });
     await make(g).transcribe(pcm);
@@ -86,5 +110,12 @@ describe('cloudStt', () => {
   it('without a user signal a network error still falls back to Local STT', async () => {
     const g = vi.fn().mockRejectedValue(new Error('Failed to fetch'));
     expect((await make(g).transcribe(pcm)).source).toBe('local');
+  });
+  it('bad request never blocks a model', async () => {
+    const g = vi.fn().mockRejectedValue(fail(400, 'bad request'));
+    const s = make(g);
+    await s.transcribe(pcm);
+    await s.transcribe(pcm);
+    expect(g).toHaveBeenCalledTimes(2);
   });
 });

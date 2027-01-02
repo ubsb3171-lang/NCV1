@@ -105,6 +105,10 @@ import { voiceSettings } from '$lib/features/settings/stores/voiceSettingsStore.
 import { setDevRecorderEnabled } from '../../stores/devRecorderSettings.svelte';
 import { DevRecorder } from '../../services/devRecorder';
 import { captureFloorLive } from '../../stores/captureFloorLive.svelte';
+import {
+  nextPacificMidnight,
+  sharedModelCooldown,
+} from '$lib/features/chat/services/modelCooldown';
 
 const FRAME = 512;
 let workletPort: { onmessage: ((e: { data: Float32Array }) => void) | null };
@@ -417,6 +421,17 @@ describe('VoiceCall with Silero VAD', () => {
     await settle();
 
     expect(endCall).toHaveBeenCalledOnce();
+  });
+
+  it('starting and ending a call keeps a daily shared model block', async () => {
+    sharedModelCooldown.activateApiKey('key-a');
+    sharedModelCooldown.block('model-a', nextPacificMidnight(Date.now()));
+    await startCall();
+    expect(sharedModelCooldown.isBlocked('model-a')).toBe(true);
+    uiState.isVoiceCallOpen = false;
+    await settle();
+    expect(sharedModelCooldown.isBlocked('model-a')).toBe(true);
+    sharedModelCooldown.reset();
   });
 
   it('does not carry TTS overlap from idle frames into the next utterance', async () => {

@@ -1,7 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { LiveCallbacks, LiveServerMessage, Session } from '@google/genai';
 import { buildLiveSttConfig, createLiveStt, LIVE_MODELS, liveStt, resamplePcm } from '../liveStt';
-import { createModelCooldown } from '$lib/features/chat/services/modelCooldown';
+import {
+  createModelCooldown,
+  createPersistedModelCooldown,
+  type ModelCooldown,
+} from '$lib/features/chat/services/modelCooldown';
 import { resetMetrics } from '../callMetrics';
 
 function message(value: Partial<LiveServerMessage>): LiveServerMessage {
@@ -246,7 +250,12 @@ type Behaviour = 'ok' | 'silent' | 'quota' | 'not_found' | 'drop';
 /** A fake Live server whose behaviour depends on the model it is asked for. */
 function scriptedHarness(
   behave: (model: string, index: number) => Behaviour,
-  options: { models?: readonly string[]; timeoutMs?: number; deadlineMs?: number } = {},
+  options: {
+    models?: readonly string[];
+    timeoutMs?: number;
+    deadlineMs?: number;
+    cooldown?: ModelCooldown;
+  } = {},
 ) {
   const callbacks: LiveCallbacks[] = [];
   const sessions: Array<{
@@ -289,7 +298,7 @@ function scriptedHarness(
     },
   );
   const service = createLiveStt({
-    cooldown: createModelCooldown(),
+    cooldown: options.cooldown ?? createModelCooldown(),
     getApiKey: async () => 'test-key',
     connect,
     models: options.models ?? ['model-a', 'model-b'],
@@ -339,6 +348,25 @@ describe('liveStt rotation, deadline and warm-up', () => {
     service.reset();
     await service.transcribe(speech(), 16_000);
     expect(modelsTried(connect).slice(3)).toEqual(['model-a', 'model-b']);
+  });
+
+  it('fresh store skips a persisted blocked model on the very first live call', async () => {
+    const storage = new Map<string, string>();
+    const local = {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => storage.set(key, value),
+      removeItem: (key: string) => storage.delete(key),
+    };
+    const first = createPersistedModelCooldown({ storage: local, clock: () => 1_000 });
+    first.activateApiKey('key-a');
+    first.block('model-a', 2_000);
+    const restarted = createPersistedModelCooldown({ storage: local, clock: () => 1_000 });
+    const { service, connect } = scriptedHarness(
+      (model) => (model === 'model-a' ? 'quota' : 'ok'),
+      { cooldown: restarted },
+    );
+    await service.transcribe(speech(), 16_000);
+    expect(modelsTried(connect)).toEqual(['model-b']);
   });
 
   it('keeps a model that does not exist parked for ten minutes', async () => {

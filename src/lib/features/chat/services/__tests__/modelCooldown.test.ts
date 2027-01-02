@@ -188,6 +188,56 @@ describe('modelCooldown', () => {
     expect([...storage.values()].join()).not.toContain('key-a');
   });
 
+  it('loads the active key hash immediately on a fresh store', () => {
+    const storage = new Map<string, string>();
+    const local = {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => storage.set(key, value),
+      removeItem: (key: string) => storage.delete(key),
+    };
+    const first = createPersistedModelCooldown({ storage: local, clock: () => 1_000 });
+    first.activateApiKey('key-a');
+    first.block('model-a', 2_000);
+    const restarted = createPersistedModelCooldown({ storage: local, clock: () => 1_000 });
+    expect(restarted.isBlocked('model-a')).toBe(true);
+  });
+
+  it('uses PerDay when any quota violation is PerDay', () => {
+    const now = Date.parse('2026-03-08T12:00:00Z');
+    const error = {
+      status: 429,
+      details: [
+        {
+          '@type': 'type.googleapis.com/google.rpc.QuotaFailure',
+          violations: [
+            { quotaId: 'GenerateContentRequestsPerMinutePerProject' },
+            { quotaId: 'GenerateContentRequestsPerDayPerProject' },
+          ],
+        },
+      ],
+    };
+    expect(cooldownUntilForError(error, 'quota', now)).toBe(nextPacificMidnight(now));
+  });
+
+  it('different API keys have separate persisted blocks', () => {
+    const storage = new Map<string, string>();
+    const local = {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => storage.set(key, value),
+      removeItem: (key: string) => storage.delete(key),
+    };
+    const cooldown = createPersistedModelCooldown({ storage: local, clock: () => 1_000 });
+    cooldown.activateApiKey('key-a');
+    cooldown.block('model-a', 2_000);
+    cooldown.activateApiKey('key-b');
+    expect(cooldown.isBlocked('model-a')).toBe(false);
+    cooldown.block('model-a', 2_000);
+    cooldown.activateApiKey('key-a');
+    expect(cooldown.isBlocked('model-a')).toBe(true);
+    cooldown.activateApiKey('key-b');
+    expect(cooldown.isBlocked('model-a')).toBe(true);
+  });
+
   it('survives corrupt persisted storage', () => {
     const storage = {
       getItem: () => '{bad json',
