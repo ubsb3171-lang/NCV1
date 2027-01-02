@@ -1,5 +1,10 @@
 # NCV1 engineering handoff — 2027-01-01
 
+> **Status: superseded by [ROADMAP.md](./ROADMAP.md).** This handoff is a snapshot of 2027-01-01
+> (baseline `6d0ba2c`). Since then the Q3/D1, Q6 and hardening branches were merged into `main`; the
+> rows below that call them review branches or Q6 "IMPLEMENTED" are out of date. Use ROADMAP.md for
+> current status.
+
 **Audit scope:** public GitHub repository and four local worktrees identified here as H1, Q3, Q6,
 and Nicetry. Absolute machine paths are intentionally omitted from this public-facing handoff.
 
