@@ -69,6 +69,48 @@ describe('CallSettingsStore', () => {
     expect(new CallSettingsStore().bargeInMode).toBe('classic');
   });
 
+  it('keeps an explicit classic barge-in choice saved under schema 2 or 3 (Ear migration must not reset it)', () => {
+    const base = { bargeIn: true, vadMode: 'auto', smartBargeInDryRun: false, earMode: 'off' };
+
+    localStorage.setItem(
+      CALL_SETTINGS_STORAGE_KEY,
+      JSON.stringify({ ...base, schema: 2, bargeInMode: 'classic' }),
+    );
+    const v2 = new CallSettingsStore();
+    expect(v2.bargeInMode).toBe('classic');
+    // The Ear Mode migration for the same stored value is unchanged.
+    expect(v2.earMode).toBe('on');
+
+    localStorage.setItem(
+      CALL_SETTINGS_STORAGE_KEY,
+      JSON.stringify({ ...base, schema: 3, bargeInMode: 'classic' }),
+    );
+    expect(new CallSettingsStore().bargeInMode).toBe('classic');
+  });
+
+  it('still migrates a pre-schema-2 stored classic default to smart, and smart stays smart', () => {
+    localStorage.setItem(
+      CALL_SETTINGS_STORAGE_KEY,
+      JSON.stringify({ schema: 1, bargeInMode: 'classic' }),
+    );
+    expect(new CallSettingsStore().bargeInMode).toBe('smart');
+
+    localStorage.setItem(CALL_SETTINGS_STORAGE_KEY, JSON.stringify({ bargeInMode: 'classic' }));
+    expect(new CallSettingsStore().bargeInMode).toBe('smart');
+
+    localStorage.setItem(
+      CALL_SETTINGS_STORAGE_KEY,
+      JSON.stringify({ schema: 2, bargeInMode: 'smart' }),
+    );
+    expect(new CallSettingsStore().bargeInMode).toBe('smart');
+
+    localStorage.setItem(
+      CALL_SETTINGS_STORAGE_KEY,
+      JSON.stringify({ schema: 3, bargeInMode: 'bogus' }),
+    );
+    expect(new CallSettingsStore().bargeInMode).toBe('smart');
+  });
+
   it('defaults Ear Mode to on and persists valid choices', () => {
     const s = new CallSettingsStore();
     expect(s.earMode).toBe('on');

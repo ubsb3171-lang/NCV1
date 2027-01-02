@@ -15,6 +15,8 @@ interface Stored {
 
 /** v2 changed the barge-in default; v3 changes Ear mode from off to on. */
 const SETTINGS_SCHEMA = 3;
+/** First schema whose stored `bargeInMode` is an explicit user choice (v1 stored the old default). */
+const BARGE_IN_MODE_MIN_SCHEMA = 2;
 
 function read(): {
   bargeIn: boolean;
@@ -38,7 +40,7 @@ function read(): {
       bargeIn: typeof parsed?.bargeIn === 'boolean' ? parsed.bargeIn : fallback.bargeIn,
       vadMode: parsed?.vadMode === 'rms' ? 'rms' : 'auto',
       bargeInMode:
-        parsed?.schema === SETTINGS_SCHEMA
+        typeof parsed?.schema === 'number' && parsed.schema >= BARGE_IN_MODE_MIN_SCHEMA
           ? parsed.bargeInMode === 'classic'
             ? 'classic'
             : 'smart'
