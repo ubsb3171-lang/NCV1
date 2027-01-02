@@ -1,9 +1,10 @@
 ﻿<!-- src/lib/components/chat/ChatContent.svelte -->
 <script lang="ts">
-  import { tick } from 'svelte';
+  import { onDestroy, tick } from 'svelte';
   import ChatFeed from './ChatFeed.svelte';
   import ChatInput from './ChatInput.svelte';
   import { chatState } from '$lib/features/chat/stores/chatStore.svelte';
+  import { readAloud } from '$lib/features/chat/services/readAloud.svelte';
 
   let inputValue = $state('');
   let editingMessageIndex = $state<number | null>(null);
@@ -40,6 +41,7 @@
   function sendMessage(typedText: string, pastedTexts: string[]) {
     if (chatState.isLoading) return;
     if (!typedText.trim() && !pastedTexts.some((text) => text.trim())) return;
+    readAloud.stop();
     editingMessageIndex = null;
     void chatState.sendMessage(typedText, pastedTexts);
     inputValue = '';
@@ -119,6 +121,8 @@
       void tick().then(() => previewCloseButton?.focus());
     }
   });
+
+  onDestroy(() => readAloud.stop());
 </script>
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->

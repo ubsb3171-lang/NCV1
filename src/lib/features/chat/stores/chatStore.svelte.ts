@@ -3,6 +3,7 @@ import type { ChatMessage, ChatMessageSnapshot, ChatTurnVersion } from '$lib/typ
 import { chatService } from '$lib/features/chat/services/chatService';
 import { getChatErrorMessage } from '$lib/features/chat/messages';
 import { combineUserText, getCombinedUserText } from '$lib/features/chat/messageContent';
+import { readAloud } from '$lib/features/chat/services/readAloud.svelte';
 
 type ConversationTurn = { role: 'user' | 'assistant'; text: string };
 
@@ -291,6 +292,7 @@ class ChatStore {
    * Clear all messages and reset to initial state.
    */
   reset() {
+    readAloud.stop();
     this.activeRequest?.controller.abort();
     this.activeRequest = null;
     this.messages = chatService.getInitialMessages();

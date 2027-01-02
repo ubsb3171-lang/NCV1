@@ -8,6 +8,7 @@
   import { sttRouter } from '../services/sttRouter';
   import { chatService } from '$lib/features/chat/services/chatService';
   import { tts } from '../services/ttsService';
+  import { readAloud } from '$lib/features/chat/services/readAloud.svelte';
   import { VoiceActivityDetector } from '../services/voiceActivity';
   import { createTurnManager } from '../services/turnManager';
   import {
@@ -360,6 +361,7 @@
   });
 
   async function startCall(resetConversation = true) {
+    readAloud.stop();
     captureFloorLive.inCall = true;
     callRecorderStarted = devRecorder.beginCall();
     const generation = ++callGeneration;

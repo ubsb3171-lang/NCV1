@@ -107,7 +107,7 @@ describe('ChatFeed error actions', () => {
     }
   });
 
-  it('keeps assistant action icons ordered and gives read aloud a disabled placeholder', () => {
+  it('keeps assistant action icons ordered and enables Read aloud', () => {
     render(ChatFeed, {
       messages: [{ type: 'assistant', text: 'answer', timestamp: Date.now() }],
       isLoading: false,
@@ -115,10 +115,8 @@ describe('ChatFeed error actions', () => {
 
     expect(
       screen.getAllByRole('button').map((button) => button.getAttribute('aria-label')),
-    ).toEqual(['Copy response', 'Read aloud (coming soon)', 'Retry']);
-    expect(
-      screen.getByRole('button', { name: 'Read aloud (coming soon)' }).hasAttribute('disabled'),
-    ).toBe(true);
+    ).toEqual(['Copy response', 'Read aloud', 'Retry']);
+    expect(screen.getByRole('button', { name: 'Read aloud' }).hasAttribute('disabled')).toBe(false);
   });
 
   it('keeps assistant icons visible and reveals the timestamp only on hover', () => {
@@ -137,10 +135,27 @@ describe('ChatFeed error actions', () => {
       'Copy response',
     );
     expect(
-      screen
-        .getByRole('button', { name: 'Read aloud (coming soon)' })
-        .parentElement?.getAttribute('title'),
-    ).toBe('Read aloud (coming soon)');
+      screen.getByRole('button', { name: 'Read aloud' }).parentElement?.getAttribute('title'),
+    ).toBe('Read aloud');
+  });
+
+  it('disables Read aloud for errors and during a phone call', () => {
+    const { rerender } = render(ChatFeed, {
+      messages: [{ type: 'assistant', text: 'answer', status: 'error' }],
+      isLoading: false,
+    });
+    expect(screen.getByRole('button', { name: 'Read aloud' }).hasAttribute('disabled')).toBe(true);
+
+    uiState.isVoiceCallOpen = true;
+    rerender({
+      messages: [{ type: 'assistant', text: 'answer' }],
+      isLoading: false,
+    });
+    const phoneButton = screen.getByRole('button', {
+      name: 'Unavailable during a phone call',
+    });
+    expect(phoneButton.hasAttribute('disabled')).toBe(true);
+    expect(phoneButton.getAttribute('title')).toBe('Unavailable during a phone call');
   });
 
   it('uses the same icon style for user actions while keeping them hover-only', () => {

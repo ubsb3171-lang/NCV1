@@ -7,6 +7,7 @@
   import { uiState } from '$lib/stores/uiStore.svelte';
   import { getCombinedUserText } from '$lib/features/chat/messageContent';
   import { convertZawgyiLines } from '$lib/features/chat/zawgyi';
+  import { prepareChatTtsText, readAloud } from '$lib/features/chat/services/readAloud.svelte';
 
   let {
     messages,
@@ -206,6 +207,7 @@
 
   function startEditing(index: number, message: ChatMessage) {
     if (isLoading || message.type !== 'user') return;
+    readAloud.stop();
     editText = message.text;
     editConversion = null;
     onEdit(index, message);
@@ -286,6 +288,7 @@
 
   async function saveEdit(index: number, message: ChatMessage) {
     if (message.type !== 'user' || isEditSaveDisabled(message)) return;
+    readAloud.stop();
     const originalPastes = [...(message.pastes ?? [])];
     const newText = editText;
     cancelEditing();
@@ -364,6 +367,24 @@
       .filter((part) => part?.trim())
       .join('\n\n');
   }
+
+  function handleReadAloud(index: number, markdown: string) {
+    if (readAloud.messageIndex === index && readAloud.status !== 'idle') {
+      readAloud.stop();
+      return;
+    }
+    void readAloud.play(index, markdown);
+  }
+
+  function handleRetry() {
+    readAloud.stop();
+    void chatState.retryLastAnswer();
+  }
+
+  function handleVersionSelect(index: number, versionIndex: number) {
+    readAloud.stop();
+    onSelectVersion(index, versionIndex);
+  }
 </script>
 
 <!-- Wrapper needed for scroll-to-bottom button positioning -->
@@ -385,6 +406,16 @@
       {#if msg.type === 'system'}
         <p class="system-msg">{msg.text}</p>
       {:else if msg.type === 'assistant'}
+        {@const preparedTtsText = prepareChatTtsText(msg.text)}
+        {@const readAloudActive = readAloud.messageIndex === i && readAloud.status !== 'idle'}
+        {@const readAloudLoading = readAloudActive && readAloud.status === 'loading'}
+        {@const readAloudDisabled =
+          isLoading || msg.status === 'error' || !preparedTtsText.trim() || uiState.isVoiceCallOpen}
+        {@const readAloudLabel = uiState.isVoiceCallOpen
+          ? 'Unavailable during a phone call'
+          : readAloudActive
+            ? 'Stop reading'
+            : 'Read aloud'}
         <div class="msg-block">
           <div class="assistant-msg" dir="auto">
             <span class="sr-only">Assistant response</span>
@@ -450,6 +481,13 @@
                 <pre>{msg.errorDetails}</pre>
               </details>
             {/if}
+            {#if readAloud.messageIndex === i && readAloud.notice}
+              <p class="read-aloud-notice" role="status">
+                {readAloud.notice === 'desktop-only'
+                  ? 'Read aloud works in the desktop app only.'
+                  : "Couldn't read this aloud."}
+              </p>
+            {/if}
           </div>
           <div class="msg-actions assistant-actions" class:loading={isLoading}>
             <button
@@ -472,24 +510,50 @@
                 >
               {/if}
             </button>
-            <span class="action-tooltip-wrapper" title="Read aloud (coming soon)">
+            <span
+              class="action-tooltip-wrapper"
+              title={uiState.isVoiceCallOpen ? 'Unavailable during a phone call' : readAloudLabel}
+            >
               <button
                 class="action-btn ghost icon-action read-aloud-action gesture-hoverable"
+                class:loading={readAloudLoading}
                 type="button"
-                disabled
-                aria-label="Read aloud (coming soon)"
+                disabled={readAloudDisabled}
+                onclick={() => handleReadAloud(i, msg.text)}
+                title={uiState.isVoiceCallOpen ? 'Unavailable during a phone call' : readAloudLabel}
+                aria-label={uiState.isVoiceCallOpen
+                  ? 'Unavailable during a phone call'
+                  : readAloudLabel}
               >
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
-                  ><path d="M4 10v4h4l5 4V6l-5 4H4z" /><path
-                    d="M16 9a5 5 0 010 6m2-9a9 9 0 010 12"
-                  /></svg
-                >
+                {#if readAloudLoading}
+                  <svg
+                    class="read-aloud-loading-icon"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.8"
+                    aria-hidden="true"
+                    ><path d="M4 10v4h4l5 4V6l-5 4H4z" /><path
+                      d="M16 9a5 5 0 010 6m2-9a9 9 0 010 12"
+                    /></svg
+                  >
+                {:else if readAloudActive}
+                  <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"
+                    ><rect x="6" y="6" width="12" height="12" rx="1" /></svg
+                  >
+                {:else}
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                    ><path d="M4 10v4h4l5 4V6l-5 4H4z" /><path
+                      d="M16 9a5 5 0 010 6m2-9a9 9 0 010 12"
+                    /></svg
+                  >
+                {/if}
               </button>
             </span>
             <button
               class="action-btn ghost icon-action gesture-hoverable"
               disabled={isLoading || !isLatestAssistant(i)}
-              onclick={() => void chatState.retryLastAnswer()}
+              onclick={handleRetry}
               title="Retry"
               aria-label="Retry"
             >
@@ -651,7 +715,7 @@
                       class="action-btn ghost icon-action version-nav-btn gesture-hoverable"
                       type="button"
                       disabled={isLoading || selectedVersion === 0}
-                      onclick={() => onSelectVersion(i, selectedVersion - 1)}
+                      onclick={() => handleVersionSelect(i, selectedVersion - 1)}
                       title="Previous version"
                       aria-label="Previous version"
                     >
@@ -666,7 +730,7 @@
                       class="action-btn ghost icon-action version-nav-btn gesture-hoverable"
                       type="button"
                       disabled={isLoading || selectedVersion === msg.turnVersions.length - 1}
-                      onclick={() => onSelectVersion(i, selectedVersion + 1)}
+                      onclick={() => handleVersionSelect(i, selectedVersion + 1)}
                       title="Next version"
                       aria-label="Next version"
                     >
@@ -1378,7 +1442,24 @@
     filter: drop-shadow(0 0 3px rgba(0, 243, 255, 0.6));
   }
   .read-aloud-action {
-    cursor: not-allowed;
+    cursor: pointer;
+  }
+  .read-aloud-action.loading {
+    color: #00f3ff;
+  }
+  .read-aloud-loading-icon {
+    animation: read-aloud-pulse 1s ease-in-out infinite;
+  }
+  @keyframes read-aloud-pulse {
+    0%,
+    100% {
+      opacity: 0.45;
+      transform: scale(0.9);
+    }
+    50% {
+      opacity: 1;
+      transform: scale(1);
+    }
   }
   .action-btn svg {
     width: 11px;
@@ -1421,6 +1502,13 @@
   .action-btn:disabled {
     cursor: default;
     opacity: 0.6;
+  }
+  .read-aloud-notice {
+    margin: 6px 0 0;
+    color: #ffb6b6;
+    font-size: 0.75rem;
+    user-select: text;
+    -webkit-user-select: text;
   }
 
   /* ── Typing indicator ─────────────────────────────────────── */
