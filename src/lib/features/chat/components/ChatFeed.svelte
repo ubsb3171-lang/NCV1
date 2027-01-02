@@ -31,6 +31,10 @@
 
   let feedEl = $state<HTMLDivElement | null>(null);
   let userScrolledUp = $state(false);
+  let ignoreProgrammaticScroll = false;
+  let programmaticScrollUntil = 0;
+  let userScrollIntent = false;
+  let gesturePointerStart: { pointerId: number; x: number; y: number } | null = null;
   // index of message whose copy button was just pressed (for ✓ flash)
   let copiedIdx = $state<number | null>(null);
   let lastScrollRequest = 0;
@@ -60,7 +64,10 @@
     const element = feedEl;
     if (!element || typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(() => {
-      if (feedEl && !userScrolledUp) feedEl.scrollTop = feedEl.scrollHeight;
+      if (feedEl && !userScrolledUp) {
+        ignoreProgrammaticScroll = true;
+        feedEl.scrollTop = feedEl.scrollHeight;
+      }
     });
     void messages;
     observer.observe(element);
@@ -69,7 +76,48 @@
   });
 
   function handleScroll() {
+    const programmatic = ignoreProgrammaticScroll || performance.now() < programmaticScrollUntil;
+    if (programmatic && !userScrollIntent) {
+      ignoreProgrammaticScroll = false;
+      return;
+    }
+    ignoreProgrammaticScroll = false;
+    userScrollIntent = false;
     updateScrollStateFromUser();
+  }
+
+  function handlePointerDown(event: PointerEvent) {
+    const element = feedEl;
+    if (!element) return;
+    const rect = element.getBoundingClientRect();
+    if (event.pointerType === 'mouse' && rect.right - event.clientX < 12) {
+      userScrollIntent = true;
+      return;
+    }
+    if (
+      event.pointerType === 'touch' ||
+      event.pointerType === 'pen' ||
+      event.pointerType === 'gesture' ||
+      event.pointerType === 'gesture-grab'
+    ) {
+      gesturePointerStart = { pointerId: event.pointerId, x: event.clientX, y: event.clientY };
+    }
+  }
+
+  function handlePointerMove(event: PointerEvent) {
+    const start = gesturePointerStart;
+    if (
+      !start ||
+      start.pointerId !== event.pointerId ||
+      Math.hypot(event.clientX - start.x, event.clientY - start.y) < 3
+    ) {
+      return;
+    }
+    userScrollIntent = true;
+  }
+
+  function clearGesturePointer(event: PointerEvent) {
+    if (gesturePointerStart?.pointerId === event.pointerId) gesturePointerStart = null;
   }
 
   function updateScrollStateFromUser(element = feedEl) {
@@ -180,6 +228,8 @@
 
   function scrollToBottom() {
     if (!feedEl) return;
+    ignoreProgrammaticScroll = true;
+    programmaticScrollUntil = performance.now() + 700;
     feedEl.scrollTo({ top: feedEl.scrollHeight, behavior: 'smooth' });
     userScrolledUp = false;
   }
@@ -305,6 +355,7 @@
     if (feedEl && (forceScroll || !userScrolledUp)) {
       requestAnimationFrame(() => {
         if (feedEl && (forceScroll || !userScrolledUp)) {
+          ignoreProgrammaticScroll = true;
           feedEl.scrollTop = feedEl.scrollHeight;
         }
       });
@@ -397,6 +448,10 @@
     onscroll={handleScroll}
     onwheel={handleWheel}
     onkeydown={handleFeedKeydown}
+    onpointerdown={handlePointerDown}
+    onpointermove={handlePointerMove}
+    onpointerup={clearGesturePointer}
+    onpointercancel={clearGesturePointer}
     role="log"
     aria-live="polite"
     aria-label="Conversation messages"
