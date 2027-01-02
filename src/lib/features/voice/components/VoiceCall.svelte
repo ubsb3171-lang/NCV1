@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import type { ConversationTurn } from '$lib/features/chat/services/geminiService';
   import { getChatErrorMessage, getPhoneErrorMessage } from '$lib/features/chat/messages';
   import { resetCloudStt } from '../services/speechToText';
@@ -80,12 +80,11 @@
   import { buildCaptureConstraints } from '../services/pcmCapture';
   import ChatWindow from '$lib/features/chat/components/ChatWindow.svelte';
   import { uiState } from '$lib/stores/uiStore.svelte';
+  import CallVisualizer from './phone/CallVisualizer.svelte';
+  import CallControls from './phone/CallControls.svelte';
+  import CaptionExchange from './phone/CaptionExchange.svelte';
+  import TranscriptView from './phone/TranscriptView.svelte';
 
-  const WAVE_BARS = Array.from({ length: 36 }, (_, index) => ({
-    index,
-    height: 7 + ((index * 7) % 17),
-    levelFactor: 1 + (index % 4),
-  }));
   const SAMPLE_RATE = 16_000;
   const MAX_SPEAKER_CLASSIFICATION_SAMPLES = SAMPLE_RATE * 4;
   const LIVE_EMPTY_FALLBACK = false;
@@ -166,8 +165,15 @@
   let fallbackNotice = $state('');
   let ttsNotice = $state('');
   let messages = $state<Array<ConversationTurn & { interrupted?: boolean }>>([]);
-  let conversationEl = $state<HTMLDivElement | null>(null);
-  let userScrolledUp = $state(false);
+  let view = $state<'call' | 'captions' | 'transcript'>('call');
+  let captionsOn = $state(false);
+  let muted = $state(false);
+  let callDurationSeconds = $state(0);
+  let captionNovaSentence = $state('');
+  let timerStartedAt: number | null = null;
+  let timerInterval: ReturnType<typeof setInterval> | null = null;
+  let muteKeepaliveStream: LiveSttStream | null = null;
+  let muteKeepaliveInterval: ReturnType<typeof setInterval> | null = null;
 
   let history: ConversationTurn[] = [];
   let microphone: MediaStream | null = null;
@@ -199,7 +205,7 @@
   let carryAudio: Float32Array | null = null;
   let carryText = '';
   let inflightPcm: Float32Array | null = null;
-  let turnTranscript = '';
+  let turnTranscript = $state('');
   let turnAssistantIndex = -1;
   let startedSentences: string[] = [];
   let spokenAnswers: SpokenAnswer[] = [];
@@ -351,6 +357,85 @@
     }[phase],
   );
 
+  const captionNovaText = $derived(
+    ttsNotice ? currentAnswerText : captionNovaSentence || currentAnswerText,
+  );
+  const callDurationLabel = $derived(
+    `${String(Math.floor(callDurationSeconds / 60)).padStart(2, '0')}:${String(
+      callDurationSeconds % 60,
+    ).padStart(2, '0')}`,
+  );
+
+  onMount(() => {
+    captionsOn = localStorage.getItem('nova-phone-captions') === 'true';
+  });
+
+  $effect(() => {
+    if (phase === 'listening' && timerStartedAt === null) startCallTimer();
+    if (phase === 'idle' || phase === 'error') stopCallTimer();
+  });
+
+  function startCallTimer() {
+    if (timerStartedAt !== null) return;
+    timerStartedAt = performance.now();
+    timerInterval = setInterval(() => {
+      if (timerStartedAt === null) return;
+      callDurationSeconds = Math.floor((performance.now() - timerStartedAt) / 1000);
+    }, 250);
+  }
+
+  function stopCallTimer() {
+    if (timerInterval !== null) clearInterval(timerInterval);
+    timerInterval = null;
+    timerStartedAt = null;
+  }
+
+  function resetCallTimer() {
+    stopCallTimer();
+    callDurationSeconds = 0;
+  }
+
+  function toggleCaptions() {
+    captionsOn = !captionsOn;
+    localStorage.setItem('nova-phone-captions', captionsOn ? 'true' : 'false');
+    view = captionsOn ? 'captions' : 'call';
+  }
+
+  function stopMuteKeepalive() {
+    if (muteKeepaliveInterval !== null) clearInterval(muteKeepaliveInterval);
+    muteKeepaliveInterval = null;
+    muteKeepaliveStream?.abort();
+    muteKeepaliveStream = null;
+  }
+
+  function startMuteKeepalive() {
+    stopMuteKeepalive();
+    if (!voiceSettings.allowCloudStt || voiceSettings.sttMode !== 'live') return;
+    const stream = sttRouter.beginStreamingSession({
+      sampleRate: SAMPLE_RATE,
+      onInterim: () => {},
+    });
+    if (!stream) return;
+    muteKeepaliveStream = stream;
+    const pushSilence = () => stream.push(new Float32Array(SAMPLE_RATE));
+    pushSilence();
+    muteKeepaliveInterval = setInterval(pushSilence, 30_000);
+  }
+
+  function toggleMute() {
+    muted = !muted;
+    if (muted) {
+      cancelActiveLiveStream();
+      cancelShadowLiveStream();
+      detector?.reset();
+      silero?.reset();
+      liveInterimText = '';
+      startMuteKeepalive();
+    } else {
+      stopMuteKeepalive();
+    }
+  }
+
   $effect(() => {
     const isOpen = uiState.isVoiceCallOpen;
     if (isOpen) {
@@ -362,6 +447,11 @@
 
   async function startCall(resetConversation = true) {
     readAloud.stop();
+    stopMuteKeepalive();
+    muted = false;
+    resetCallTimer();
+    view = captionsOn ? 'captions' : 'call';
+    captionNovaSentence = '';
     captureFloorLive.inCall = true;
     callRecorderStarted = devRecorder.beginCall();
     const generation = ++callGeneration;
@@ -385,7 +475,6 @@
     if (resetConversation) {
       history = [];
       messages = [];
-      userScrolledUp = false;
     }
     if (!previousTtsErrorHandler) {
       previousTtsErrorHandler = tts.onError;
@@ -450,6 +539,7 @@
         chars: event.text.length,
       });
       if (event.type !== 'start') return;
+      captionNovaSentence = event.text;
       if (answerInProgress && phase !== 'speaking') phase = 'speaking';
       smartV2.novaSpeaking(tts.sessionId);
       if (smartBargeActive() && !smartTurnStarted && !smartDucker.isActive()) {
@@ -539,6 +629,7 @@
       }
       silentGain.connect(context.destination);
       phase = 'listening';
+      if (timerStartedAt === null) startCallTimer();
     } catch (error) {
       if (!isCurrentCall(generation)) return;
       errorMessage = getPhoneErrorMessage(error);
@@ -779,6 +870,7 @@
   }
 
   function handleSamples(samples: Float32Array, sampleRate: number, generation: number) {
+    if (muted) return;
     const rmsDb = rmsDbFromSamples(samples);
     const now = performance.now();
     if (!silero) {
@@ -1397,6 +1489,7 @@
     turnAssistantIndex = assistantIndex;
     turnTranscript = transcript;
     currentAnswerText = '';
+    captionNovaSentence = '';
     answerInProgress = true;
     phase = 'thinking';
     smartDebug = {
@@ -1824,6 +1917,7 @@
           turnTranscript = transcript;
           turnAssistantIndex = assistantIndex;
           answerInProgress = true;
+          captionNovaSentence = '';
           phase = 'thinking';
           mark('stt_done');
           since('utterance_end', 'stt_done');
@@ -2179,6 +2273,9 @@
   }
 
   function teardownCall(finalPhase: 'idle' | 'error') {
+    stopMuteKeepalive();
+    muted = false;
+    stopCallTimer();
     void speakerIdService
       .resetCall()
       .catch((error) => console.warn('Speaker ID call reset failed', error));
@@ -2233,43 +2330,13 @@
   }
 
   function retryCall() {
+    resetCallTimer();
     void startCall(false);
-  }
-
-  function handleConversationScroll() {
-    if (!conversationEl) return;
-    const atBottom =
-      conversationEl.scrollHeight - conversationEl.scrollTop - conversationEl.clientHeight < 40;
-    userScrolledUp = !atBottom;
-  }
-
-  function handleConversationWheel(event: WheelEvent) {
-    if (!conversationEl) return;
-    event.stopPropagation();
-    const delta =
-      event.deltaMode === 1
-        ? event.deltaY * 20
-        : event.deltaMode === 2
-          ? event.deltaY * conversationEl.clientHeight
-          : event.deltaY;
-    conversationEl.scrollTop += delta;
-    handleConversationScroll();
   }
 
   function errorText(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
   }
-
-  $effect(() => {
-    void messages;
-    if (conversationEl && !userScrolledUp) {
-      requestAnimationFrame(() => {
-        if (conversationEl && !userScrolledUp) {
-          conversationEl.scrollTop = conversationEl.scrollHeight;
-        }
-      });
-    }
-  });
 
   onDestroy(() => {
     stopCall();
@@ -2292,24 +2359,6 @@
         >REC</span
       >
     {/if}
-    <div
-      class="waveform"
-      class:listening={phase === 'listening'}
-      class:speaking={phase === 'speaking'}
-      class:thinking={phase === 'thinking' || phase === 'transcribing' || phase === 'classifying'}
-      style={`--audio-level: ${audioLevel}`}
-      role="img"
-      aria-label={phaseLabel}
-    >
-      {#each WAVE_BARS as bar}
-        <span
-          style={`--bar-index: ${bar.index}; --bar-height: ${bar.height}px; --level-factor: ${bar.levelFactor}`}
-        ></span>
-      {/each}
-    </div>
-
-    <p class="phase-label" role="status" aria-live="polite">{phaseLabel}</p>
-
     {#if errorMessage}
       <p class="call-error" role="alert">{errorMessage}</p>
     {/if}
@@ -2319,100 +2368,120 @@
     {#if ttsNotice}
       <p class="call-hint" role="status" aria-live="polite">{ttsNotice}</p>
     {/if}
-    {#if import.meta.env.DEV}
-      <div class="smart-debug">
-        Mic {audioDb.toFixed(1)} dBFS ·
-        {#if silero}
-          window {liveWindowDb.toFixed(1)} dBFS · gate {liveGateOpen ? 'open' : 'below floor'}
-        {:else}
-          RMS fallback · capture gate off
-        {/if}
-        · AGC {voiceSettings.autoGainControl ? 'on' : 'off'}<br />
-        {#if earDebug}
-          ear[{earDebug.mode}] {earDebug.verdict.effectiveDecision}
-          {#if earDebug.verdict.confidence !== undefined}
-            ({Math.round(earDebug.verdict.confidence * 100)}%)
+    {#if view === 'call'}
+      <CallVisualizer {audioLevel} {phase} />
+      <h1 class="nova-name">Nova</h1>
+      <p class="phase-label" role="status" aria-live="polite">{phaseLabel}</p>
+      <p class="call-duration" aria-hidden="true">{callDurationLabel}</p>
+      <CallControls
+        {phase}
+        {muted}
+        {captionsOn}
+        onMute={toggleMute}
+        onCaptions={toggleCaptions}
+        onVideo={() => {}}
+        onEnd={stopCall}
+        onRetry={retryCall}
+        onClose={closeCall}
+      />
+    {:else if view === 'captions'}
+      <CallVisualizer {audioLevel} {phase} compact />
+      <h1 class="nova-name">Nova</h1>
+      <p class="phase-label" role="status" aria-live="polite">{phaseLabel}</p>
+      <p class="call-duration" aria-hidden="true">{callDurationLabel}</p>
+      <CaptionExchange
+        myLive={liveInterimText}
+        myTranscript={turnTranscript}
+        novaText={captionNovaText}
+        onFullTranscript={() => (view = 'transcript')}
+      />
+      <CallControls
+        {phase}
+        {muted}
+        {captionsOn}
+        onMute={toggleMute}
+        onCaptions={toggleCaptions}
+        onVideo={() => {}}
+        onEnd={stopCall}
+        onRetry={retryCall}
+        onClose={closeCall}
+      />
+    {:else}
+      <TranscriptView
+        {messages}
+        {phase}
+        liveInterim={liveInterimText}
+        onBack={() => (view = 'call')}
+      />
+      {#if import.meta.env.DEV}
+        <div class="smart-debug">
+          Mic {audioDb.toFixed(1)} dBFS ·
+          {#if silero}
+            window {liveWindowDb.toFixed(1)} dBFS · gate {liveGateOpen ? 'open' : 'below floor'}
           {:else}
-            (confidence unavailable)
+            RMS fallback · capture gate off
           {/if}
-          {#if earDebug.verdict.failedOpen}
-            · failed open{/if}
-          · {earDebug.transcript} — {earDebug.verdict.reason}<br />
-        {/if}
-        {#each captureEvents as event}
-          {event.label} · {event.detail}{#if event.transcript}
-            · {event.transcript}{/if}<br />
-        {/each}
-        {#if smartDebug}
-          turn #{smartDebug.turnId} · {smartDebug.state} · {smartDebug.status} · TTS {smartDebug.tts}
-          {#if smartDebug.isPending}
-            · pending{/if}<br />
-          {#if smartDebug.transcript}
-            [{smartDebug.sourceKind}] {smartDebug.transcript}<br />
-          {/if}
-          {#if smartDebug.decision}
-            decision: {smartDebug.decision}
-            {#if smartDebug.confidence !== undefined}
-              ({Math.round(smartDebug.confidence * 100)}%)
+          · AGC {voiceSettings.autoGainControl ? 'on' : 'off'}<br />
+          {#if earDebug}
+            ear[{earDebug.mode}] {earDebug.verdict.effectiveDecision}
+            {#if earDebug.verdict.confidence !== undefined}
+              ({Math.round(earDebug.verdict.confidence * 100)}%)
+            {:else}
+              (confidence unavailable)
             {/if}
-            {#if smartDebug.nextAction}
-              → {smartDebug.nextAction}{/if}
-            <br />
+            {#if earDebug.verdict.failedOpen}
+              · failed open{/if}
+            · {earDebug.transcript} — {earDebug.verdict.reason}<br />
           {/if}
-          {#if smartDebug.reason}reason: {smartDebug.reason}<br />{/if}
-          {#if smartDebug.error}error: {smartDebug.error}<br />{/if}
-          {#if smartDebug.memoryPreview}{smartDebug.memoryPreview}<br />{/if}
-        {/if}
-        {#if dryRunPreviews.length > 0}
-          dry-run preview ({dryRunPreviews.length}): {dryRunPreviews[dryRunPreviews.length - 1]
-            .text}<br />
-        {/if}
-        {#if overheardEntries.length > 0}
-          overheard memory ({overheardEntries.length}): {overheardEntries[
-            overheardEntries.length - 1
-          ].text}
-        {/if}
-      </div>
+          {#each captureEvents as event}
+            {event.label} · {event.detail}{#if event.transcript}
+              · {event.transcript}{/if}<br />
+          {/each}
+          {#if smartDebug}
+            turn #{smartDebug.turnId} · {smartDebug.state} · {smartDebug.status} · TTS {smartDebug.tts}
+            {#if smartDebug.isPending}
+              · pending{/if}<br />
+            {#if smartDebug.transcript}
+              [{smartDebug.sourceKind}] {smartDebug.transcript}<br />
+            {/if}
+            {#if smartDebug.decision}
+              decision: {smartDebug.decision}
+              {#if smartDebug.confidence !== undefined}
+                ({Math.round(smartDebug.confidence * 100)}%)
+              {/if}
+              {#if smartDebug.nextAction}
+                → {smartDebug.nextAction}{/if}
+              <br />
+            {/if}
+            {#if smartDebug.reason}reason: {smartDebug.reason}<br />{/if}
+            {#if smartDebug.error}error: {smartDebug.error}<br />{/if}
+            {#if smartDebug.memoryPreview}{smartDebug.memoryPreview}<br />{/if}
+          {/if}
+          {#if dryRunPreviews.length > 0}
+            dry-run preview ({dryRunPreviews.length}): {dryRunPreviews[dryRunPreviews.length - 1]
+              .text}<br />
+          {/if}
+          {#if overheardEntries.length > 0}
+            overheard memory ({overheardEntries.length}): {overheardEntries[
+              overheardEntries.length - 1
+            ].text}
+          {/if}
+        </div>
+      {/if}
+      {#if phase === 'idle' || phase === 'error'}
+        <CallControls
+          {phase}
+          {muted}
+          {captionsOn}
+          onMute={toggleMute}
+          onCaptions={toggleCaptions}
+          onVideo={() => {}}
+          onEnd={stopCall}
+          onRetry={retryCall}
+          onClose={closeCall}
+        />
+      {/if}
     {/if}
-
-    <div
-      class="conversation"
-      bind:this={conversationEl}
-      onscroll={handleConversationScroll}
-      onwheel={handleConversationWheel}
-      aria-live="polite"
-      aria-label="စကားပြောမှတ်တမ်း"
-    >
-      {#if messages.length === 0}
-        <p class="call-hint">
-          စကားတစ်ခွန်းပြောပြီး ခဏနားလိုက်ပါ — စာသားပြောင်း၊ Gemini ထံပို့ပြီး အသံဖြင့် ပြန်ဖြေပါမည်။
-        </p>
-      {/if}
-      {#each messages as message, index (`${index}-${message.role}`)}
-        <article class="message" class:user={message.role === 'user'}>
-          <span class="message-role">{message.role === 'user' ? 'သင်' : 'NOVA'}</span>
-          <p>{message.text || (phase === 'thinking' || phase === 'speaking' ? '…' : '')}</p>
-          {#if message.interrupted}
-            <small class="interrupted-note">အဖြေကို စကားပြောခြင်းဖြင့် ရပ်ထားသည်</small>
-          {/if}
-        </article>
-      {/each}
-      {#if liveInterimText.trim() && phase === 'listening'}
-        <article class="message user interim">
-          <span class="message-role">သင်</span>
-          <p>{liveInterimText}</p>
-        </article>
-      {/if}
-    </div>
-
-    <footer class="call-footer">
-      {#if phase === 'error' || phase === 'idle'}
-        <button class="retry-button" type="button" onclick={retryCall}>ပြန်လည်ခေါ်ဆိုမည်</button>
-      {:else}
-        <button class="hangup-button" type="button" onclick={stopCall}>ခေါ်ဆိုမှု ရပ်မည်</button>
-      {/if}
-      <button class="close-button" type="button" onclick={closeCall}>ပိတ်မည်</button>
-    </footer>
   </section>
 </ChatWindow>
 
@@ -2442,66 +2511,25 @@
     font-family: var(--font-ui);
   }
 
-  .retry-button,
-  .hangup-button,
-  .close-button {
-    color: #d7fbff;
-    font: inherit;
-    cursor: pointer;
-  }
-
-  .waveform {
-    flex: none;
-    height: 64px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 4px;
-    color: #00f3ff;
-  }
-
-  .waveform span {
-    width: 3px;
-    height: var(--bar-height);
-    border-radius: 4px;
-    background: currentColor;
-    opacity: 0.55;
-    transform: scaleY(calc(0.6 + var(--audio-level) * var(--level-factor)));
-    transition:
-      transform 120ms ease,
-      opacity 160ms ease;
-  }
-
-  .waveform.listening span {
-    opacity: 0.45;
-  }
-
-  .waveform.speaking {
-    color: #a4ffcf;
-  }
-
-  .waveform.speaking span,
-  .waveform.thinking span {
-    animation: call-wave 650ms ease-in-out infinite alternate;
-    animation-delay: calc(var(--bar-index) * -28ms);
-  }
-
-  @keyframes call-wave {
-    from {
-      transform: scaleY(0.45);
-      opacity: 0.4;
-    }
-    to {
-      transform: scaleY(1.65);
-      opacity: 1;
-    }
-  }
-
   .phase-label {
     margin: 0;
     color: #00f3ff;
     text-align: center;
     font-size: 0.8rem;
+  }
+  .nova-name {
+    margin: 0;
+    color: #d7fbff;
+    font: inherit;
+    font-size: 1.05rem;
+    font-weight: 600;
+    text-align: center;
+  }
+  .call-duration {
+    margin: -6px 0 0;
+    color: rgba(215, 251, 255, 0.55);
+    text-align: center;
+    font-size: 0.72rem;
   }
 
   .smart-debug {
@@ -2527,99 +2555,5 @@
     border: 1px solid rgba(255, 100, 80, 0.35);
     overflow-wrap: anywhere;
     font-size: 0.8rem;
-  }
-
-  .interrupted-note {
-    display: block;
-    color: rgba(215, 251, 255, 0.55);
-    font-size: 0.68rem;
-  }
-
-  .conversation {
-    flex: 1;
-    min-height: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    padding: 4px 2px;
-    overflow-y: auto;
-    overflow-x: hidden;
-    user-select: text;
-    -webkit-user-select: text;
-    touch-action: pan-y;
-    overscroll-behavior-y: contain;
-  }
-
-  .message {
-    align-self: flex-start;
-    max-width: 90%;
-    padding: 9px 12px;
-    background: rgba(0, 243, 255, 0.07);
-    border-left: 2px solid rgba(0, 243, 255, 0.6);
-    overflow-wrap: anywhere;
-  }
-
-  .message.user {
-    align-self: flex-end;
-    background: rgba(164, 255, 207, 0.07);
-    border-left: 0;
-    border-right: 2px solid rgba(164, 255, 207, 0.7);
-  }
-
-  .message.interim {
-    opacity: 0.72;
-    border-right-style: dashed;
-  }
-
-  .message-role {
-    color: rgba(0, 243, 255, 0.7);
-    font-size: 0.65rem;
-    letter-spacing: 0.1em;
-  }
-
-  .message p {
-    margin: 4px 0 0;
-    white-space: pre-wrap;
-    line-height: 1.55;
-    font-size: 0.84rem;
-  }
-
-  .call-footer {
-    flex: none;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    flex-wrap: wrap;
-    gap: 8px;
-    padding-top: 2px;
-  }
-
-  .retry-button,
-  .hangup-button,
-  .close-button {
-    width: min(100%, 240px);
-    flex: none;
-    min-height: 42px;
-    padding: 0 20px;
-    border-radius: 22px;
-  }
-
-  .retry-button {
-    color: #00f3ff;
-    border: 1px solid rgba(0, 243, 255, 0.5);
-    background: rgba(0, 243, 255, 0.08);
-  }
-
-  .hangup-button {
-    color: #fff;
-    border: 1px solid rgba(255, 100, 80, 0.7);
-    background: rgba(210, 55, 45, 0.75);
-  }
-
-  .close-button {
-    color: rgba(215, 251, 255, 0.75);
-    border: 1px solid rgba(215, 251, 255, 0.25);
-    background: rgba(215, 251, 255, 0.05);
   }
 </style>

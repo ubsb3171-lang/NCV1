@@ -170,6 +170,23 @@ async function startCall() {
   expect(workletPort).toBeTruthy();
 }
 
+async function openCaptions() {
+  const button = Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find(
+    (item) => item.getAttribute('aria-label') === 'စာတန်း',
+  );
+  button?.click();
+  await settle();
+}
+
+async function openTranscript() {
+  await openCaptions();
+  const button = Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find(
+    (item) => item.textContent?.trim() === 'မှတ်တမ်းအပြည့်',
+  );
+  button?.click();
+  await settle();
+}
+
 describe('VoiceCall with Silero VAD', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -393,7 +410,9 @@ describe('VoiceCall with Silero VAD', () => {
 
     expect(h.sendMessageStream).toHaveBeenCalledOnce();
     expect(h.ttsMock.push).toHaveBeenCalledWith('Hi there. ');
-    await waitFor(() => expect(document.querySelector('.waveform.listening')).not.toBeNull());
+    await waitFor(() =>
+      expect(document.querySelector('.call-visualizer.listening')).not.toBeNull(),
+    );
   });
 
   it('shows a friendly TTS notice without exposing the raw error in the call UI', async () => {
@@ -519,10 +538,13 @@ describe('VoiceCall with Silero VAD', () => {
     expect(h.ttsMock.onSentence).toBeTypeOf('function');
     h.ttsMock.onSentence?.({ type: 'start', index: 0, text: 'Hi there. ' });
     await settle();
-    expect(document.querySelector('.waveform.speaking')).not.toBeNull();
-    await waitFor(() => expect(document.querySelector('.waveform.listening')).not.toBeNull(), {
-      timeout: 4_500,
-    });
+    expect(document.querySelector('.call-visualizer.speaking')).not.toBeNull();
+    await waitFor(
+      () => expect(document.querySelector('.call-visualizer.listening')).not.toBeNull(),
+      {
+        timeout: 4_500,
+      },
+    );
   }, 6_000);
 
   it('keeps speaking at 6.5 seconds while audio plays for 9 seconds', async () => {
@@ -542,20 +564,23 @@ describe('VoiceCall with Silero VAD', () => {
     expect(h.ttsMock.onSentence).toBeTypeOf('function');
     h.ttsMock.onSentence?.({ type: 'start', index: 0, text: 'Hi there. ' });
     await settle();
-    expect(document.querySelector('.waveform.speaking')).not.toBeNull();
+    expect(document.querySelector('.call-visualizer.speaking')).not.toBeNull();
     await new Promise((resolve) => setTimeout(resolve, 6_500));
-    expect(document.querySelector('.waveform.speaking')).not.toBeNull();
+    expect(document.querySelector('.call-visualizer.speaking')).not.toBeNull();
 
     await new Promise((resolve) => setTimeout(resolve, 2_500));
     resolveFlush();
     await settle();
-    expect(document.querySelector('.waveform.speaking')).not.toBeNull();
+    expect(document.querySelector('.call-visualizer.speaking')).not.toBeNull();
 
     h.ttsMock.isSpeaking = false;
     h.ttsMock.isQueueIdle = true;
-    await waitFor(() => expect(document.querySelector('.waveform.listening')).not.toBeNull(), {
-      timeout: 4_500,
-    });
+    await waitFor(
+      () => expect(document.querySelector('.call-visualizer.listening')).not.toBeNull(),
+      {
+        timeout: 4_500,
+      },
+    );
   }, 16_000);
 
   it('loads the worklet and turns detected speech into a Gemini request with the phone prompt', async () => {
@@ -756,6 +781,11 @@ describe('VoiceCall with Silero VAD', () => {
     voiceSettings.setMicrophoneDevice('mic-old');
     await startCall();
     expect(getUserMedia).toHaveBeenCalledTimes(1);
+    const muteButton = Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find(
+      (button) => button.getAttribute('aria-label') === 'အသံပိတ်',
+    );
+    muteButton?.click();
+    await settle();
 
     voiceSettings.setMicrophoneDevice('mic-new');
     await settle();
@@ -764,7 +794,37 @@ describe('VoiceCall with Silero VAD', () => {
     expect(getUserMedia.mock.calls[1][0].audio.deviceId).toEqual({ exact: 'mic-new' });
     expect(first.track.stop).toHaveBeenCalled();
     expect(second.track.stop).not.toHaveBeenCalled();
+    expect(
+      Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find(
+        (button) => button.getAttribute('aria-label') === 'အသံပြန်ဖွင့်',
+      ),
+    ).toBeTruthy();
     voiceSettings.setMicrophoneDevice('');
+  });
+
+  it('mute discards mic audio and does not push it to the live STT stream', async () => {
+    voiceSettings.setSttMode('live');
+    const pushes: Mock[] = [];
+    h.liveBeginStream.mockImplementation(() => {
+      const push = vi.fn();
+      pushes.push(push);
+      return {
+        push,
+        finish: vi.fn().mockResolvedValue({ text: '', connectMs: 20, finalMs: 15 }),
+        abort: vi.fn(),
+      };
+    });
+    await startCall();
+    const muteButton = Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find(
+      (button) => button.getAttribute('aria-label') === 'အသံပိတ်',
+    );
+    muteButton?.click();
+    await settle();
+    expect(pushes).toHaveLength(1);
+    const keepalivePushCount = pushes[0].mock.calls.length;
+    await feed(speech(12));
+    await settle();
+    expect(pushes[0]).toHaveBeenCalledTimes(keepalivePushCount);
   });
 
   it('drops non-speech STT markers such as <snort> instead of answering them', async () => {
@@ -1014,6 +1074,7 @@ describe('VoiceCall with Silero VAD', () => {
     await startCall();
     await feed([...speech(12), ...quiet(30)]);
     await settle();
+    await openTranscript();
     expect(document.body.textContent).toContain('overheard memory (1)');
 
     uiState.isVoiceCallOpen = false;
@@ -1168,6 +1229,7 @@ describe('VoiceCall with Silero VAD', () => {
     await feed(speech(12)); // sustained → confirmed
     await settle();
     expect(h.ttsMock.stop).toHaveBeenCalledTimes(1);
+    await openTranscript();
     expect(document.body.textContent).toContain('အဖြေကို စကားပြောခြင်းဖြင့် ရပ်ထားသည်');
 
     // The user's interruption is answered next; history holds only what Nova actually said.
@@ -1727,6 +1789,7 @@ describe('VoiceCall with Silero VAD', () => {
       expect(h.ttsMock.push.mock.calls.map((call: unknown[]) => String(call[0])).join('')).toBe(
         'Smart reply.',
       );
+      await openCaptions();
       expect(document.body.textContent).toContain('Smart reply.');
       expect(document.body.textContent).not.toContain('[overheard');
       finishTurn();
@@ -1775,6 +1838,7 @@ describe('VoiceCall with Silero VAD', () => {
 
       expect(h.routerTranscribe).toHaveBeenCalledTimes(1);
       expect(h.routerTranscribe.mock.calls[0]?.[3]).toEqual(['live']);
+      await openTranscript();
       expect(document.body.textContent).toContain('overheard memory (1)');
       finishTurn();
     });
@@ -1888,6 +1952,7 @@ describe('VoiceCall with Silero VAD', () => {
       );
       expect(h.ttsMock.stop).not.toHaveBeenCalled();
       expect(h.ttsMock.setGain).toHaveBeenLastCalledWith(1.15, 120);
+      await openTranscript();
       expect(document.body.textContent).toContain('overheard memory (1): pass me the salt');
       finishTurn();
     });
@@ -1922,6 +1987,7 @@ describe('VoiceCall with Silero VAD', () => {
         );
       await interruptWith('maybe useful speech');
       expect(h.ttsMock.stop).not.toHaveBeenCalled();
+      await openTranscript();
       expect(document.body.textContent).toContain('overheard memory (1): maybe useful speech');
       finishTurn();
     });
@@ -2020,6 +2086,7 @@ describe('VoiceCall with Silero VAD', () => {
         }),
       );
       expect(h.ttsMock.setGain).toHaveBeenLastCalledWith(1.15, 120);
+      await openTranscript();
       expect(document.body.textContent).toContain('dry-run memory preview');
       expect(document.body.textContent).not.toContain('overheard memory (1)');
       finishTurn();
@@ -2213,6 +2280,7 @@ describe('VoiceCall with Silero VAD', () => {
       await interruptWith('something failed');
       expect(h.ttsMock.stop).not.toHaveBeenCalled();
       expect(h.ttsMock.setGain).toHaveBeenLastCalledWith(1.15, 120);
+      await openTranscript();
       expect(document.body.textContent).toContain('overheard memory (1): something failed');
       finishTurn();
     });

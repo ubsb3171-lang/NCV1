@@ -68,6 +68,56 @@ test('phone back face shows Memory and flipping does not end the call', async ({
   await expect(callDialog).toBeVisible();
 });
 
+test('CC opens the current exchange and full transcript view keeps the call running', async ({
+  page,
+}) => {
+  await mockTauriBridge(page);
+  await page.addInitScript(() => {
+    class TestAudioContext {
+      sampleRate = 16_000;
+      state = 'running';
+      destination = {};
+      async resume() {}
+      async close() {
+        this.state = 'closed';
+      }
+      createMediaStreamSource() {
+        return { connect() {}, disconnect() {} };
+      }
+      createScriptProcessor() {
+        return { onaudioprocess: null, connect() {}, disconnect() {} };
+      }
+      createGain() {
+        return { gain: { value: 1 }, connect() {}, disconnect() {} };
+      }
+    }
+    Object.defineProperty(window, 'AudioContext', {
+      configurable: true,
+      value: TestAudioContext,
+    });
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: {
+        getUserMedia: async () => ({ getTracks: () => [{ stop() {} }] }),
+      },
+    });
+  });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Phone' }).click();
+  await expect(page.getByRole('status')).toContainText('နားထောင်နေသည်');
+
+  const ccButton = page.getByRole('button', { name: 'စာတန်း' });
+  await ccButton.click();
+  await expect(ccButton).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('.caption-exchange')).toBeVisible();
+  await expect(page.locator('.call-visualizer.compact')).toBeVisible();
+  await page.getByRole('button', { name: 'မှတ်တမ်းအပြည့်' }).click();
+  await expect(page.locator('.conversation')).toBeVisible();
+  await page.getByRole('button', { name: 'call သို့ ပြန်' }).click();
+  await expect(page.locator('.call-visualizer')).toBeVisible();
+  await expect(page.getByRole('status')).toContainText('နားထောင်နေသည်');
+});
+
 test('phone call is a draggable card the same size as the chat card, not a full-window overlay', async ({
   page,
 }) => {
@@ -230,24 +280,53 @@ test('ending an active call keeps the card open and allows calling again', async
   await page.getByRole('button', { name: 'ပြန်လည်ခေါ်ဆိုမည်' }).click();
   await expect(page.getByRole('status')).toContainText('နားထောင်နေသည်');
   await expect(callDialog).toBeVisible();
+  await expect(page.locator('.call-duration')).toHaveText('00:00');
+  await page.waitForTimeout(1100);
+  await expect(page.locator('.call-duration')).not.toHaveText('00:00');
+  await page.getByRole('button', { name: 'ခေါ်ဆိုမှု ရပ်မည်' }).click();
+  await page.getByRole('button', { name: 'ပြန်လည်ခေါ်ဆိုမည်' }).click();
+  await expect(page.locator('.call-duration')).toHaveText('00:00');
+  await page.getByRole('button', { name: 'ခေါ်ဆိုမှု ရပ်မည်' }).click();
   await page.getByRole('button', { name: 'ပိတ်မည်' }).click();
 });
 
 test('phone conversation scrolls with the mouse wheel', async ({ page }) => {
   await mockTauriBridge(page);
   await page.addInitScript(() => {
+    class TestAudioContext {
+      sampleRate = 16_000;
+      state = 'running';
+      destination = {};
+      async resume() {}
+      async close() {
+        this.state = 'closed';
+      }
+      createMediaStreamSource() {
+        return { connect() {}, disconnect() {} };
+      }
+      createScriptProcessor() {
+        return { onaudioprocess: null, connect() {}, disconnect() {} };
+      }
+      createGain() {
+        return { gain: { value: 1 }, connect() {}, disconnect() {} };
+      }
+    }
+    Object.defineProperty(window, 'AudioContext', {
+      configurable: true,
+      value: TestAudioContext,
+    });
     Object.defineProperty(navigator, 'mediaDevices', {
       configurable: true,
       value: {
-        getUserMedia: async () => {
-          throw new Error('Microphone access denied in test');
-        },
+        getUserMedia: async () => ({ getTracks: () => [{ stop() {} }] }),
       },
     });
   });
 
   await page.goto('/');
   await page.getByRole('button', { name: 'Phone' }).click();
+  await page.getByRole('button', { name: 'စာတန်း' }).click();
+  await page.getByRole('button', { name: 'မှတ်တမ်းအပြည့်' }).click();
   const conversation = page.locator('.conversation');
   await expect(conversation).toBeVisible();
   await conversation.evaluate((element) => {
