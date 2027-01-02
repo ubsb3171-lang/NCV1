@@ -4,32 +4,16 @@
   import { convertZawgyiLines } from '$lib/features/chat/zawgyi';
 
   type PasteAttachment = { id: number; text: string; originalText?: string };
-  type DraftLoadRequest = { revision: number; pastes: string[] };
   type ConversionNotice =
     | { kind: 'typed'; originalText: string; convertedText: string }
     | { kind: 'inline'; originalText: string; convertedText: string; start: number }
     | { kind: 'attachment'; attachmentId: number; originalText: string };
 
-  let {
-    inputValue,
-    isLoading,
-    isEditing = false,
-    draftLoad = null,
-    onSend,
-    onInputChange,
-    onDraftChange = () => {},
-    onCancelEdit = () => {},
-    onStop,
-    onOpenPaste,
-  } = $props<{
+  let { inputValue, isLoading, onSend, onInputChange, onStop, onOpenPaste } = $props<{
     inputValue: string;
     isLoading: boolean;
-    isEditing?: boolean;
-    draftLoad?: DraftLoadRequest | null;
     onSend: (typedText: string, pastedTexts: string[]) => void;
     onInputChange: (value: string) => void;
-    onDraftChange?: (typedText: string, pastedTexts: string[]) => void;
-    onCancelEdit?: () => void;
     onStop: () => void;
     onOpenPaste: (text: string) => void;
   }>();
@@ -49,29 +33,18 @@
     previousConversionNotice: ConversionNotice | null;
   } | null = null;
   let nextPasteId = 0;
-  let appliedDraftRevision = 0;
   let isExpanded = $state(false);
   let textareaScrollable = $state(false);
-  let textareaHeight = $state(24);
+  let textareaHeight = $state(34);
   let resizeRequestId = 0;
 
-  const MAX_H = 114;
-  const SINGLE_LINE_H = 24;
+  const MAX_H = 138;
+  const SINGLE_LINE_H = 34;
   const LARGE_PASTE_MIN_LINES = 5;
   const LARGE_PASTE_MIN_CHARS = 1000;
 
   onMount(() => {
     textarea?.focus();
-  });
-
-  $effect(() => {
-    const request = draftLoad;
-    if (!request || request.revision === appliedDraftRevision) return;
-    appliedDraftRevision = request.revision;
-    pastedAttachments = request.pastes.map((text: string) => ({ id: nextPasteId++, text }));
-    conversionNotice = null;
-    pasteEditUndo = null;
-    void tick().then(() => textarea?.focus());
   });
 
   $effect(() => {
@@ -101,13 +74,6 @@
     return segments.length > 60 ? `${segments.slice(0, 59).join('')}…` : line;
   }
 
-  function notifyDraftChange(typedText = inputValue) {
-    onDraftChange(
-      typedText,
-      pastedAttachments.map((attachment) => attachment.text),
-    );
-  }
-
   function updateCompactWidth() {
     const marker = compactWidthMarker;
     const mirror = compactMirror;
@@ -127,7 +93,7 @@
     const lineHeight = parseFloat(style.lineHeight);
     const verticalPadding = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
     const singleLineHeight = Math.max(SINGLE_LINE_H, lineHeight + verticalPadding + 1);
-    return value.includes('\n') || contentHeight > singleLineHeight;
+    return value.includes('\n') || contentHeight > singleLineHeight + 2;
   }
 
   function updateTextareaHeight() {
@@ -187,7 +153,6 @@
       pastedAttachments = restored;
       onInputChange(pasteEditUndo.previousInputValue);
       conversionNotice = pasteEditUndo.previousConversionNotice;
-      notifyDraftChange(pasteEditUndo.previousInputValue);
       pasteEditUndo = null;
       return;
     }
@@ -240,7 +205,6 @@
       conversionNotice = null;
     }
     onInputChange(attachment.text);
-    notifyDraftChange(attachment.text);
     void tick().then(() => {
       textarea?.focus();
       const end = attachment.text.length;
@@ -265,7 +229,6 @@
         ...(conversion.changed ? { originalText } : {}),
       };
       pastedAttachments = [...pastedAttachments, attachment];
-      notifyDraftChange();
       if (conversion.changed) {
         conversionNotice = {
           kind: 'attachment',
@@ -280,7 +243,6 @@
     const end = textarea?.selectionEnd ?? start;
     const nextValue = `${inputValue.slice(0, start)}${text}${inputValue.slice(end)}`;
     onInputChange(nextValue);
-    notifyDraftChange(nextValue);
     if (conversion.changed) {
       conversionNotice = { kind: 'inline', originalText, convertedText: text, start };
     }
@@ -297,7 +259,6 @@
     }
     pasteEditUndo = null;
     onInputChange(value);
-    notifyDraftChange(value);
   }
 
   function convertTypedText() {
@@ -310,7 +271,6 @@
     };
     typedUnicodeText = '';
     onInputChange(conversion.text);
-    notifyDraftChange(conversion.text);
   }
 
   function restoreOriginalText() {
@@ -336,7 +296,6 @@
       }
     }
     conversionNotice = null;
-    notifyDraftChange(restoredTypedText);
   }
 
   function handleAttachmentWheel(event: WheelEvent) {
@@ -363,7 +322,6 @@
     pastedAttachments = [];
     pasteEditUndo = null;
     conversionNotice = null;
-    notifyDraftChange('');
     if (shouldRestoreFocus) {
       void tick().then(() => textarea?.focus({ preventScroll: true }));
     }
@@ -376,12 +334,6 @@
   class:multiline={isMultiline}
   style="--textarea-height: {textareaHeight}px"
 >
-  {#if isEditing}
-    <div class="composer-editing">
-      <span>Editing message</span>
-      <button type="button" class="composer-edit-cancel" onclick={onCancelEdit}>Cancel edit</button>
-    </div>
-  {/if}
   {#if pastedAttachments.length > 0}
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
     <div
@@ -401,7 +353,7 @@
             aria-label="View pasted content"
             onclick={() => onOpenPaste(attachment.text)}
           >
-            <span class="pasted-preview" title={attachment.text}>{pastedPreview}</span>
+            <span class="pasted-preview">{pastedPreview}</span>
             <span class="pasted-meta">
               Pasted · {pastedLineCount}
               {pastedLineCount === 1 ? 'line' : 'lines'}
@@ -434,7 +386,6 @@
                   conversionNotice = null;
                 }
                 pasteEditUndo = null;
-                notifyDraftChange();
               }}
             >
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -544,8 +495,8 @@
           <button
             class="send-btn gesture-hoverable"
             onclick={handleSend}
-            aria-label={isEditing ? 'Update message' : 'Send message'}
-            title={isEditing ? 'Update message' : 'Send message'}
+            aria-label="Send message"
+            title="Send message"
             type="button"
           >
             <svg
@@ -607,30 +558,11 @@
     cursor: pointer;
   }
 
-  .composer-editing {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    padding: 6px 10px 0;
-    color: #c8eeff;
-    font-size: 0.72rem;
-  }
-  .composer-edit-cancel {
-    padding: 0;
-    border: 0;
-    background: transparent;
-    color: #00f3ff;
-    font: inherit;
-    text-decoration: underline;
-    cursor: pointer;
-  }
-
   .composer-controls {
     display: grid;
     box-sizing: border-box;
     grid-template-columns: 30px minmax(0, 1fr) auto;
-    grid-template-rows: 52px;
+    grid-template-rows: 60px;
     align-items: center;
     gap: 0 8px;
     min-width: 0;
@@ -661,10 +593,10 @@
     width: 100%;
     min-width: 0;
     max-width: 100%;
-    height: 24px;
-    min-height: 24px;
-    max-height: 114px;
-    padding: 0 6px;
+    height: 34px;
+    min-height: 34px;
+    max-height: 138px;
+    padding: 4px 6px;
     background: transparent;
     border: 0;
     outline: none;
@@ -673,11 +605,12 @@
     caret-color: #00f3ff;
     font-family: inherit;
     font-size: var(--chat-content-font-size);
-    line-height: 1.45;
+    line-height: 1.8;
     letter-spacing: 0;
     overflow-x: hidden;
     overflow-y: hidden;
     white-space: pre-wrap;
+    overflow-wrap: break-word;
     user-select: text;
     -webkit-user-select: text;
     touch-action: pan-y;
@@ -688,12 +621,9 @@
     align-self: stretch;
     height: var(--textarea-height);
     min-height: var(--textarea-height);
-    padding: 4px;
-    overflow-y: hidden;
-    white-space: pre-wrap;
-  }
-  .composer.multiline .composer-controls > textarea.scrollable {
+    padding: 4px 6px;
     overflow-y: auto;
+    white-space: pre-wrap;
   }
   .composer-controls > textarea.compact-mirror,
   .composer.multiline .composer-controls > textarea.compact-mirror {
@@ -706,7 +636,7 @@
     height: auto;
     min-height: 0;
     max-height: none;
-    padding: 0 6px;
+    padding: 4px 6px;
     box-sizing: border-box;
     border: 0;
     overflow: hidden;
@@ -717,7 +647,7 @@
     overflow-wrap: break-word;
     font-family: inherit;
     font-size: var(--chat-content-font-size);
-    line-height: 1.45;
+    line-height: 1.8;
   }
   .composer-controls > textarea::placeholder {
     color: rgba(0, 243, 255, 0.5);

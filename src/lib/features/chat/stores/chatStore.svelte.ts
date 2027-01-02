@@ -68,9 +68,8 @@ class ChatStore {
     );
   }
 
-  async editLastUserMessage(userIndex: number, typedText: string, pastes: string[] = []) {
+  async editUserMessage(userIndex: number, typedText: string, pastes: string[] = []) {
     if (this.isLoading || this.messages[userIndex]?.type !== 'user') return;
-    if (findLastIndex(this.messages, (message) => message.type === 'user') !== userIndex) return;
 
     const userInput = combineUserText(typedText, pastes);
     if (!userInput) return;
@@ -117,16 +116,8 @@ class ChatStore {
       updatedUser.selectedTurnVersion = turnVersions.length - 1;
     }
 
-    const updatedMessages = [...this.messages];
-    updatedMessages[userIndex] = updatedUser;
-    if (assistantIndex < 0) {
-      assistantIndex = updatedMessages.length;
-      updatedMessages.push(assistantPlaceholder);
-    } else {
-      updatedMessages[assistantIndex] = assistantPlaceholder;
-    }
-
-    this.messages = updatedMessages;
+    this.messages = [...this.messages.slice(0, userIndex), updatedUser, assistantPlaceholder];
+    assistantIndex = userIndex + 1;
     this.error = null;
     await this.generateResponse(
       userInput,

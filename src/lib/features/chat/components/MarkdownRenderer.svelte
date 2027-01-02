@@ -171,14 +171,16 @@
     cursor: pointer;
   }
   .markdown-body :global(.code-copy-button:focus-visible) {
-    outline: 1px solid #00f3ff;
-    outline-offset: 2px;
+    outline: none;
+    color: #00f3ff;
+    filter: drop-shadow(0 0 3px rgba(0, 243, 255, 0.6));
   }
   :global(html:not([data-pointer-source='gesture']))
     .markdown-body
     :global(.code-copy-button:hover),
   .markdown-body :global(.code-copy-button[data-gesture-hover]) {
     border-color: rgba(0, 243, 255, 0.35);
+    background: rgba(0, 243, 255, 0.06);
     color: #00f3ff;
   }
   .markdown-body :global(pre) {

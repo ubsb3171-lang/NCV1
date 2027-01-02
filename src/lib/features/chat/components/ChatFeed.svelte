@@ -1,24 +1,30 @@
 ﻿<!-- src/lib/features/chat/components/ChatFeed.svelte -->
 <script lang="ts">
+  import { tick } from 'svelte';
   import type { ChatMessage } from '$lib/types';
   import MarkdownRenderer from './MarkdownRenderer.svelte';
   import { chatState } from '$lib/features/chat/stores/chatStore.svelte';
   import { uiState } from '$lib/stores/uiStore.svelte';
   import { getCombinedUserText } from '$lib/features/chat/messageContent';
+  import { convertZawgyiLines } from '$lib/features/chat/zawgyi';
 
   let {
     messages,
     isLoading,
     scrollRequest = 0,
+    editingMessageIndex = null,
     onOpenPaste = () => {},
     onEdit = () => {},
+    onCancelEdit = () => {},
     onSelectVersion = () => {},
   }: {
     messages: ChatMessage[];
     isLoading: boolean;
     scrollRequest?: number;
+    editingMessageIndex?: number | null;
     onOpenPaste?: (text: string) => void;
     onEdit?: (index: number, message: ChatMessage) => void;
+    onCancelEdit?: () => void;
     onSelectVersion?: (userIndex: number, versionIndex: number) => void;
   } = $props();
 
@@ -28,6 +34,18 @@
   let copiedIdx = $state<number | null>(null);
   let lastScrollRequest = 0;
   let thinkingClock = $state(Date.now());
+  let editTextarea = $state<HTMLTextAreaElement | null>(null);
+  let editActions = $state<HTMLDivElement | null>(null);
+  let editTooltip = $state<HTMLSpanElement | null>(null);
+  let editText = $state('');
+  let editHeight = $state(48);
+  let editScrollable = $state(false);
+  let editTooltipAbove = $state(false);
+  let editConversion = $state<{
+    originalText: string;
+    convertedText: string;
+    start: number;
+  } | null>(null);
 
   $effect(() => {
     if (!isLoading) return;
@@ -43,7 +61,9 @@
     const observer = new ResizeObserver(() => {
       if (feedEl && !userScrolledUp) feedEl.scrollTop = feedEl.scrollHeight;
     });
+    void messages;
     observer.observe(element);
+    for (const child of element.children) observer.observe(child);
     return () => observer.disconnect();
   });
 
@@ -131,6 +151,21 @@
 
   function handleWheel(e: WheelEvent) {
     if (!feedEl) return;
+    const target = e.target;
+    if (target instanceof Element) {
+      const textarea = target.closest<HTMLTextAreaElement>('.inline-edit-textarea');
+      if (textarea && textarea.scrollHeight > textarea.clientHeight) {
+        const delta = normalizedWheelDelta(e.deltaY, e, textarea.clientHeight);
+        const maxScroll = textarea.scrollHeight - textarea.clientHeight;
+        const nextTop = Math.max(0, Math.min(textarea.scrollTop + delta, maxScroll));
+        if (nextTop !== textarea.scrollTop) {
+          e.preventDefault();
+          e.stopPropagation();
+          textarea.scrollTop = nextTop;
+          return;
+        }
+      }
+    }
     const nestedScrolled = scrollNestedContent(e);
     const delta = normalizedWheelDelta(e.deltaY, e, feedEl.clientHeight);
     if (!nestedScrolled && !delta) return;
@@ -146,6 +181,116 @@
     if (!feedEl) return;
     feedEl.scrollTo({ top: feedEl.scrollHeight, behavior: 'smooth' });
     userScrolledUp = false;
+  }
+
+  function updateEditTextareaHeight() {
+    const textarea = editTextarea;
+    if (!textarea) return;
+    textarea.style.height = 'auto';
+    const height = Math.min(Math.max(textarea.scrollHeight, 48), 240);
+    editHeight = height;
+    editScrollable = textarea.scrollHeight > height;
+    textarea.style.height = `${height}px`;
+  }
+
+  function updateEditTooltipPlacement() {
+    const actions = editActions;
+    const tooltip = editTooltip;
+    const feed = feedEl;
+    if (!actions || !tooltip || !feed) return;
+
+    const actionsRect = actions.getBoundingClientRect();
+    const feedRect = feed.getBoundingClientRect();
+    editTooltipAbove = feedRect.bottom - actionsRect.bottom < tooltip.offsetHeight + 8;
+  }
+
+  function startEditing(index: number, message: ChatMessage) {
+    if (isLoading || message.type !== 'user') return;
+    editText = message.text;
+    editConversion = null;
+    onEdit(index, message);
+    void tick().then(() => {
+      updateEditTextareaHeight();
+      updateEditTooltipPlacement();
+      editTextarea?.focus();
+      const end = editTextarea?.value.length ?? 0;
+      editTextarea?.setSelectionRange(end, end);
+    });
+  }
+
+  function cancelEditing() {
+    editConversion = null;
+    onCancelEdit();
+  }
+
+  function handleEditInput(value: string) {
+    editText = value;
+    editConversion = null;
+    void tick().then(updateEditTextareaHeight);
+  }
+
+  function handleEditPaste(event: ClipboardEvent) {
+    const originalText = event.clipboardData?.getData('text/plain') ?? '';
+    if (!originalText) return;
+
+    event.preventDefault();
+    const conversion = convertZawgyiLines(originalText);
+    const textarea = editTextarea;
+    const start = textarea?.selectionStart ?? editText.length;
+    const end = textarea?.selectionEnd ?? start;
+    editText = `${editText.slice(0, start)}${conversion.text}${editText.slice(end)}`;
+    editConversion = conversion.changed
+      ? { originalText, convertedText: conversion.text, start }
+      : null;
+    void tick().then(() => {
+      updateEditTextareaHeight();
+      const caret = start + conversion.text.length;
+      editTextarea?.focus();
+      editTextarea?.setSelectionRange(caret, caret);
+    });
+  }
+
+  function restoreEditOriginalText() {
+    const notice = editConversion;
+    if (!notice) return;
+    const end = notice.start + notice.convertedText.length;
+    if (editText.slice(notice.start, end) === notice.convertedText) {
+      editText = `${editText.slice(0, notice.start)}${notice.originalText}${editText.slice(end)}`;
+      void tick().then(updateEditTextareaHeight);
+    }
+    editConversion = null;
+  }
+
+  function handleEditKeydown(event: KeyboardEvent, index: number, message: ChatMessage) {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      cancelEditing();
+      return;
+    }
+    if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229) {
+      return;
+    }
+    event.preventDefault();
+    if (message.type !== 'user' || isEditSaveDisabled(message)) return;
+    void saveEdit(index, message);
+  }
+
+  function isEditSaveDisabled(message: ChatMessage) {
+    return (
+      isLoading ||
+      editText === message.text ||
+      (!editText.trim() && !(message.pastes ?? []).some((paste) => paste.trim()))
+    );
+  }
+
+  async function saveEdit(index: number, message: ChatMessage) {
+    if (message.type !== 'user' || isEditSaveDisabled(message)) return;
+    const originalPastes = [...(message.pastes ?? [])];
+    const newText = editText;
+    cancelEditing();
+    await chatState.editUserMessage(index, newText, originalPastes);
+    scrollToBottom();
   }
 
   $effect(() => {
@@ -211,6 +356,13 @@
     } catch {
       /* clipboard may not be available */
     }
+  }
+
+  function getAssistantCopyText(message: ChatMessage): string {
+    if (message.status !== 'error') return message.text;
+    return [message.text, message.notice, message.errorDetails]
+      .filter((part) => part?.trim())
+      .join('\n\n');
   }
 </script>
 
@@ -304,7 +456,7 @@
               class="action-btn icon-action gesture-hoverable"
               class:copied={copiedIdx === i}
               disabled={isLoading}
-              onclick={() => copyText(msg.text, i)}
+              onclick={() => copyText(getAssistantCopyText(msg), i)}
               title={copiedIdx === i ? 'Copied response' : 'Copy response'}
               aria-label={copiedIdx === i ? 'Copied response' : 'Copy response'}
             >
@@ -322,7 +474,7 @@
             </button>
             <span class="action-tooltip-wrapper" title="Read aloud (coming soon)">
               <button
-                class="action-btn ghost icon-action read-aloud-action"
+                class="action-btn ghost icon-action read-aloud-action gesture-hoverable"
                 type="button"
                 disabled
                 aria-label="Read aloud (coming soon)"
@@ -379,43 +531,111 @@
               {/each}
             </div>
           {/if}
-          {#if msg.text.trim()}
+          {#if editingMessageIndex === i}
+            <div class="inline-edit-container">
+              <div class="inline-edit-bubble">
+                <textarea
+                  bind:this={editTextarea}
+                  class="inline-edit-textarea"
+                  class:scrollable={editScrollable}
+                  aria-label="Edit message"
+                  rows="1"
+                  value={editText}
+                  style="height: {editHeight}px"
+                  oninput={(event) => handleEditInput(event.currentTarget.value)}
+                  onpaste={handleEditPaste}
+                  onkeydown={(event) => handleEditKeydown(event, i, msg)}
+                  onwheel={handleWheel}
+                  spellcheck="false"></textarea>
+              </div>
+              {#if editConversion}
+                <div class="inline-edit-conversion-notice" role="status">
+                  <span>Zawgyi စာကို Unicode ပြောင်းထားပါတယ် ·</span>
+                  <button class="gesture-hoverable" type="button" onclick={restoreEditOriginalText}
+                    >မူရင်းပြန်ထား</button
+                  >
+                </div>
+              {/if}
+              <div bind:this={editActions} class="inline-edit-actions">
+                <span class="inline-edit-info">
+                  <button
+                    class="inline-edit-info-button gesture-hoverable"
+                    type="button"
+                    aria-label="Later messages will be removed."
+                    onmouseenter={updateEditTooltipPlacement}
+                    onfocus={updateEditTooltipPlacement}
+                  >
+                    <svg
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.8"
+                      aria-hidden="true"
+                    >
+                      <circle cx="12" cy="12" r="9" />
+                      <path d="M12 11v5m0-8h.01" />
+                    </svg>
+                  </button>
+                  <span
+                    bind:this={editTooltip}
+                    class="inline-edit-tooltip"
+                    class:above={editTooltipAbove}
+                    role="tooltip"
+                  >
+                    Later messages will be removed.
+                  </span>
+                </span>
+                <button
+                  class="inline-edit-cancel gesture-hoverable"
+                  type="button"
+                  onclick={cancelEditing}>Cancel</button
+                >
+                <button
+                  class="inline-edit-save gesture-hoverable"
+                  class:active={!isEditSaveDisabled(msg)}
+                  type="button"
+                  disabled={isEditSaveDisabled(msg)}
+                  onclick={() => void saveEdit(i, msg)}>Save</button
+                >
+              </div>
+            </div>
+          {:else if msg.text.trim()}
             <div class="user-msg" dir="auto">
               <span class="sr-only">Your message</span>
               <span class="user-text"><span class="user-text-content">{msg.text}</span></span>
             </div>
           {/if}
-          <div class="msg-actions user-actions" class:loading={isLoading} aria-hidden={isLoading}>
-            {#if msg.timestamp !== undefined}
-              <time class="message-time" datetime={new Date(msg.timestamp).toISOString()}>
-                {getTimeLabel(msg.timestamp)}
-              </time>
-            {/if}
-            <button
-              class="action-btn icon-action gesture-hoverable"
-              class:copied={copiedIdx === i}
-              disabled={isLoading}
-              onclick={() => copyText(getCombinedUserText(msg), i)}
-              title={copiedIdx === i ? 'Copied message' : 'Copy message'}
-              aria-label={copiedIdx === i ? 'Copied message' : 'Copy message'}
-            >
-              {#if copiedIdx === i}
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"
-                  ><polyline points="20 6 9 17 4 12" /></svg
-                >
-              {:else}
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
-                  ><rect x="9" y="9" width="13" height="13" rx="2" /><path
-                    d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"
-                  /></svg
-                >
+          {#if editingMessageIndex !== i}
+            <div class="msg-actions user-actions" class:loading={isLoading} aria-hidden={isLoading}>
+              {#if msg.timestamp !== undefined}
+                <time class="message-time" datetime={new Date(msg.timestamp).toISOString()}>
+                  {getTimeLabel(msg.timestamp)}
+                </time>
               {/if}
-            </button>
-            {#if isLatestUser(i)}
+              <button
+                class="action-btn icon-action gesture-hoverable"
+                class:copied={copiedIdx === i}
+                disabled={isLoading}
+                onclick={() => copyText(getCombinedUserText(msg), i)}
+                title={copiedIdx === i ? 'Copied message' : 'Copy message'}
+                aria-label={copiedIdx === i ? 'Copied message' : 'Copy message'}
+              >
+                {#if copiedIdx === i}
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"
+                    ><polyline points="20 6 9 17 4 12" /></svg
+                  >
+                {:else}
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                    ><rect x="9" y="9" width="13" height="13" rx="2" /><path
+                      d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"
+                    /></svg
+                  >
+                {/if}
+              </button>
               <button
                 class="action-btn ghost icon-action gesture-hoverable"
                 disabled={isLoading}
-                onclick={() => onEdit(i, msg)}
+                onclick={() => startEditing(i, msg)}
                 title="Edit"
                 aria-label="Edit"
               >
@@ -423,40 +643,42 @@
                   <path d="m3 21 3.75-1 13.2-13.2a2.12 2.12 0 0 0-3-3L3.75 17 3 21Z" />
                 </svg>
               </button>
-              {#if msg.turnVersions && msg.turnVersions.length > 1}
-                {@const selectedVersion = getSelectedTurnVersion(msg)}
-                <div class="version-nav" aria-label="Message versions">
-                  <button
-                    class="action-btn ghost icon-action version-nav-btn"
-                    type="button"
-                    disabled={isLoading || selectedVersion === 0}
-                    onclick={() => onSelectVersion(i, selectedVersion - 1)}
-                    title="Previous version"
-                    aria-label="Previous version"
-                  >
-                    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"
-                      ><path d="m10 3-5 5 5 5" /></svg
+              {#if isLatestUser(i)}
+                {#if msg.turnVersions && msg.turnVersions.length > 1}
+                  {@const selectedVersion = getSelectedTurnVersion(msg)}
+                  <div class="version-nav" aria-label="Message versions">
+                    <button
+                      class="action-btn ghost icon-action version-nav-btn gesture-hoverable"
+                      type="button"
+                      disabled={isLoading || selectedVersion === 0}
+                      onclick={() => onSelectVersion(i, selectedVersion - 1)}
+                      title="Previous version"
+                      aria-label="Previous version"
                     >
-                  </button>
-                  <span class="version-count" aria-live="polite">
-                    {selectedVersion + 1}/{msg.turnVersions.length}
-                  </span>
-                  <button
-                    class="action-btn ghost icon-action version-nav-btn"
-                    type="button"
-                    disabled={isLoading || selectedVersion === msg.turnVersions.length - 1}
-                    onclick={() => onSelectVersion(i, selectedVersion + 1)}
-                    title="Next version"
-                    aria-label="Next version"
-                  >
-                    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"
-                      ><path d="m6 3 5 5-5 5" /></svg
+                      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"
+                        ><path d="m10 3-5 5 5 5" /></svg
+                      >
+                    </button>
+                    <span class="version-count" aria-live="polite">
+                      {selectedVersion + 1}/{msg.turnVersions.length}
+                    </span>
+                    <button
+                      class="action-btn ghost icon-action version-nav-btn gesture-hoverable"
+                      type="button"
+                      disabled={isLoading || selectedVersion === msg.turnVersions.length - 1}
+                      onclick={() => onSelectVersion(i, selectedVersion + 1)}
+                      title="Next version"
+                      aria-label="Next version"
                     >
-                  </button>
-                </div>
+                      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"
+                        ><path d="m6 3 5 5-5 5" /></svg
+                      >
+                    </button>
+                  </div>
+                {/if}
               {/if}
-            {/if}
-          </div>
+            </div>
+          {/if}
         </div>
       {/if}
     {/each}
@@ -473,7 +695,7 @@
     <button
       class="scroll-to-bottom gesture-hoverable"
       onclick={scrollToBottom}
-      title="Scroll to latest"
+      title="Scroll to bottom"
       aria-label="Scroll to bottom"
       type="button"
     >
@@ -656,6 +878,12 @@
   }
   .response-notice {
     margin: 6px 0 0;
+    user-select: text;
+    -webkit-user-select: text;
+  }
+  :global(html[data-pointer-source='mouse']) .response-notice,
+  :global(html[data-pointer-source='mouse']) .error-details pre {
+    cursor: text !important;
   }
 
   .thinking-status {
@@ -748,6 +976,8 @@
     white-space: pre-wrap;
     overflow-wrap: anywhere;
     font: inherit;
+    user-select: text;
+    -webkit-user-select: text;
   }
 
   .user-msg {
@@ -755,7 +985,7 @@
     max-width: 85%;
     color: #a0c0d0;
     font-family: var(--font-ui);
-    line-height: 1.7;
+    line-height: 1.8;
     letter-spacing: 0;
     text-align: left;
     border-inline-end: 2px solid rgba(160, 192, 208, 0.3);
@@ -783,7 +1013,191 @@
     word-break: break-word;
   }
 
+  .inline-edit-container {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 8px;
+    width: min(85%, 640px);
+  }
+  .inline-edit-bubble {
+    width: 100%;
+    box-sizing: border-box;
+    padding: 8px 10px;
+    border: 1px solid rgba(0, 243, 255, 0.3);
+    border-radius: 12px;
+    background: rgba(0, 18, 27, 0.76);
+  }
+  .inline-edit-textarea {
+    display: block;
+    width: 100%;
+    min-height: 48px;
+    max-height: 240px;
+    box-sizing: border-box;
+    padding: 0;
+    border: 0;
+    outline: none;
+    resize: none;
+    overflow-y: hidden;
+    background: transparent;
+    color: #c8eeff;
+    caret-color: #00f3ff;
+    font: inherit;
+    line-height: 1.8;
+    letter-spacing: 0;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    user-select: text;
+    -webkit-user-select: text;
+    touch-action: pan-y;
+    overscroll-behavior-y: contain;
+  }
+  .inline-edit-textarea.scrollable {
+    overflow-y: auto;
+  }
+  .inline-edit-conversion-notice {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    width: 100%;
+    justify-content: flex-end;
+    color: rgba(0, 243, 255, 0.62);
+    font-size: 0.68rem;
+  }
+  .inline-edit-conversion-notice button {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: #00f3ff;
+    font: inherit;
+    text-decoration: underline;
+    cursor: pointer;
+  }
+  .inline-edit-conversion-notice button:hover,
+  .inline-edit-conversion-notice button:focus-visible,
+  .inline-edit-conversion-notice button:global([data-gesture-hover]) {
+    filter: drop-shadow(0 0 4px rgba(0, 243, 255, 0.55));
+    outline: none;
+  }
+  .inline-edit-actions {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    width: 100%;
+    min-height: 32px;
+    box-sizing: border-box;
+  }
+  .inline-edit-info {
+    display: inline-flex;
+  }
+  .inline-edit-info-button,
+  .inline-edit-cancel,
+  .inline-edit-save {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 32px;
+    min-height: 32px;
+    box-sizing: border-box;
+    padding: 4px 10px;
+    border: 1px solid transparent;
+    border-radius: 7px;
+    background: transparent;
+    color: rgba(200, 238, 255, 0.78);
+    font: inherit;
+    font-size: 0.78rem;
+    cursor: pointer;
+    transition:
+      color 0.15s,
+      background 0.15s,
+      border-color 0.15s,
+      box-shadow 0.15s;
+  }
+  .inline-edit-info-button {
+    width: 32px;
+    padding: 6px;
+    border: 0;
+    border-radius: 50%;
+  }
+  .inline-edit-info-button svg {
+    width: 18px;
+    height: 18px;
+  }
+  .inline-edit-tooltip {
+    position: absolute;
+    top: calc(100% + 8px);
+    right: 0;
+    z-index: 20;
+    width: max-content;
+    max-width: min(240px, 100%);
+    padding: 8px 10px;
+    border: 1px solid rgba(0, 243, 255, 0.3);
+    border-radius: 7px;
+    background: rgba(1, 8, 16, 0.98);
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.4);
+    color: #c8eeff;
+    font-size: 0.72rem;
+    line-height: 1.45;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transition:
+      opacity 0.12s ease,
+      visibility 0.12s ease;
+  }
+  .inline-edit-tooltip.above {
+    top: auto;
+    bottom: calc(100% + 8px);
+  }
+  .inline-edit-info-button:hover + .inline-edit-tooltip,
+  .inline-edit-info-button:focus + .inline-edit-tooltip,
+  .inline-edit-info-button:focus-visible + .inline-edit-tooltip,
+  .inline-edit-info-button:global([data-gesture-hover]) + .inline-edit-tooltip {
+    opacity: 1;
+    visibility: visible;
+  }
+  .inline-edit-info-button:hover,
+  .inline-edit-info-button:focus-visible,
+  .inline-edit-info-button:global([data-gesture-hover]),
+  .inline-edit-cancel:hover,
+  .inline-edit-cancel:focus-visible,
+  .inline-edit-cancel:global([data-gesture-hover]) {
+    color: #00f3ff;
+    filter: drop-shadow(0 0 4px rgba(0, 243, 255, 0.45));
+    outline: none;
+  }
+  .inline-edit-save {
+    border-color: rgba(0, 243, 255, 0.2);
+    background: rgba(0, 243, 255, 0.04);
+    color: rgba(0, 243, 255, 0.42);
+  }
+  .inline-edit-save.active {
+    border-color: #00f3ff;
+    background: #00f3ff;
+    color: #001018;
+    box-shadow: 0 0 10px rgba(0, 243, 255, 0.28);
+  }
+  .inline-edit-save.active:hover,
+  .inline-edit-save.active:focus-visible,
+  .inline-edit-save.active:global([data-gesture-hover]) {
+    border-color: #66fbff;
+    background: #66fbff;
+    box-shadow: 0 0 14px rgba(0, 243, 255, 0.48);
+    outline: none;
+  }
+  .inline-edit-save:disabled {
+    cursor: default;
+    opacity: 0.48;
+  }
+
   :global(html[data-pointer-source='mouse']) .user-text-content {
+    cursor: text !important;
+  }
+  :global(html[data-pointer-source='mouse']) .inline-edit-textarea {
     cursor: text !important;
   }
 
@@ -860,6 +1274,7 @@
     height: 28px;
     flex: 0 0 28px;
     opacity: 0;
+    visibility: hidden;
     pointer-events: none;
     transition: opacity 0.12s ease;
   }
@@ -869,6 +1284,7 @@
   .assistant-actions {
     opacity: 1;
     pointer-events: auto;
+    visibility: visible;
   }
   .assistant-actions.loading {
     visibility: visible;
@@ -877,6 +1293,7 @@
   .msg-block:focus-within > .msg-actions {
     opacity: 1;
     pointer-events: auto;
+    visibility: visible;
   }
   :global(html[data-pointer-source='gesture']) .msg-actions {
     pointer-events: auto;
@@ -887,6 +1304,7 @@
       > .msg-actions
   ) {
     opacity: 1;
+    visibility: visible;
   }
   .user-actions {
     padding-inline-start: 0;
@@ -955,8 +1373,9 @@
     -webkit-user-select: none;
   }
   .action-btn:focus-visible {
-    outline: 1px solid #00f3ff;
-    outline-offset: 1px;
+    outline: none;
+    color: #00f3ff;
+    filter: drop-shadow(0 0 3px rgba(0, 243, 255, 0.6));
   }
   .read-aloud-action {
     cursor: not-allowed;
@@ -989,7 +1408,12 @@
   }
   .action-btn.copied {
     color: #39ff14;
-    border-color: rgba(57, 255, 20, 0.3);
+  }
+  .action-btn.copied:hover,
+  .action-btn.copied:global([data-gesture-hover]) {
+    border-color: transparent;
+    background: transparent;
+    color: #39ff14;
   }
   .action-btn.ghost {
     color: rgba(200, 238, 255, 0.72);

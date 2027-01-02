@@ -405,7 +405,7 @@ describe('ChatStore', () => {
       });
     });
 
-    it('replaces only the latest user turn and regenerates it with its pastes', async () => {
+    it('replaces a user turn and regenerates it with its pastes', async () => {
       vi.mocked(chatService.sendMessageStream)
         .mockImplementationOnce(async (_input, onChunk) => onChunk('first answer'))
         .mockImplementationOnce(async (_input, onChunk) => onChunk('old answer'))
@@ -415,7 +415,7 @@ describe('ChatStore', () => {
       await chatState.sendMessage('Old question', ['old source']);
 
       const lastUserIndex = chatState.messages.map((message) => message.type).lastIndexOf('user');
-      await chatState.editLastUserMessage(lastUserIndex, 'Revised question', ['new source']);
+      await chatState.editUserMessage(lastUserIndex, 'Revised question', ['new source']);
 
       expect(chatService.sendMessageStream).toHaveBeenNthCalledWith(
         3,
@@ -461,6 +461,47 @@ describe('ChatStore', () => {
         type: 'assistant',
         text: 'old answer',
       });
+    });
+
+    it('removes later turns when editing an earlier user message', async () => {
+      vi.mocked(chatService.sendMessageStream)
+        .mockImplementationOnce(async (_input, onChunk) => onChunk('first answer'))
+        .mockImplementationOnce(async (_input, onChunk) => onChunk('second answer'))
+        .mockImplementationOnce(async (_input, onChunk) => onChunk('third answer'))
+        .mockImplementationOnce(async (_input, onChunk) => onChunk('edited first answer'));
+
+      await chatState.sendMessage('First question');
+      await chatState.sendMessage('Second question');
+      await chatState.sendMessage('Third question');
+      await chatState.editUserMessage(0, 'Revised first question');
+
+      expect(chatState.messages).toHaveLength(2);
+      expect(chatState.messages[0]).toMatchObject({
+        type: 'user',
+        text: 'Revised first question',
+        selectedTurnVersion: 1,
+        turnVersions: [
+          {
+            user: { text: 'First question' },
+            assistant: { text: 'first answer' },
+          },
+          {
+            user: { text: 'Revised first question' },
+            assistant: { text: 'edited first answer' },
+          },
+        ],
+      });
+      expect(chatState.messages[1]).toMatchObject({
+        type: 'assistant',
+        text: 'edited first answer',
+      });
+      expect(chatService.sendMessageStream).toHaveBeenNthCalledWith(
+        4,
+        'Revised first question',
+        expect.any(Function),
+        [],
+        expect.objectContaining({ signal: expect.any(AbortSignal) }),
+      );
     });
 
     it('sends only completed prior pairs and keeps stopped partial answers', async () => {

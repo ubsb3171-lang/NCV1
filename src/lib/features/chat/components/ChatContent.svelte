@@ -1,22 +1,17 @@
 ﻿<!-- src/lib/components/chat/ChatContent.svelte -->
 <script lang="ts">
   import { tick } from 'svelte';
-  import type { ChatMessage } from '$lib/types';
   import ChatFeed from './ChatFeed.svelte';
   import ChatInput from './ChatInput.svelte';
   import { chatState } from '$lib/features/chat/stores/chatStore.svelte';
 
   let inputValue = $state('');
-  let draftPastes = $state<string[]>([]);
-  let draftLoadRequest = $state<{ revision: number; pastes: string[] } | null>(null);
   let editingMessageIndex = $state<number | null>(null);
   let scrollRequest = $state(0);
-  let draftBeforeEdit: { text: string; pastes: string[] } | null = null;
-  let draftRevision = 0;
   let pastedContent = $state<{
     text: string;
-    title: string;
-    downloadable: boolean;
+    heading: string;
+    downloadFilename?: string;
   } | null>(null);
   let previewCopied = $state(false);
   let previewActionError = $state<string | null>(null);
@@ -27,6 +22,7 @@
     const target = event.target;
     if (!(target instanceof Element) || target.closest('.terminal-feed')) return;
     if (target.closest('textarea:not(.compact-mirror)')) return;
+    if (target.closest('.pasted-content-overlay')) return;
 
     const feed = contentEl?.querySelector<HTMLElement>('.terminal-feed');
     if (!feed || !event.deltaY) return;
@@ -44,51 +40,27 @@
   function sendMessage(typedText: string, pastedTexts: string[]) {
     if (chatState.isLoading) return;
     if (!typedText.trim() && !pastedTexts.some((text) => text.trim())) return;
-    if (editingMessageIndex !== null) {
-      void chatState.editLastUserMessage(editingMessageIndex, typedText, pastedTexts);
-      editingMessageIndex = null;
-      draftBeforeEdit = null;
-    } else {
-      void chatState.sendMessage(typedText, pastedTexts);
-    }
+    editingMessageIndex = null;
+    void chatState.sendMessage(typedText, pastedTexts);
     inputValue = '';
-    draftPastes = [];
     scrollRequest += 1;
   }
 
-  function startEditing(index: number, message: ChatMessage) {
-    if (chatState.isLoading || message.type !== 'user') return;
-    const lastUserIndex = chatState.messages.map((item) => item.type).lastIndexOf('user');
-    if (index !== lastUserIndex) return;
-
-    draftBeforeEdit = { text: inputValue, pastes: [...draftPastes] };
+  function startEditing(index: number) {
+    if (chatState.isLoading) return;
     editingMessageIndex = index;
-    inputValue = message.text;
-    draftPastes = [...(message.pastes ?? [])];
-    draftLoadRequest = { revision: ++draftRevision, pastes: [...draftPastes] };
   }
 
   function cancelEditing() {
-    const draft = draftBeforeEdit;
     editingMessageIndex = null;
-    draftBeforeEdit = null;
-    if (!draft) return;
-    inputValue = draft.text;
-    draftPastes = [...draft.pastes];
-    draftLoadRequest = { revision: ++draftRevision, pastes: [...draft.pastes] };
   }
 
   function handleInputChange(value: string) {
     inputValue = value;
   }
 
-  function handleDraftChange(typedText: string, pastedTexts: string[]) {
-    inputValue = typedText;
-    draftPastes = [...pastedTexts];
-  }
-
-  function openPastePreview(text: string, title: string, downloadable = false) {
-    pastedContent = { text, title, downloadable };
+  function openPastePreview(text: string, downloadFilename?: string) {
+    pastedContent = { text, heading: 'Pasted content', downloadFilename };
     previewCopied = false;
     previewActionError = null;
   }
@@ -105,13 +77,13 @@
   }
 
   function downloadPreviewText() {
-    if (!pastedContent?.downloadable) return;
+    if (!pastedContent?.downloadFilename) return;
     const url = URL.createObjectURL(
       new Blob([pastedContent.text], { type: 'text/plain;charset=utf-8' }),
     );
     const link = document.createElement('a');
     link.href = url;
-    link.download = pastedContent.title;
+    link.download = pastedContent.downloadFilename;
     document.body.append(link);
     link.click();
     link.remove();
@@ -131,8 +103,10 @@
     chatState.stopGeneration();
   }
 
-  function getLineCount(text: string): number {
-    return text.replace(/\r\n?/g, '\n').replace(/\n+$/, '').split('\n').length;
+  function getLineCount(text: string): string {
+    const lineCount = text.replace(/\r\n?/g, '\n').replace(/\n+$/, '').split('\n').length;
+    const formattedCount = new Intl.NumberFormat().format(lineCount);
+    return `${formattedCount} ${lineCount === 1 ? 'line' : 'lines'}`;
   }
 
   function getSizeLabel(text: string): string {
@@ -153,20 +127,18 @@
     messages={chatState.messages}
     isLoading={chatState.isLoading}
     {scrollRequest}
-    onOpenPaste={(text) => openPastePreview(text, 'Pasted text.txt', true)}
-    onEdit={startEditing}
+    onOpenPaste={(text) => openPastePreview(text, 'Pasted text.txt')}
+    {editingMessageIndex}
+    onEdit={(index) => startEditing(index)}
+    onCancelEdit={cancelEditing}
     onSelectVersion={(userIndex, versionIndex) =>
       chatState.selectTurnVersion(userIndex, versionIndex)}
   />
   <ChatInput
     {inputValue}
     isLoading={chatState.isLoading}
-    isEditing={editingMessageIndex !== null}
-    draftLoad={draftLoadRequest}
     onSend={sendMessage}
     onInputChange={handleInputChange}
-    onDraftChange={handleDraftChange}
-    onCancelEdit={cancelEditing}
     onStop={() => chatState.stopGeneration()}
     onOpenPaste={(text) => openPastePreview(text, 'Pasted content')}
   />
@@ -181,19 +153,31 @@
       <dialog
         open
         class="pasted-content-dialog"
+        tabindex="-1"
         aria-modal="true"
         aria-labelledby="pasted-content-title"
       >
         <header class="pasted-content-header">
           <div>
-            <h2 id="pasted-content-title">{pastedContent.title}</h2>
-            <p>{getSizeLabel(pastedContent.text)} · {getLineCount(pastedContent.text)} lines</p>
-            {#if pastedContent.downloadable}
+            <h2 id="pasted-content-title">{pastedContent.heading}</h2>
+            <p>
+              {getSizeLabel(pastedContent.text)} • {getLineCount(pastedContent.text)} • Formatting may
+              be inconsistent from source
+            </p>
+            {#if pastedContent.downloadFilename}
               <div class="pasted-content-actions">
-                <button type="button" class="pasted-content-action" onclick={copyPreviewText}>
+                <button
+                  type="button"
+                  class="pasted-content-action gesture-hoverable"
+                  onclick={copyPreviewText}
+                >
                   {previewCopied ? 'Copied' : 'Copy'}
                 </button>
-                <button type="button" class="pasted-content-action" onclick={downloadPreviewText}>
+                <button
+                  type="button"
+                  class="pasted-content-action gesture-hoverable"
+                  onclick={downloadPreviewText}
+                >
                   Download
                 </button>
               </div>
@@ -204,13 +188,18 @@
           </div>
           <button
             bind:this={previewCloseButton}
-            class="pasted-content-close"
+            class="pasted-content-close gesture-hoverable"
             type="button"
             aria-label="Close pasted content"
-            onclick={() => (pastedContent = null)}>×</button
+            onclick={() => (pastedContent = null)}
           >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+              <path d="m6 6 12 12M18 6 6 18" />
+            </svg>
+          </button>
         </header>
-        <pre class="pasted-content-text">{pastedContent.text}</pre>
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+        <pre class="pasted-content-text" tabindex="0">{pastedContent.text}</pre>
       </dialog>
     </div>
   {/if}
@@ -237,7 +226,7 @@
     display: grid;
     place-items: center;
     box-sizing: border-box;
-    padding: 24px;
+    padding: 16px;
   }
 
   .pasted-content-backdrop {
@@ -256,15 +245,16 @@
     display: flex;
     flex-direction: column;
     margin: 0;
-    width: min(520px, 100%);
+    width: min(640px, 100%);
     max-height: 100%;
     min-height: 0;
     box-sizing: border-box;
-    padding: 14px;
+    padding: 18px;
     border: 1px solid rgba(0, 243, 255, 0.45);
-    border-radius: 6px;
+    border-radius: 16px;
     background: rgba(1, 8, 16, 0.98);
     box-shadow: 0 0 18px rgba(0, 243, 255, 0.15);
+    overflow: hidden;
   }
 
   .pasted-content-header {
@@ -272,7 +262,7 @@
     align-items: flex-start;
     justify-content: space-between;
     gap: 12px;
-    margin-bottom: 10px;
+    margin-bottom: 14px;
   }
 
   .pasted-content-header h2,
@@ -288,7 +278,8 @@
   .pasted-content-header p {
     margin-top: 4px;
     color: rgba(0, 243, 255, 0.55);
-    font-size: 0.68rem;
+    font-size: 0.72rem;
+    line-height: 1.5;
   }
 
   .pasted-content-actions {
@@ -309,10 +300,12 @@
   }
 
   .pasted-content-action:hover,
-  .pasted-content-action:focus-visible {
+  .pasted-content-action:focus-visible,
+  .pasted-content-action:global([data-gesture-hover]) {
     border-color: #00f3ff;
     color: #00f3ff;
     outline: none;
+    background: rgba(0, 243, 255, 0.08);
   }
 
   .pasted-content-header .pasted-content-error {
@@ -320,23 +313,41 @@
   }
 
   .pasted-content-close {
-    flex: 0 0 28px;
-    width: 28px;
-    height: 28px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 32px;
+    width: 32px;
+    height: 32px;
     padding: 0;
-    border: 1px solid rgba(0, 243, 255, 0.3);
-    border-radius: 4px;
+    border: 0;
+    border-radius: 50%;
     background: transparent;
-    color: #00f3ff;
-    font-size: 1.2rem;
+    color: rgba(200, 238, 255, 0.72);
+    font-size: 1rem;
     line-height: 1;
     cursor: pointer;
   }
+  .pasted-content-close svg {
+    width: 18px;
+    height: 18px;
+  }
+  .pasted-content-close:hover,
+  .pasted-content-close:focus-visible,
+  .pasted-content-close:global([data-gesture-hover]) {
+    color: #00f3ff;
+    filter: drop-shadow(0 0 4px rgba(0, 243, 255, 0.55));
+    outline: none;
+  }
 
   .pasted-content-text {
+    flex: 1 1 auto;
     min-height: 0;
     margin: 0;
     overflow: auto;
+    padding: 12px;
+    border: 1px solid rgba(0, 243, 255, 0.24);
+    border-radius: 12px;
     color: #c8eeff;
     font-family: 'SF Mono', 'Consolas', 'Courier New', Courier, monospace;
     font-size: 0.75rem;
@@ -345,5 +356,14 @@
     overflow-wrap: anywhere;
     user-select: text;
     -webkit-user-select: text;
+  }
+
+  :global(html[data-pointer-source='mouse']) .pasted-content-text {
+    cursor: text !important;
+  }
+
+  .pasted-content-text:focus-visible {
+    outline: 1px solid rgba(0, 243, 255, 0.45);
+    outline-offset: -2px;
   }
 </style>

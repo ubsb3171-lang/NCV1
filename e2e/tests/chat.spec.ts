@@ -263,7 +263,7 @@ test.describe('Chat Feature', () => {
 
     const chatWindow = page.locator('.chat-window-wrapper');
     const textarea = chatWindow.locator('.composer-controls > textarea:not(.compact-mirror)');
-    const pastedText = Array.from({ length: 100 }, (_, index) => `Line ${index + 1}`).join('\n');
+    const pastedText = Array.from({ length: 1000 }, (_, index) => `Line ${index + 1}`).join('\n');
     await textarea.evaluate((element, text) => {
       const clipboardData = new DataTransfer();
       clipboardData.setData('text/plain', text);
@@ -275,10 +275,30 @@ test.describe('Chat Feature', () => {
     await chatWindow.getByRole('button', { name: 'View pasted content' }).click();
     const dialog = chatWindow.getByRole('dialog', { name: 'Pasted content' });
     await expect(dialog).toBeVisible();
-    await expect(dialog).toContainText(/\d+\.\d kB · 100 lines/);
+    const metaText = await dialog
+      .locator('.pasted-content-header p')
+      .evaluate((element) => element.textContent?.replace(/\s+/g, ' ').trim());
+    expect(metaText).toMatch(
+      /^\d+\.\d kB • 1,000 lines • Formatting may be inconsistent from source$/,
+    );
     await expect(dialog.locator('pre')).toHaveText(pastedText);
     await expect(dialog.locator('textarea')).toHaveCount(0);
     await expect(dialog.locator('pre')).toHaveCSS('overflow-y', 'auto');
+    await expect(dialog).toHaveAttribute('tabindex', '-1');
+    await expect(dialog.locator('pre')).toHaveAttribute('tabindex', '0');
+    await expect(dialog.locator('[contenteditable]')).toHaveCount(0);
+
+    const feed = chatWindow.locator('.terminal-feed');
+    const pre = dialog.locator('pre');
+    const beforeWheel = await feed.evaluate((element) => element.scrollTop);
+    const preBox = await pre.boundingBox();
+    expect(preBox).not.toBeNull();
+    await page.mouse.move(preBox!.x + preBox!.width / 2, preBox!.y + preBox!.height / 2);
+    await page.mouse.wheel(0, 300);
+    await expect.poll(() => pre.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+    expect(await feed.evaluate((element) => element.scrollTop)).toBe(beforeWheel);
+    await pre.click();
+    await expect(pre).toBeFocused();
 
     const windowBox = await chatWindow.boundingBox();
     const dialogBox = await dialog.boundingBox();
@@ -368,7 +388,7 @@ test.describe('Chat Feature', () => {
     await chatWindow.getByRole('button', { name: 'Send message' }).click();
     await chatWindow.getByRole('button', { name: 'Open pasted text 1' }).click();
 
-    const dialog = chatWindow.getByRole('dialog', { name: 'Pasted text.txt' });
+    const dialog = chatWindow.getByRole('dialog', { name: 'Pasted content' });
     await expect(dialog).toContainText(pastedText);
     await dialog.getByRole('button', { name: 'Copy' }).click();
     await expect
@@ -468,7 +488,7 @@ test.describe('Chat Feature', () => {
     const textarea = chatWindow.locator('.composer-controls > textarea:not(.compact-mirror)');
     const mic = chatWindow.getByRole('button', { name: 'Voice input (coming soon)' });
 
-    expect((await composer.boundingBox())?.height).toBe(54);
+    expect((await composer.boundingBox())?.height).toBe(62);
     await expect(mic).toBeVisible();
     await expect(mic).toBeDisabled();
     await expect(chatWindow.getByRole('button', { name: 'Send message' })).toHaveCount(0);
@@ -493,17 +513,17 @@ test.describe('Chat Feature', () => {
     await textarea.press('Enter');
     await expect(textarea).toHaveValue('');
     await expect(chatWindow.locator('.user-msg').last()).toContainText('First line');
-    await expect.poll(async () => (await composer.boundingBox())?.height).toBe(54);
+    await expect.poll(async () => (await composer.boundingBox())?.height).toBe(62);
 
     await textarea.fill('Second line');
     await textarea.press('Shift+Enter');
     await expect(textarea).toHaveValue('Second line\n');
-    await expect.poll(async () => (await composer.boundingBox())?.height).toBeGreaterThan(54);
-    await expect.poll(async () => (await composer.boundingBox())?.height).toBeLessThan(126);
+    await expect.poll(async () => (await composer.boundingBox())?.height).toBeGreaterThan(62);
+    await expect.poll(async () => (await composer.boundingBox())?.height).toBeLessThan(150);
 
     await textarea.press('Backspace');
     await expect(textarea).toHaveValue('Second line');
-    await expect.poll(async () => (await composer.boundingBox())?.height).toBe(54);
+    await expect.poll(async () => (await composer.boundingBox())?.height).toBe(62);
   });
 
   test('composer expands once and never collapses while typing past both edges', async ({
@@ -550,7 +570,7 @@ test.describe('Chat Feature', () => {
     expect(expandedWidth).toBeGreaterThan(compactWidth);
 
     await textarea.fill('s');
-    await expect.poll(async () => (await composer.boundingBox())?.height).toBe(54);
+    await expect.poll(async () => (await composer.boundingBox())?.height).toBe(62);
     await expect(composer).not.toHaveClass(/multiline/);
   });
 
@@ -579,21 +599,57 @@ test.describe('Chat Feature', () => {
       inputHeight: element.getBoundingClientRect().height,
       overflowY: getComputedStyle(element).overflowY,
     }));
-    expect(fiveLineMetrics.inputHeight).toBeLessThanOrEqual(114);
+    expect(fiveLineMetrics.inputHeight).toBeLessThanOrEqual(138);
     expect(fiveLineMetrics.scrollHeight).toBeLessThanOrEqual(fiveLineMetrics.clientHeight + 1);
     expect(fiveLineMetrics.overflowY).toBe('auto');
 
     await textarea.press('Shift+Enter');
     await textarea.pressSequentially('Line 6');
     await expect(textarea).toHaveValue('Line 1\nLine 2\nLine 3\nLine 4\nLine 5\nLine 6');
-    await expect.poll(async () => (await composer.boundingBox())?.height).toBeGreaterThan(126);
+    await expect.poll(async () => (await composer.boundingBox())?.height).toBeGreaterThan(150);
     const sixLineMetrics = await textarea.evaluate((element) => ({
       clientHeight: element.clientHeight,
       scrollHeight: element.scrollHeight,
       inputHeight: element.getBoundingClientRect().height,
     }));
-    expect(sixLineMetrics.inputHeight).toBeLessThanOrEqual(114);
+    expect(sixLineMetrics.inputHeight).toBeLessThanOrEqual(138);
     expect(sixLineMetrics.scrollHeight).toBeGreaterThan(sixLineMetrics.clientHeight);
+  });
+
+  test('Burmese combining marks fit in single-line and multiline composer text', async ({
+    page,
+  }) => {
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Chat' }).click();
+
+    const textarea = page
+      .locator('.chat-window-wrapper')
+      .locator('.composer-controls > textarea:not(.compact-mirror)');
+    const phrase = 'ဟုတ်လား အဲ့လိုလား ကြိုး ဩ';
+
+    await textarea.fill(phrase);
+    const singleLine = await textarea.evaluate((element) => ({
+      scrollHeight: element.scrollHeight,
+      clientHeight: element.clientHeight,
+      height: element.getBoundingClientRect().height,
+      lineHeightRatio:
+        parseFloat(getComputedStyle(element).lineHeight) /
+        parseFloat(getComputedStyle(element).fontSize),
+    }));
+    expect(singleLine.height).toBe(34);
+    expect(singleLine.lineHeightRatio).toBeCloseTo(1.8, 1);
+    expect(singleLine.scrollHeight).toBeLessThanOrEqual(singleLine.clientHeight);
+
+    await textarea.fill(`${phrase}\n${phrase}`);
+    const multiline = await textarea.evaluate((element) => ({
+      scrollHeight: element.scrollHeight,
+      clientHeight: element.clientHeight,
+      lineHeightRatio:
+        parseFloat(getComputedStyle(element).lineHeight) /
+        parseFloat(getComputedStyle(element).fontSize),
+    }));
+    expect(multiline.lineHeightRatio).toBeCloseTo(1.8, 1);
+    expect(multiline.scrollHeight).toBeLessThanOrEqual(multiline.clientHeight);
   });
 
   test('long unbroken text stays inside the composer and scrolls vertically', async ({ page }) => {
@@ -603,7 +659,7 @@ test.describe('Chat Feature', () => {
     const chatWindow = page.locator('.chat-window-wrapper');
     const composer = chatWindow.locator('.composer');
     const textarea = chatWindow.locator('.composer-controls > textarea:not(.compact-mirror)');
-    const longText = 'r'.repeat(300);
+    const longText = 'r'.repeat(1200);
 
     await textarea.fill(longText);
     await expect(textarea).toHaveValue(longText);
@@ -628,6 +684,6 @@ test.describe('Chat Feature', () => {
     expect(widths.input).toBeLessThan(widths.composer);
     expect(widths.scrollHeight).toBeGreaterThan(widths.clientHeight);
     expect(widths.overflowY).toBe('auto');
-    expect(widths.inputHeight).toBeLessThanOrEqual(114);
+    expect(widths.inputHeight).toBeLessThanOrEqual(138);
   });
 });

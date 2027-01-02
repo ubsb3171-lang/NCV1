@@ -38,6 +38,75 @@ describe('ChatFeed error actions', () => {
     expect(retry).toHaveBeenCalledOnce();
   });
 
+  it('copies error text, notice, and redacted details separated by blank lines', async () => {
+    const previousClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    try {
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: { writeText },
+      });
+      render(ChatFeed, {
+        messages: [
+          {
+            type: 'assistant',
+            text: 'Partial response',
+            status: 'error',
+            notice: 'Friendly notice',
+            errorDetails: 'Redacted detail [REDACTED]',
+          },
+        ],
+        isLoading: false,
+      });
+
+      await fireEvent.click(screen.getByRole('button', { name: 'Copy response' }));
+      await waitFor(() =>
+        expect(writeText).toHaveBeenCalledWith(
+          'Partial response\n\nFriendly notice\n\nRedacted detail [REDACTED]',
+        ),
+      );
+    } finally {
+      if (previousClipboard) {
+        Object.defineProperty(navigator, 'clipboard', previousClipboard);
+      } else {
+        Reflect.deleteProperty(navigator, 'clipboard');
+      }
+    }
+  });
+
+  it.each([
+    ['normal', { type: 'assistant' as const, text: 'Complete answer' }],
+    [
+      'stopped',
+      {
+        type: 'assistant' as const,
+        text: 'Partial answer',
+        status: 'stopped' as const,
+        notice: 'Stopped notice',
+        errorDetails: 'Stopped details',
+      },
+    ],
+  ])('copies only the response text for %s replies', async (_label, message) => {
+    const previousClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    try {
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: { writeText },
+      });
+      render(ChatFeed, { messages: [message], isLoading: false });
+
+      await fireEvent.click(screen.getByRole('button', { name: 'Copy response' }));
+      await waitFor(() => expect(writeText).toHaveBeenCalledWith(message.text));
+    } finally {
+      if (previousClipboard) {
+        Object.defineProperty(navigator, 'clipboard', previousClipboard);
+      } else {
+        Reflect.deleteProperty(navigator, 'clipboard');
+      }
+    }
+  });
+
   it('keeps assistant action icons ordered and gives read aloud a disabled placeholder', () => {
     render(ChatFeed, {
       messages: [{ type: 'assistant', text: 'answer', timestamp: Date.now() }],
@@ -90,6 +159,25 @@ describe('ChatFeed error actions', () => {
     expect(buttons.every((button) => button.classList.contains('icon-action'))).toBe(true);
     expect(buttons.every((button) => button.textContent?.trim() === '')).toBe(true);
     expect(buttons[1].querySelectorAll('path')).toHaveLength(1);
+  });
+
+  it('renders Edit for every user message and disables it while loading', () => {
+    const { container } = render(ChatFeed, {
+      messages: [
+        { type: 'user', text: 'First question' },
+        { type: 'assistant', text: 'First answer' },
+        { type: 'user', text: 'Second question' },
+        { type: 'assistant', text: 'Second answer' },
+      ],
+      isLoading: true,
+    });
+
+    const editButtons = Array.from(
+      container.querySelectorAll('.user-actions button[aria-label="Edit"]'),
+    );
+    expect(editButtons).toHaveLength(2);
+    expect(editButtons.every((button) => (button as HTMLButtonElement).disabled)).toBe(true);
+    expect(container.querySelectorAll('.version-nav')).toHaveLength(0);
   });
 
   it('shows version navigation for the latest user turn and selects another version', async () => {
@@ -171,6 +259,9 @@ describe('ChatFeed error actions', () => {
     expect(feed!.scrollTop).toBe(220);
     await waitFor(() =>
       expect(screen.getByRole('button', { name: 'Scroll to bottom' })).toBeTruthy(),
+    );
+    expect(screen.getByRole('button', { name: 'Scroll to bottom' }).getAttribute('title')).toBe(
+      'Scroll to bottom',
     );
   });
 

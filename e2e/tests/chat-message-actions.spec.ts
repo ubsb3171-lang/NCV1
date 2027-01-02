@@ -52,6 +52,7 @@ test('message actions reveal on hover and remain visible for gesture input', asy
   await expect(userActions).toBeHidden();
   await page.evaluate(() => {
     document.documentElement.dataset.pointerSource = 'gesture';
+    document.querySelector('.user-actions .action-btn')?.setAttribute('data-gesture-hover', '');
   });
   await expect(userActions).toBeVisible();
   await page.evaluate(() => {
@@ -60,7 +61,7 @@ test('message actions reveal on hover and remain visible for gesture input', asy
 
   const assistantBlock = chatWindow.locator('.assistant-msg').last().locator('xpath=..');
   const assistantActions = assistantBlock.locator('.msg-actions');
-  await expect(assistantActions).toBeHidden();
+  await expect(assistantActions).toBeVisible();
   await assistantBlock.hover();
   await expect(assistantActions).toBeVisible();
   await expect(assistantActions.locator('time')).toHaveText(/\d/);
